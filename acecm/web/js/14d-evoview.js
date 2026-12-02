@@ -62,7 +62,7 @@ const EVO_KNOBS = [
               { v: 'wet', label: 'Wet track', env: { EVOVIEW_WET: '1' } },
               { v: 'light', label: 'Light rain', env: { EVOVIEW_RAIN: '0.4' } },
               { v: 'rain', label: 'Heavy rain', env: { EVOVIEW_RAIN: '1' } }],
-    hint: 'F5 changes it while driving.' },
+    hint: 'Ctrl+F5 changes it while driving.' },
   { id: 'tyres', pages: ['drive'], group: 'Session', env: 'EVOVIEW_TYRES', kind: 'select',
     label: 'Tyres', options: [['', 'Auto (wets in rain)'], ['dry', 'Dry'], ['wet', 'Wet']] },
   // ---- picture (Drive shows the upscaler too: it is the one people change)
@@ -1336,7 +1336,7 @@ async function evoControlsPage() {
   const kc = el('div', 'card');
   kc.append(el('h2', null, 'Keyboard'));
   kc.append(el('div', 'tiny dim', 'evoview’s keys, as this evoview.exe prints them at start '
-    + '(F1 shows the same list in the window).'));
+    + '(F1 prints it in the window outside a drive).'));
   kc.append(evoKeyCard((caps && caps.keys) || ''));
   p.append(kc);
 
