@@ -821,6 +821,46 @@ fn err_of(v: &Value, fallback: &str) -> String {
 }
 
 /// launch with -no_intro; Err(fault) when it did not take
+/// Close a running game before a Drive join/start. ⚠ Steering an already
+/// open game was never reliable (idle/attract screen, half-loaded pages, a
+/// backend link from an older proxy), so every Drive starts from a cold
+/// launch. Quits through the menu first so the game saves its settings;
+/// force-closes only if it is still up after 20 s.
+fn close_running_game() -> Result<(), Cancelled> {
+    if !game_running() {
+        return Ok(());
+    }
+    set(json!({"phase": "quitting_game", "hint": "closing the running game for a clean start"}));
+    let q = gameui::quit_game();
+    logs::info(format!("drive: closing the running game first: {q}"));
+    let t0 = Instant::now();
+    while game_running() && t0.elapsed() < Duration::from_secs(20) {
+        sleep(1.0)?;
+    }
+    if game_running() {
+        for pid in procs::pids_named(&["AssettoCorsaEVO"]) {
+            procs::kill(pid);
+        }
+        logs::info("drive: game did not quit in 20 s; force-closed it");
+    }
+    let t1 = Instant::now();
+    while game_running() && t1.elapsed() < Duration::from_secs(10) {
+        sleep(0.5)?;
+    }
+    // Steam needs a moment to see the old instance gone before it launches again
+    sleep(3.0)?;
+    Ok(())
+}
+
+/// Did the dedicated server's own log end with the lobby's UDP shutdown?
+fn server_log_says_unreachable() -> bool {
+    let Some(home) = std::env::var_os("USERPROFILE") else { return false };
+    let f = Path::new(&home).join("Saved Games").join("ACE-Server").join("Assetto Corsa EVO Server.txt");
+    let Ok(b) = std::fs::read(&f) else { return false };
+    let tail = String::from_utf8_lossy(&b[b.len().saturating_sub(16384)..]).into_owned();
+    tail.contains("can't be reached by UDP")
+}
+
 fn launch_for_join() -> Result<(), String> {
     set(json!({"phase": "launching_game", "hint": "launching the game"}));
     let launched = launch::launch_game(&["-no_intro".to_string()]);
@@ -891,11 +931,22 @@ fn run_local(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         "server_udp_port": tcp,
         "cars": servers::allowed_car_ids(&prof),
     });
-    if !game_running() {
-        if let Err(f) = launch_for_join() {
-            set(json!({"phase": "failed", "fault": f}));
-            return Ok(());
-        }
+    close_running_game()?;
+    if let Err(f) = launch_for_join() {
+        set(json!({"phase": "failed", "fault": f}));
+        return Ok(());
+    }
+    // ⚠ Kunos's lobby UDP-probes a listed server and shuts it down when the
+    // port is not reachable from outside (seconds after it starts) - the
+    // join would then fail later with a misleading "wrong car" message
+    if !truthy(serverproc::status(&prof).get("running")) {
+        let why = if server_log_says_unreachable() {
+            format!("Kunos's lobby shut your server down: port {tcp} (UDP and TCP) is not reachable from the internet. Forward it on your router (and allow it in Windows Firewall), or use a port you already forward")
+        } else {
+            "your server stopped while the game was starting — check Logs".to_string()
+        };
+        set(json!({"phase": "failed", "fault": why}));
+        return Ok(());
     }
     // ⚠ never join a local server with the public pick's password/id
     let mut local_pick = pick.clone();
@@ -972,7 +1023,8 @@ fn py_repr(v: &Value) -> String {
 
 /// Home screen, set an allowed car, then Connect once on the list.
 fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn() -> bool>) -> Result<Value, Cancelled> {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    // ⚠ the first boot after a game update took 98 s to reach the menu
+    let deadline = Instant::now() + Duration::from_secs(180);
     set(json!({"phase": "waiting_for_menu", "hint": "waiting for the menu"}));
     let state = wait_ready(deadline)?;
     match state.as_str() {
@@ -1004,18 +1056,12 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
     let sname = { let n = s_or(sv.get("server_name")); if n.is_empty() { host.clone() } else { n } };
     set(json!({"phase": "joining", "hint": format!("opening Multiplayer for {sname}")}));
     gameui::focus_game();
-    // ⚠ only deep-link when the address is in the list the GAME sees: a
-    // miss puts a modal on screen. Our own server is injected after the
-    // snapshot, so a local join counts as listed.
-    let mut deep = host == "127.0.0.1" || host == "localhost" || truthy(sv.get("local"));
-    if !deep {
-        for s in backend::server_list().get("servers").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
-            if s_or(s.get("server_ip")) == host && int0(s.get("server_tcp_port")) == tcp {
-                deep = true;
-                break;
-            }
-        }
-    }
+    // ⚠ never deep-link (multiplayer/serverlist/<ip>:<port>). Since the
+    // Dec 2026 build the page looks the target up in its FILTERED list, so
+    // a free roam server (hidden from the normal list) pops "Could not find
+    // the server copied to the clipboard" over the menu. JOIN_PUBLIC finds
+    // and selects the row in the full ServerList itself.
+    let deep = false;
     match gameui::enter_multiplayer(&host, tcp as u32, &pw, deep) {
         Ok(went) => logs::info(format!("drive ui multiplayer: {} (deep={})", py_repr(&went), if deep { "True" } else { "False" })),
         Err(e) => logs::warn(format!("drive multiplayer goto lost: {e}")),
@@ -1091,6 +1137,8 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
             set(json!({"phase": "joining", "hint": "list is up — that server is not on this page yet"}));
         } else if matches!(val.as_str(), "waiting-list" | "loading" | "no-page") {
             set(json!({"phase": "joining", "hint": "waiting for the in-game server list"}));
+        } else if val == "checking-car" {
+            set(json!({"phase": "joining", "hint": "checking your car against the server"}));
         } else if val == "no-car" {
             set(json!({"phase": "joining", "hint": "waiting for the current car"}));
         } else if let Some(rest) = val.strip_prefix("car-not-eligible:") {
@@ -1102,7 +1150,12 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
                 sleep(1.0)?;
                 continue;
             }
-            let car = if rest.is_empty() { "your current car" } else { rest };
+            // "<car>[:<reason>]" - the reason is the game's own JoinErrorMessage
+            let (car, why) = rest.split_once(':').unwrap_or((rest, ""));
+            let car = if car.is_empty() { "your current car" } else { car };
+            if !why.is_empty() {
+                logs::info(format!("drive join: game refused {car}: {why}"));
+            }
             gameui::focus_game();
             return Ok(json!({"ok": false, "error": format!("this server does not allow {car} - pick a car it permits and try again")}));
         } else if val.starts_with("select-mismatch:") {
@@ -1151,11 +1204,10 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         return Ok(());
     }
     ensure_backend();
-    if !game_running() {
-        if let Err(f) = launch_for_join() {
-            set(json!({"phase": "failed", "fault": f}));
-            return Ok(());
-        }
+    close_running_game()?;
+    if let Err(f) = launch_for_join() {
+        set(json!({"phase": "failed", "fault": f}));
+        return Ok(());
     }
     let poked = enter_and_join(pick, &sv, None)?;
     job_put("join", pick_keys(&poked, &["ok", "error", "note", "connected"]));
@@ -1170,19 +1222,7 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
 
 fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     stop_leftover_server();
-    if game_running() {
-        ensure_backend();
-        let poked = enter_and_start(pick)?;
-        if !truthy(poked.get("ok")) {
-            if ui_failed(&poked, "join") {
-                return Ok(());
-            }
-            set(json!({"phase": "failed", "fault": err_of(&poked, "could not press Start")}));
-            return Ok(());
-        }
-        set(json!({"phase": "launched", "hint": "in the pit menu — change setup, then Drive in-game"}));
-        return Ok(());
-    }
+    close_running_game()?;
     set(json!({"phase": "writing", "hint": "writing the single-player session", "fault": "", "join": null, "wrote": null}));
     let wrote = write_gamemode(pick);
     let mut w = Map::new();
@@ -1387,7 +1427,7 @@ fn boot_took(what: &str) {
 
 /// Set car / conditions once, open SP once, press Start once.
 fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let deadline = Instant::now() + Duration::from_secs(180);
     set(json!({"phase": "waiting_for_menu", "hint": "waiting for the menu"}));
     let state = wait_ready(deadline)?;
     match state.as_str() {
@@ -1689,7 +1729,7 @@ fn run_capture_inner(launched_us: &mut bool) -> Result<(), Cancelled> {
         *launched_us = true;
     }
     set(json!({"phase": "waiting_for_menu", "hint": "waiting for the home screen"}));
-    let state = wait_ready(Instant::now() + Duration::from_secs(90))?;
+    let state = wait_ready(Instant::now() + Duration::from_secs(180))?;
     if state == "gone" {
         set(json!({"phase": "failed", "fault": "the game closed before the list arrived"}));
         return Ok(());

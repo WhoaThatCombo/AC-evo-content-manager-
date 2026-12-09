@@ -21,7 +21,7 @@ pub fn path() -> std::path::PathBuf {
 const GAME_MODE_TYPE: &[(&str, i64)] = &[
     ("NONE", 0), ("RACE_WEEKEND", 1), ("SRO_RACE", 2), ("INSTANT_RACE", 3), ("SUPERPOLE", 4),
     ("FREEROAM", 5), ("DRIFT", 6), ("RALLY", 7), ("HOTSTINT", 8), ("HOTLAP", 9),
-    ("PRACTICE", 10), ("TEST_DRIVE", 11), ("A_TO_B", 12),
+    ("PRACTICE", 10), ("TEST_DRIVE", 11), ("A_TO_B", 12), ("FREEROAM_HOTLAP", 13),
 ];
 
 fn mode_type(name: &str) -> i64 {

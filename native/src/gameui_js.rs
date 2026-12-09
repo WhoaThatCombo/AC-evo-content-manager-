@@ -199,12 +199,31 @@ pub const JOIN_PUBLIC: &str = r###"
      signal: read it and say so plainly instead of retrying for 50s. Checked
      after the selection is verified, because an unselected row disables it
      too. #btnSpectate is the spectate equivalent. */
+  /* ⚠ The page only runs its eligibility check (SelectServer, which is
+     what enables #btnJoin) when the server's ROW is drawn. Free roam
+     servers are filtered out of the normal list (game_mode_type 5, Dec 2026
+     build), so their row never draws and Join stays disabled with a
+     perfectly good car. Run the check ourselves and go by its answer. */
   var jb = document.querySelector('#btnJoin');
   if (jb && jb.hasAttribute('disabled')) {
-    var cn = (window.CurrentCar && CurrentCar.model &&
-              (CurrentCar.model.name || CurrentCar.model.display_name)) || '?';
-    window.__acecmJoin = '';
-    return 'car-not-eligible:' + cn;
+    var el = window.__acecmElig || {};
+    var ans = el[hit.server_id];
+    if (!ans && typeof page.isEligibleServer === 'function') {
+      el[hit.server_id] = 'pending';
+      window.__acecmElig = el;
+      page.isEligibleServer(hit.server_id).then(function (r) {
+        window.__acecmElig[hit.server_id] = (r && r.response) || 'none';
+      }, function () { window.__acecmElig[hit.server_id] = 'none'; });
+      return 'checking-car';
+    }
+    if (ans === 'pending') return 'checking-car';
+    if (ans !== 'JoinErrorMessage_OK') {
+      var cn = (window.CurrentCar && CurrentCar.model &&
+                (CurrentCar.model.name || CurrentCar.model.display_name)) || '?';
+      window.__acecmJoin = '';
+      window.__acecmElig[hit.server_id] = '';
+      return 'car-not-eligible:' + cn + (ans ? ':' + String(ans).replace('JoinErrorMessage_', '') : '');
+    }
   }
   window.__acecmJoin = key;
   try {
