@@ -24,6 +24,7 @@ use crate::kspkg::{decrypt, entry_id, BUCKET, TABLE};
 
 pub const KIND_FILE: u16 = 0x0100;
 pub const KIND_DIR: u16 = 0x0001;
+pub const KIND_PLAIN: u16 = 0x0000;
 pub const MAX_PATH: usize = BUCKET - 32 - 1;
 
 pub type Rec = [u8; BUCKET];
@@ -314,7 +315,9 @@ pub fn verify(archive: &Path) -> Value {
     for r in &records {
         let p = record_path(r);
         let kind = u16_at(r, 228);
-        if !(kind == KIND_FILE || kind == KIND_DIR) || u16_at(r, 230) as usize != p.chars().count()
+        // ⚠ kind 0 = a plaintext .texturemips (Dec 2026 archives mark all 47k of them so)
+        let plain_mips = kind == KIND_PLAIN && p.to_ascii_lowercase().ends_with(".texturemips");
+        if !(kind == KIND_FILE || kind == KIND_DIR || plain_mips) || u16_at(r, 230) as usize != p.chars().count()
             || u64_at(r, 232) != entry_id(&p)
         {
             bad.push(p);
