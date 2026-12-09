@@ -964,6 +964,41 @@ async function drivePage() {
     matchPaneHeights();
   }
 
+  const wallBox = el('div', 'sp-pen');
+  assistPane.append(wallBox);
+
+  /* Eifel free roam's invisible walls (map edge, GP ring, road blocks). The
+     game's own collision, so a client-side archive edit, like penalties. */
+  async function loadFreeroamWalls() {
+    wallBox.innerHTML = '';
+    let w = null;
+    try { w = await api('freeroamwalls'); } catch (e) { return; }
+    if (!w || !w.ok || !w.walls) return;
+    const head = el('div', 'sp-pen-head');
+    const label = w.state === 'off' ? 'removed' : w.state === 'on' ? 'in place'
+      : `${w.removed} of ${w.walls} removed`;
+    head.innerHTML = '<b>Free roam walls</b>'
+      + `<span class="tiny dim">currently ${esc(label)}</span>`;
+    wallBox.append(head);
+    wallBox.append(el('div', 'tiny dim',
+      'The invisible walls that keep you inside the Eifel free roam map and off '
+      + 'closed roads. Removing them lets you drive past the edge, where the '
+      + 'map may simply end. A Kunos update puts them back.'));
+    const removing = w.state !== 'off';
+    const b = el('button', 'sm' + (removing ? ' danger' : ''),
+                 removing ? 'Remove walls' : 'Put walls back');
+    b.onclick = async () => {
+      b.disabled = true;
+      const r = await api('freeroamwalls/set', { on: !removing });
+      b.disabled = false;
+      toast(r.ok ? (removing ? 'Free roam walls removed' : 'Free roam walls back in place')
+                 : (r.error || 'Failed'), !r.ok);
+      loadFreeroamWalls();
+    };
+    wallBox.append(b);
+    matchPaneHeights();
+  }
+
   async function loadAssists() {
     const r = await api('assists');
     asBody.innerHTML = '';
@@ -1027,6 +1062,7 @@ async function drivePage() {
        does belong. Appended last: it is a separate concern from the assists
        above it, and it writes to content.kspkg rather than the profile. */
     loadSpPenalties();
+    loadFreeroamWalls();
     matchPaneHeights();
   }
 

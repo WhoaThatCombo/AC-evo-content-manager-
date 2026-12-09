@@ -420,7 +420,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" | "/api/browser/needs"
             | "/api/browser/plan" | "/api/share" | "/api/progress" | "/api/drop/status" | "/api/mods/scan"
             | "/api/library" | "/api/library/clip" | "/api/library/export" | "/api/pack/preview"
-            | "/api/registry" | "/api/gamesettings/export" | "/api/models" | "/api/penalties"
+            | "/api/registry" | "/api/gamesettings/export" | "/api/models" | "/api/penalties" | "/api/freeroamwalls"
             | "/api/thumbs/status" | "/api/viewer/job" | "/api/viewer/status" | "/api/viewer/liveries" | "/api/compress" | "/api/compress/status"
             | "/api/drive" | "/api/drive/servers" | "/api/evoshare/manifest" | "/api/evoshare/plan" | "/api/evoshare/status"
             | "/api/events" | "/api/events/snapshot" | "/api/livery" | "/api/car/specs" | "/api/pit/devices"
@@ -445,7 +445,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/assists" | "/api/gamesettings/write" | "/api/gamesettings/restore"
             | "/api/gamesettings/import" | "/api/gamesettings/restore_backup"
             | "/api/registry/save" | "/api/registry/delete" | "/api/share/track"
-            | "/api/auth/rotate" | "/api/auth/remote" | "/api/penalties/set"
+            | "/api/auth/rotate" | "/api/auth/remote" | "/api/penalties/set" | "/api/freeroamwalls/set"
             | "/api/thumbs/build" | "/api/thumbs/covers" | "/api/viewer/open" | "/api/viewer/open_track"
             | "/api/compress/start" | "/api/evoshare/start" | "/api/evoshare/cancel"
             | "/api/livery/apply" | "/api/livery/populate"
@@ -999,6 +999,8 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/compress") => { let r = q_flag(&query, "refresh"); json_resp(200, &blocking(move || crate::compress::measure(r, false)).await) }
         (false, "/api/compress/status") => json_resp(200, &crate::compress::status()),
         (true, "/api/compress/start") => { let u = bb("undo"); json_resp(200, &blocking(move || crate::compress::start(u)).await) }
+        (false, "/api/freeroamwalls") => json_resp(200, &blocking(crate::freeroamwalls::status).await),
+        (true, "/api/freeroamwalls/set") => { let on = bb("on"); json_resp(200, &blocking(move || crate::freeroamwalls::set(on)).await) }
         (false, "/api/penalties") => json_resp(200, &blocking(crate::penalties::status).await),
         (true, "/api/penalties/set") => {
             let (side, off) = (bs("side"), bb("off"));

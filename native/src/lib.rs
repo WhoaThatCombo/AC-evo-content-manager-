@@ -23,6 +23,7 @@ pub mod damage;
 pub mod detect;
 pub mod drive;
 pub mod events;
+pub mod freeroamwalls;
 pub mod evodrive;
 pub mod evoreplay;
 pub mod evoreg;
