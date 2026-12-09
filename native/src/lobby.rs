@@ -47,6 +47,13 @@ fn int_or(v: &Value, k: &str, d: i64) -> i64 {
 pub fn event(profile: &Value) -> Map<String, Value> {
     let custom = sv(profile, "custom_track").trim().to_string();
     let mut m = Map::new();
+    if sv(profile, "game_mode").to_uppercase().ends_with("FREEROAM") {
+        m.insert("track".into(), json!("Eifel"));
+        m.insert("layout".into(), json!("Freeroam"));
+        m.insert("event_name".into(), json!("Freeroam"));
+        m.insert("track_index".into(), json!(0));
+        return m;
+    }
     if !custom.is_empty() {
         let mut layout = String::new();
         if let Some(folder) = trackimport::track_map(false).get(&custom).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {

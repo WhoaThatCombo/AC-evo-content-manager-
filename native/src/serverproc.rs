@@ -35,7 +35,10 @@ pub fn options() -> Value {
            "session_type": ["UNRANKED", "RANKED", "BOTH"],
            "weather": ["CLEAR", "SCATTERED_CLOUDS", "BROKEN_CLOUDS", "OVERCAST", "DAMP", "DRIZZLE", "RAIN", "HEAVY_RAIN", "CUSTOM"],
            "weather_behaviour": ["STATIC", "DYNAMIC"], "grip": ["OPTIMUM", "FAST", "GREEN"],
-           "tuning": ["TuningAllowed", "TuningDenied"]})
+           "tuning": ["TuningAllowed", "TuningDenied"],
+           "fr_spawn": freeroam_spawns(),
+           "fr_traffic": ["Off", "Low", "Medium", "High"], "fr_traffic_mode": ["Standard", "Realistic"],
+           "fr_experience": ["Realistic", "Easy"]})
 }
 
 // ------------------------------------------------------------- helpers --
@@ -357,7 +360,7 @@ fn server_track_names() -> Vec<String> {
 /// empty path"), not an error - check first and say what is wrong.
 fn custom_track_problem(profile: &Value) -> String {
     let name = sv(profile, "custom_track").trim().to_string();
-    if name.is_empty() {
+    if name.is_empty() || sv(profile, "game_mode").to_uppercase().ends_with("FREEROAM") {
         return String::new();
     }
     let known = server_track_names();
@@ -394,7 +397,7 @@ fn enum_(prefix: &str, v: &str) -> String {
     if v.starts_with(prefix) { v.to_string() } else { format!("{prefix}{}", v.to_uppercase()) }
 }
 
-fn encode_blob(v: &Value) -> String {
+pub fn encode_blob(v: &Value) -> String {
     use std::io::Write;
     let j = profiles::py_dumps(v);
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -408,12 +411,15 @@ fn encode_blob(v: &Value) -> String {
 /// The two blobs the exe is launched with (start_vai_server.main).
 pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
     let game_mode = { let g = sv(profile, "game_mode"); if g.is_empty() { "PRACTICE".into() } else { g } };
-    let events_file = if game_mode.to_uppercase().contains("RACE") { "events_race_weekend.json" } else { "events_practice.json" };
+    let freeroam = game_mode.to_uppercase().trim_start_matches("GAMEMODETYPE_") == "FREEROAM";
+    let events_file = if freeroam { "events_freeroam.json" }
+        else if game_mode.to_uppercase().contains("RACE") { "events_race_weekend.json" } else { "events_practice.json" };
     let evs = std::fs::read(content::catalog_path(events_file)).ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v.get("events").and_then(|e| e.as_array()).cloned())
         .ok_or_else(|| format!("missing {events_file}"))?;
-    let mut idx = iv(profile, "track_index", 0);
+    // free roam has one event (the map); track_index points into the practice list
+    let mut idx = if freeroam { 0 } else { iv(profile, "track_index", 0) };
     if idx < 0 || idx as usize >= evs.len() {
         idx = 0; // a stale index falls back visibly, it must not stop the server
     }
@@ -421,7 +427,7 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
         return Err(format!("{events_file} lists no events"));
     }
     let mut ev = evs[idx as usize].clone();
-    if let Some(c) = custom_event(profile) {
+    if let Some(c) = (!freeroam).then(|| custom_event(profile)).flatten() {
         if let (Some(e), Value::Object(w)) = (ev.as_object_mut(), c) {
             e.extend(w);
         }
@@ -496,7 +502,37 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
         "weather_behaviour": enum_("GameModeSelectionWeatherBehaviour_", &{ let w = sv(profile, "weather_behaviour"); if w.is_empty() { "STATIC".into() } else { w } }),
         "initial_grip": enum_("InitialGrip_", &{ let g = sv(profile, "grip"); if g.is_empty() { "OPTIMUM".into() } else { g } }),
     });
+    let mut season = season;
+    if freeroam {
+        let spawns = ev.get("spawns").and_then(|x| x.as_array()).map_or(0, |a| a.len()) as i64;
+        let pick = |k: &str, all: &[&str], d: &str| -> String {
+            let v = sv(profile, k);
+            all.iter().find(|a| a.eq_ignore_ascii_case(v.trim())).copied().unwrap_or(d).to_string()
+        };
+        if let Some(gc) = season.get_mut("game_config").and_then(|g| g.as_object_mut()) {
+            let t = gc.get("practice_time_of_day").cloned().unwrap_or(json!({}));
+            gc.insert("freeroam_time_of_day".into(), t);
+            gc.insert("freeroam_spawn_park".into(), json!(iv(profile, "fr_spawn", 0).clamp(0, (spawns - 1).max(0))));
+            gc.insert("freeroam_experience".into(),
+                json!(format!("FreeRoamExperience_{}", pick("fr_experience", &["Easy", "Realistic"], "Realistic"))));
+            gc.insert("freeroam_traffic_quantity".into(),
+                json!(format!("FreeRoamTrafficQuantity_{}", pick("fr_traffic", &["Off", "Low", "Medium", "High"], "Medium"))));
+            gc.insert("freeroam_traffic_mode".into(),
+                json!(format!("FreeRoamTrafficMode_{}", pick("fr_traffic_mode", &["Standard", "Realistic"], "Standard"))));
+            gc.insert("freeroam_enable_traffic_collisions".into(),
+                json!(profile.get("fr_collisions").map_or(true, |v| truthy(Some(v)))));
+        }
+    }
     Ok((cfg, season))
+}
+
+/// The free roam map's spawn towns, in the order freeroam_spawn_park indexes.
+pub fn freeroam_spawns() -> Vec<String> {
+    std::fs::read(content::catalog_path("events_freeroam.json")).ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.pointer("/events/0/spawns").and_then(|s| s.as_array()).cloned())
+        .map(|a| a.iter().filter_map(|s| s.get("name").and_then(|n| n.as_str()).map(String::from)).collect())
+        .unwrap_or_default()
 }
 
 /// Seconds since a launch claimed `port`, while the claim holds: for the

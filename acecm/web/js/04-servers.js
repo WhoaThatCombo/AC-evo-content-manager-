@@ -133,7 +133,9 @@ async function serversPage() {
     // alone, so a profile set to a deployed track still read as whatever stock
     // event the index happened to hold - "Watkins Glen" on a Miami server.
     // That is the same lie that made a profile look configured when it was not.
-    const shown = prof.custom_track
+    const shown = (prof.game_mode || '').toUpperCase() === 'FREEROAM'
+      ? 'Eifel (free roam)'
+      : prof.custom_track
       ? prof.custom_track + ' (deployed)'
       : (t ? t.label : 'track ' + prof.track_index);
     card.innerHTML = `<div class="row"><div class="grow">
@@ -497,7 +499,7 @@ function editor(prof, trk, opts, extra) {
       inp.onchange = () => {
         const v = inp.value;
         prof[key] = (extra && extra.length && typeof extra[0] === 'object'
-                     && extra[0].value !== undefined) ? Number(v) : v;
+                     && typeof extra[0].value === 'number') ? Number(v) : v;
       };
     } else if (kind === 'bool') {
       l.className = 'ctl';
@@ -652,6 +654,21 @@ function editor(prof, trk, opts, extra) {
   mk(g, 'practice_duration', 'Session duration (min)', 'number');
   mk(g, 'max_players', 'Player slots', 'number');
   mk(g, 'cycle', 'Cycle sessions', 'bool');
+
+  // Free roam hosts the Eifel map from events_freeroam.json; the track
+  // picker above does not apply to it.
+  if (prof.fr_collisions == null) prof.fr_collisions = true;
+  g = section('Free roam', 'used when Game mode is Free roam. The map is Eifel; the track above is ignored',
+              (prof.game_mode || '').toUpperCase() !== 'FREEROAM');
+  mk(g, 'fr_spawn', 'Spawn town', 'select',
+     (opts.fr_spawn || []).map((n, i) => ({ value: i, label: n })));
+  mk(g, 'fr_traffic', 'Traffic', 'select',
+     (opts.fr_traffic || []).map(v => ({ value: v, label: v })));
+  mk(g, 'fr_traffic_mode', 'Traffic mix', 'select',
+     (opts.fr_traffic_mode || []).map(v => ({ value: v, label: v === 'Realistic' ? 'Realistic (time of day and weekday)' : 'Standard (fixed)' })));
+  mk(g, 'fr_experience', 'Experience', 'select',
+     (opts.fr_experience || []).map(v => ({ value: v, label: v })));
+  mk(g, 'fr_collisions', 'Collisions with traffic', 'bool');
 
   g = section('AI', 'leave at 0 for a player-only server. Skill spread stops them clumping');
   mk(g, 'ai', 'AI cars', 'number');
