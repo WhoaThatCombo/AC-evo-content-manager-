@@ -682,6 +682,7 @@ function editor(prof, trk, opts, extra) {
   mk(g, 'weather', 'Weather', 'select', opts.weather);
   mk(g, 'weather_behaviour', 'Weather behaviour', 'select', opts.weather_behaviour);
   mk(g, 'grip', 'Initial grip', 'select', opts.grip);
+  mk(g, 'damage_pct', 'Mechanical damage % (0 = off, 100 = normal)', 'number', { min: 0, max: 100 });
 
   g = section('Rules');
   mk(g, 'tuning', 'Tuning', 'select', opts.tuning);

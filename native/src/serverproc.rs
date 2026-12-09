@@ -523,7 +523,36 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
                 json!(profile.get("fr_collisions").map_or(true, |v| truthy(Some(v)))));
         }
     }
+    if let Some(p) = assist_preset(profile) {
+        season["asssist_preset"] = p;
+    }
     Ok((cfg, season))
+}
+
+/// The server's imposed assists (BuildSeasonDefinitionRequest f7, the exe's
+/// own spelling), carrying only the damage rate: every on/off assist FREE and
+/// stability control open, so drivers keep their own settings. None at 100 %
+/// (no preset = the game's normal damage).
+/// ⚠ Works from the Dec 2026 build on: older clients forced damage back to
+/// 100 % in every multiplayer season (season_type == MultiPlayer), which is
+/// why the earlier template patch never took effect online.
+/// ⚠ damage_rate is OFFSET: shown % = (rate + 1) x 100, so 0 % = -1.0.
+pub fn assist_preset(profile: &Value) -> Option<Value> {
+    let pct = profile.get("damage_pct").and_then(|v| v.as_f64()).unwrap_or(100.0).round().clamp(0.0, 100.0);
+    if pct >= 100.0 {
+        return None;
+    }
+    let mut p = serde_json::Map::new();
+    p.insert("type".into(), json!("AssistPresetListType_CUSTOM"));
+    for f in ["automatic_gearbox", "automatic_clutch", "manual_ignition", "automatic_clutch_on_start",
+              "automatic_pit_limiter", "automatic_drs", "automatic_blip", "automatic_lights",
+              "automatic_wipers", "ideal_line", "standing_start_assist"] {
+        p.insert(f.into(), json!("RacingSetting_FREE"));
+    }
+    p.insert("stability_control_min".into(), json!(0.0));
+    p.insert("stability_control_max".into(), json!(1.0));
+    p.insert("damage_rate".into(), json!(pct / 100.0 - 1.0));
+    Some(Value::Object(p))
 }
 
 /// The free roam map's spawn towns, in the order freeroam_spawn_park indexes.
@@ -624,20 +653,14 @@ fn start_inner(mut profile: Value) -> Value {
             return json!({"ok": false, "error": format!("{label} port {port} is already in use - stop whatever is on it first (a server left running on these ports will spin and eat all memory)")});
         }
     }
-    // ⚠ damage is global to the install: say so when this start cannot have its own
-    let want_damage = profile.get("damage_pct").and_then(|v| v.as_f64()).map(|v| v as i64).unwrap_or(100);
+    // Damage now travels in this server's own season blob (assist_preset).
+    // The old route patched the shared practice/race templates in the server
+    // archive; put them back to factory so no server inherits a leftover.
     let mut warning = String::new();
-    if live.is_empty() {
-        let r = damage::apply_for(&profile);
+    if live.is_empty() && damage::status()["damage"].as_i64() != Some(100) {
+        let r = damage::set_damage(100.0);
         if r["ok"] != true {
-            warning = format!("damage could not be set to {want_damage}%: {} - the server uses the archive's current setting",
-                              r["error"].as_str().unwrap_or("unknown error"));
-        }
-    } else {
-        let cur = damage::status()["damage"].as_i64();
-        if cur != Some(want_damage) {
-            warning = format!("another server is running, so damage stays at {} instead of {want_damage}% (it is one setting for every server)",
-                              cur.map(|c| format!("{c}%")).unwrap_or_else(|| "its current setting".into()));
+            warning = format!("could not restore the factory session templates: {}", r["error"].as_str().unwrap_or("unknown error"));
         }
     }
     if !warning.is_empty() {
