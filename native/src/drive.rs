@@ -2056,6 +2056,9 @@ pub fn public_servers() -> Value {
             "track": s_or(s.get("track")), "layout": s_or(s.get("layout")), "game_mode": gm,
             "players": or0("players"), "max_players": or0("max_players"), "ping": or0("ping"),
             "cars": idx, "locked": truthy(s.get("driver_password")),
+            // free roam (GameModeType 5): the join can start from a saved spot
+            "free_roam": int0(s.get("game_mode_type")) == 5,
+            "time_of_day": s_or(s.get("time_of_day")),
             "source": ({ let v = s_or(s.get("source")); if v.is_empty() { "lobby".to_string() } else { v } }),
             "share_url": s_or(s.get("share_url")), "track_origin": s_or(s.get("track_origin")),
         }));

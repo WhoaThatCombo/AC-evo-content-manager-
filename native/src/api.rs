@@ -429,7 +429,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/convert" | "/api/convert/cars" | "/api/convert/status" | "/api/convert/tracks"
             | "/api/convert/track_info" | "/api/convert/earlier"
             | "/api/evoview/catalog" | "/api/evoview/caps" | "/api/evoview/setups" | "/api/evoview/state"
-            | "/api/evoview/controls" | "/api/evoview/replays"),
+            | "/api/evoview/controls" | "/api/evoview/replays" | "/api/evoview/places"),
         Method::POST => matches!(path, "/api/config" | "/api/splines/ship"
             | "/api/trackdeploy/deploy" | "/api/trackdeploy/restore"
             | "/api/trackdeploy/redeclare" | "/api/trackdeploy/redeclare_client"
@@ -987,6 +987,7 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/evoview/state") => json_resp(200, &blocking(crate::evodrive::state).await),
         (false, "/api/evoview/controls") => json_resp(200, &blocking(crate::evodrive::controls).await),
         (false, "/api/evoview/replays") => json_resp(200, &blocking(crate::evoreplay::list).await),
+        (false, "/api/evoview/places") => { let t = q_get(&query, "track").unwrap_or_default(); json_resp(200, &blocking(move || crate::evodrive::places(&t)).await) }
         (true, "/api/evoview/replay_info") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evoreplay::info(&b)).await) }
         (true, "/api/evoview/replay_play") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evoreplay::play(&b)).await) }
         (true, "/api/evoview/replay_folder") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evoreplay::reveal(&b)).await) }

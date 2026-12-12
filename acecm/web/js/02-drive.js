@@ -13,6 +13,7 @@ let _driveSel = null;
 let driveFilter = {
   car: '', track: '',
   sort: 'players',
+  mode: '',          // '' every server, 'roam' free roam only, 'race' the rest
   hideFull: true,
   hideLocked: false,
   hasPlayers: false,
@@ -725,13 +726,46 @@ async function drivePage() {
   pwInp.value = sel.password || '';
   pwInp.oninput = () => { sel.password = pwInp.value; };
   pwField.append(el('span', null, 'Password'), pwInp);
+  /* Free roam servers only: where evoview drops you in - the pit garage the
+     server hands out, or a spot you saved in evoview with Esc > Places on
+     that map. The game picks its own spawn, so this is for Join in evoview. */
+  const frField = el('label', 'f');
+  frField.style.display = 'none';
+  const frSel = el('select');
+  frSel.onchange = () => { sel.fr_place = frSel.value; };
+  frField.title = 'Spots come from evoview\'s Esc > Places > Save spot on this map';
+  frField.append(el('span', null, 'Start at (evoview)'), frSel);
+  let frTrack = null;
+  async function paintFreeRoam() {
+    const s = sel.via === 'local' ? localOf() : (sel.via === 'server' ? serverOf() : null);
+    const roam = !!s && (sel.via === 'local'
+      ? String(s.game_mode || '').toUpperCase() === 'FREEROAM' : !!s.free_roam);
+    frField.style.display = roam && evoBtn.style.display !== 'none' ? '' : 'none';
+    if (!roam) return;
+    const track = String(s.track || 'eifel').toLowerCase();
+    if (frTrack === track) return;
+    frTrack = track;
+    let names = [];
+    try { names = ((await api('evoview/places?track=' + encodeURIComponent(track))) || {}).places || []; } catch (e) { /* none saved */ }
+    frSel.innerHTML = '';
+    const opt = (v, lab) => { const o = el('option', null, esc(lab)); o.value = v; frSel.append(o); };
+    opt('', 'Pit garage (the server\'s)');
+    names.forEach(n => opt(n, '★ ' + n));
+    if (!names.length) {
+      const o = el('option', null, 'No saved spots yet - Esc > Places in evoview');
+      o.disabled = true;
+      frSel.append(o);
+    }
+    frSel.value = names.includes(sel.fr_place) ? sel.fr_place : '';
+    sel.fr_place = frSel.value;
+  }
   const hint = el('div', 'tiny dim',
     'Writes the session, launches the game, and opens the pit menu '
     + 'so you can change setup. Close the game first so the save sticks.');
   // the step checklist sits right under the button it reports on
   const stepsBox = el('div', 'jobsteps');
   stepsBox.hidden = true;
-  sessionPane.append(pwField, driveBtn, evoBtn, stepsBox, st, hint);
+  sessionPane.append(pwField, frField, driveBtn, evoBtn, stepsBox, st, hint);
 
   /* ---- Online: ONE panel, laid out like any server browser -------------
      Tabs and tools across the top, the list filling the middle, and what
@@ -899,7 +933,7 @@ async function drivePage() {
     const parts = [[trkSearch, slotSearch], [directBox, slotDirect],
                    [srvBox, onlBody], [stepsBox, onlBody],
                    [trkHead, footSel], [favBtn, footSel], [carHead, footCar],
-                   [pwField, footGo], [assistBtn, footGo], [driveBtn, footGo], [evoBtn, footGo],
+                   [pwField, footGo], [frField, footGo], [assistBtn, footGo], [driveBtn, footGo], [evoBtn, footGo],
                    [st, onlFoot]];
     evoBtn.style.display = on ? '' : 'none';
     if (on) {
@@ -1487,6 +1521,16 @@ async function drivePage() {
       sort.append(o);
     });
     sort.onchange = () => { driveFilter.sort = sort.value; paintServers(); };
+    const modeSel = el('select');
+    modeSel.title = 'Free roam servers are the open Eifel map; the rest run '
+      + 'practice, qualifying and race sessions';
+    [['', 'All modes'], ['roam', 'Free roam'], ['race', 'Sessions']].forEach(([v, lab]) => {
+      const o = el('option', null, lab);
+      o.value = v;
+      if (v === (driveFilter.mode || '')) o.selected = true;
+      modeSel.append(o);
+    });
+    modeSel.onchange = () => { driveFilter.mode = modeSel.value; paintServers(); };
     const chk = (key, lab) => {
       const l = el('label', 'ctl');
       const c = el('input');
@@ -1496,7 +1540,7 @@ async function drivePage() {
       l.append(c, el('span', null, lab));
       return l;
     };
-    srvFilters.append(sort,
+    srvFilters.append(sort, modeSel,
       chk('hideFull', 'Hide full'),
       chk('hideLocked', 'Hide password'),
       chk('hasPlayers', 'Has players'),
@@ -1589,6 +1633,8 @@ async function drivePage() {
       if (driveFilter.hideFull && num(s.players) >= num(s.max_players)
           && num(s.max_players) > 0) return false;
       if (driveFilter.hideLocked && s.locked) return false;
+      if (driveFilter.mode === 'roam' && !s.free_roam) return false;
+      if (driveFilter.mode === 'race' && s.free_roam) return false;
       if (driveFilter.hasPlayers && num(s.players) < 1) return false;
       if (driveFilter.haveTrack && !ownTrack(s)) return false;
       if (driveFilter.haveCar && !ownCarOn(s)) return false;
@@ -1626,6 +1672,7 @@ async function drivePage() {
       const name = el('div', 'name');
       name.append(el('span', 'nm',
         esc((s.name || '(unnamed)') + (s.locked ? ' 🔒' : ''))));
+      if (s.free_roam) name.append(el('span', 'pill roam', 'Free roam'));
       if (isAcecm(s)) {
         name.append(el('span', 'pill acecm', '<i class="dot"></i>ACECM'));
       }
@@ -1926,6 +1973,7 @@ async function drivePage() {
        picker dialog can borrow it. */
     if (trkCol.parentNode !== leftCol) leftCol.append(trkCol);
     layoutOnline(on);
+    paintFreeRoam();
     if (typeof matchPaneHeights === 'function') matchPaneHeights();
     if (sel.via === 'server') {
       const s = serverOf();
@@ -2039,6 +2087,10 @@ async function drivePage() {
     Object.assign(env, { EVOVIEW_MP: addr, EVOVIEW_MP_PRESET: c.id });
     const name = String((ep.knobs || {}).mp_name || '').trim();
     if (name) env.EVOVIEW_MP_NAME = name;
+    // a locked server's password, as the game's join sends it
+    if (s.locked && sel.password) env.EVOVIEW_MP_PASSWORD = sel.password;
+    // free roam: start from a saved Places spot instead of the pit garage
+    if (frField.style.display !== 'none' && sel.fr_place) env.EVOVIEW_MP_PLACE = sel.fr_place;
     // any track id will do: evoview loads the server's own track and layout
     const profile = Object.assign({}, ep, { car: c.model, track: ep.track || 'brands_hatch', layout: '', livery: '', setup: '' });
     evoBtn.disabled = true;

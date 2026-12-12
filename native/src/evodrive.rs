@@ -680,6 +680,26 @@ pub fn stop() -> Value {
     json!({"ok": true})
 }
 
+/// The spots saved on a track with evoview's Esc > Places
+/// (%APPDATA%\evoview\places\<track>.json, evoview freeroam.rs): the
+/// names a free roam join can start from (EVOVIEW_MP_PLACE).
+pub fn places(track: &str) -> Value {
+    // the same file name evoview makes of the track id
+    let id: String = track.rsplit(['/', '\\']).next().unwrap_or("").chars()
+        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    if id.is_empty() || id.starts_with('.') {
+        return json!({"ok": false, "error": "no track", "places": []});
+    }
+    let names: Vec<String> = std::fs::read_to_string(cfg_dir().join("places").join(format!("{id}.json"))).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default().iter()
+        .filter_map(|e| e.get("name").and_then(|n| n.as_str()).map(|n| n.chars().take(64).collect()))
+        .collect();
+    // newest first, as evoview's Places lists them
+    json!({"ok": true, "places": names.into_iter().rev().collect::<Vec<_>>()})
+}
+
 // ------------------------------------------------------------ controls --
 
 fn cfg_dir() -> PathBuf {
