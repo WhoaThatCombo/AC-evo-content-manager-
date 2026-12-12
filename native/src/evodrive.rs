@@ -87,7 +87,7 @@ fn has_tokens(exe: &Path, tokens: &[String]) -> Map<String, Value> {
     tokens.iter().map(|t| (t.clone(), json!(e.seen.get(t).copied().unwrap_or(false)))).collect()
 }
 
-fn exe_has(exe: &Path, token: &str) -> bool {
+pub(crate) fn exe_has(exe: &Path, token: &str) -> bool {
     has_tokens(exe, &[token.to_string()]).get(token) == Some(&json!(true))
 }
 
@@ -659,8 +659,9 @@ pub fn launch(body: &Value) -> Value {
         // an AC1 car's livery is one of its skins folders
         env.push((if car.starts_with("ac1:") { "EVOVIEW_AC1_SKIN" } else { "EVOVIEW_VISUAL" }.into(), livery));
     }
-    // AC1 content: the install the Convert page uses (Settings), so both agree
-    if car.starts_with("ac1:") || track.starts_with("ac1:") {
+    // AC1 content: the install the Convert page uses (Settings), so both
+    // agree (online too: an evoview server can run an AC1 track)
+    if car.starts_with("ac1:") || track.starts_with("ac1:") || env_wants_mp(body) {
         let root = crate::convert::s(&crate::convert::settings(), "ac1_root");
         if !root.is_empty() && Path::new(&root).is_dir() {
             env.push(("EVOVIEW_AC1_ROOT".into(), root));
@@ -671,6 +672,11 @@ pub fn launch(body: &Value) -> Value {
         env.push((k, v));
     }
     spawn(&exe, args, env, format!("{car} on {track}"), skipped, body.get("replace") == Some(&json!(true)))
+}
+
+/// Whether the launch joins a server (the page's env names EVOVIEW_MP).
+fn env_wants_mp(body: &Value) -> bool {
+    body.get("env").and_then(|e| e.get("EVOVIEW_MP")).is_some()
 }
 
 /// The page's `env` (knob table already turned into EVOVIEW_* values): each

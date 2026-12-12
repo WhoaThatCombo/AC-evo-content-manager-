@@ -266,6 +266,10 @@ details > summary:hover{color:var(--fg)}
 .evo-under label.f{margin-bottom:0}
 .evo-more{margin:2px 0 14px}
 .evo-more > summary{margin-bottom:10px}
+.evo-sub{font:600 12px/1.3 var(--ui);color:var(--dim);margin:6px 0 8px}
+.evo-online .evo-sub + .evo-hint{margin:-4px 0 8px}
+.evo-online > button{margin-bottom:6px}
+.evo-online button[hidden]{display:none}
 .evo-later{margin-top:6px}
 .evo-later > summary{margin-bottom:6px}
 .evo-tok{font:11px var(--mono);color:var(--dim2)}

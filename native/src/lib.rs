@@ -25,6 +25,7 @@ pub mod drive;
 pub mod events;
 pub mod freeroamwalls;
 pub mod evodrive;
+pub mod evonethost;
 pub mod evoreplay;
 pub mod evoreg;
 pub mod evoshare;
