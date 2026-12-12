@@ -21,7 +21,7 @@ pub(crate) fn has_layouts(dir: &Path) -> bool {
     !layouts(dir).is_empty()
 }
 
-fn layouts(dir: &Path) -> Vec<String> {
+pub(crate) fn layouts(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().filter(|e| {
         let n = e.file_name().to_string_lossy().to_lowercase();
         e.path().is_dir() && n != "ui" && n != "skins" && e.path().join("data").join("surfaces.ini").is_file()
@@ -30,7 +30,7 @@ fn layouts(dir: &Path) -> Vec<String> {
     v
 }
 
-fn ui_track(dir: &Path, layout: Option<&str>) -> Map<String, Value> {
+pub(crate) fn ui_track(dir: &Path, layout: Option<&str>) -> Map<String, Value> {
     let mut m = Map::new();
     let cands: Vec<PathBuf> = layout.map(|l| dir.join("ui").join(l).join("ui_track.json")).into_iter().chain([dir.join("ui").join("ui_track.json")]).collect();
     for p in cands {

@@ -336,6 +336,75 @@ pub(crate) fn tracks(pkg: &Path) -> Vec<Value> {
     out
 }
 
+// ------------------------------------------------------------- AC1 ------
+
+/// "12.9 km", "3908m", "3,908 m", "4655" (metres) -> metres.
+fn ac1_length_m(s: &str) -> Option<f64> {
+    let low = s.to_lowercase().replace(',', "");
+    let num: String = low.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let v: f64 = num.parse().ok()?;
+    let m = if low.contains("km") || v < 100.0 { v * 1000.0 } else { v };
+    (m > 100.0 && m < 100_000.0).then_some(m.round())
+}
+
+/// `ac1:<folder>` or `ac1:<folder>/<layout>`, each part a plain folder name.
+pub(crate) fn ac1_name_ok(x: &str) -> bool {
+    let Some(rest) = x.strip_prefix("ac1:") else { return false };
+    let mut parts = rest.split('/');
+    let ok = |p: &str| crate::convert::valid_folder(p) && p.len() < 100 && p.chars().all(|c| c.is_ascii_alphanumeric() || "_-. ".contains(c));
+    parts.next().is_some_and(ok) && parts.next().map_or(true, ok) && parts.next().is_none()
+}
+
+/// The AC1 install's cars and tracks for evoview, which drives them as they
+/// are (no conversion): the Convert page's lists, renamed `ac1:<folder>`.
+/// Locked (CSP-protected) models are left out - evoview cannot read them.
+fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
+    let cars = crate::convert::cars();
+    let cars: Vec<Value> = cars.get("cars").and_then(|c| c.as_array()).into_iter().flatten()
+        // locked models, and cars from extra folders (evoview reads the install only)
+        .filter(|c| c.get("protected") != Some(&json!(true)) && c.get("from").is_none())
+        .filter_map(|c| {
+            let folder = c.get("folder")?.as_str()?;
+            let id = format!("ac1:{folder}");
+            if !ac1_name_ok(&id) {
+                return None;
+            }
+            let name = c.get("name").and_then(|v| v.as_str()).unwrap_or(folder);
+            let skins: Vec<String> = crate::convert::source_item("cars", folder)
+                .and_then(|d| std::fs::read_dir(d.join("skins")).ok())
+                .map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            let mut skins = skins;
+            skins.sort();
+            Some(json!({"id": id, "label": name, "ac1": true, "folder": folder, "skins": skins,
+                        "brand": c.get("brand").cloned().unwrap_or(Value::Null)}))
+        }).collect();
+    let tracks = crate::converttrack::tracks();
+    let tracks: Vec<Value> = tracks.get("tracks").and_then(|c| c.as_array()).into_iter().flatten()
+        .filter(|t| t.get("protected") != Some(&json!(true)) && t.get("from").is_none())
+        .filter_map(|t| {
+            let folder = t.get("folder")?.as_str()?;
+            let id = format!("ac1:{folder}");
+            if !ac1_name_ok(&id) {
+                return None;
+            }
+            let dir = crate::convert::source_item("tracks", folder)?;
+            let ids = crate::converttrack::layouts(&dir);
+            let layouts: Vec<Value> = ids.iter().filter(|l| ac1_name_ok(&format!("{id}/{l}"))).map(|l| {
+                let ui = crate::converttrack::ui_track(&dir, Some(l));
+                let label = ui.get("name").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| pretty_layout(l));
+                json!({"id": l, "label": label, "length_m": ui.get("length").and_then(|v| v.as_str()).and_then(ac1_length_m)})
+            }).collect();
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or(folder);
+            let length = layouts.first().and_then(|l| l.get("length_m")).cloned()
+                .filter(|v| !v.is_null())
+                .or_else(|| t.get("length").and_then(|v| v.as_str()).and_then(ac1_length_m).map(|m| json!(m)))
+                .unwrap_or(Value::Null);
+            Some(json!({"folder": id, "name": name, "layouts": layouts, "length_m": length, "ac1": true, "ac1_folder": folder}))
+        }).collect();
+    (cars, tracks)
+}
+
 /// GET /api/evoview/catalog: everything the Drive page needs in one answer.
 pub fn catalog() -> Value {
     let exe = viewer::viewer_exe();
@@ -361,8 +430,18 @@ pub fn catalog() -> Value {
         let label = if label.is_empty() { c["label"].clone() } else { json!(label) };
         json!({"id": id, "label": label, "mod": c["mod"], "preset": preset})
     }).collect();
-    let mut v = json!({"ok": true, "exe": exe, "package": pkg, "tracks": tracks(Path::new(&pkg)),
-                       "cars": cars, "profile": profile, "state": state()});
+    let mut tracks = tracks(Path::new(&pkg));
+    let mut cars = cars;
+    // AC1 cars and tracks, driven as they are (only an evoview that knows
+    // ac1: names gets them)
+    let ac1_ok = exe.as_ref().is_some_and(|e| exe_has(Path::new(e), "EVOVIEW_AC1_SKIN"));
+    if ac1_ok {
+        let (c, t) = ac1_catalog();
+        cars.extend(c);
+        tracks.extend(t);
+    }
+    let mut v = json!({"ok": true, "exe": exe, "package": pkg, "tracks": tracks,
+                       "cars": cars, "profile": profile, "state": state(), "ac1": ac1_ok});
     if let Some(e) = exe.as_ref().map(PathBuf::from) {
         let x = scan(&e);
         v["env"] = json!(x.env);
@@ -528,7 +607,8 @@ pub fn launch(body: &Value) -> Value {
         return json!({"ok": false, "error": "pick a track and a car first"});
     }
     let ok_id = |x: &str| x.chars().all(|c| c.is_ascii_alphanumeric() || "_-. ".contains(c)) && x.len() < 120;
-    if !ok_id(&track) || !ok_id(&car) {
+    let ok_name = |x: &str| ok_id(x) || ac1_name_ok(x);
+    if !ok_name(&track) || !ok_name(&car) {
         return json!({"ok": false, "error": "that track or car id has characters evoview cannot take"});
     }
     // a launch from elsewhere (the Play page's Join in evoview) borrows the
@@ -543,10 +623,24 @@ pub fn launch(body: &Value) -> Value {
         return json!({"ok": false, "error": "game install not found - set the game folder in Settings"});
     };
     let exe_p = PathBuf::from(&exe);
+    let layout = s("layout");
+    // an AC1 track carries its layout in the name (ac1:<folder>/<layout>)
+    // (the page's first layout is "": named here, since evoview's look and
+    // physics would otherwise each pick their own default)
+    let track = if track.starts_with("ac1:") && !track.contains('/') {
+        let lay = if layout.is_empty() {
+            crate::convert::source_item("tracks", &track[4..]).map(|d| crate::converttrack::layouts(&d))
+                .and_then(|v| v.into_iter().next()).unwrap_or_default()
+        } else {
+            layout.clone()
+        };
+        if !lay.is_empty() && ac1_name_ok(&format!("{track}/{lay}")) { format!("{track}/{lay}") } else { track }
+    } else {
+        track
+    };
     let mut args = vec![pkg.clone(), "--track".to_string(), track.clone(), "--drive-car".to_string(), car.clone()];
     let mut skipped: Vec<String> = vec![];
-    let layout = s("layout");
-    if !layout.is_empty() && ok_id(&layout) {
+    if !track.starts_with("ac1:") && !layout.is_empty() && ok_id(&layout) {
         args.push("--layout".into());
         args.push(layout);
     }
@@ -562,7 +656,15 @@ pub fn launch(body: &Value) -> Value {
     let mut env: Vec<(String, String)> = vec![];
     let livery = s("livery");
     if !livery.is_empty() && ok_id(&livery) {
-        env.push(("EVOVIEW_VISUAL".into(), livery));
+        // an AC1 car's livery is one of its skins folders
+        env.push((if car.starts_with("ac1:") { "EVOVIEW_AC1_SKIN" } else { "EVOVIEW_VISUAL" }.into(), livery));
+    }
+    // AC1 content: the install the Convert page uses (Settings), so both agree
+    if car.starts_with("ac1:") || track.starts_with("ac1:") {
+        let root = crate::convert::s(&crate::convert::settings(), "ac1_root");
+        if !root.is_empty() && Path::new(&root).is_dir() {
+            env.push(("EVOVIEW_AC1_ROOT".into(), root));
+        }
     }
     for (k, v) in env_from(body, &exe_p, &mut skipped) {
         env.retain(|(n, _)| *n != k);

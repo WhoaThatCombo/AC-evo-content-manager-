@@ -485,9 +485,16 @@ function evoTile(box, img, title, sub, open) {
   box.title = 'Click to choose';
 }
 
-const evoCarImg = c => 'api/thumb/car?id=' + encodeURIComponent(c.id)
-  + (c.preset ? '&preset=' + encodeURIComponent(c.preset) : '') + picV();
-const evoTrackImg = f => 'api/thumb/track?folder=' + encodeURIComponent(f);
+// AC1 content (ac1:<folder>) shows the AC1 install's own pictures, as the
+// Convert page does
+const evoCarImg = c => c.ac1
+  ? 'api/convert/preview?thumb=1&car=' + encodeURIComponent(c.folder)
+  : 'api/thumb/car?id=' + encodeURIComponent(c.id)
+    + (c.preset ? '&preset=' + encodeURIComponent(c.preset) : '') + picV();
+const evoTrackImg = f => String(f).startsWith('ac1:')
+  ? 'api/convert/track_preview?thumb=1&car=' + encodeURIComponent(String(f).slice(4))
+  : 'api/thumb/track?folder=' + encodeURIComponent(f);
+const evoTag = x => (x.ac1 ? 'AC1' : (x.mod ? 'mod' : ''));
 const evoKm = m => (m ? (m / 1000).toFixed(m < 10000 ? 2 : 1) + ' km' : '');
 
 /* ---------------------------------------------------------------- Drive -- */
@@ -559,7 +566,7 @@ async function evoDrivePage() {
     const c = cars.find(x => x.id === sel.car);
     evoTile(carTile, c ? evoCarImg(c) : '', c ? c.label : '', c ? c.id : '', () =>
       evoPicker('Car', cars.map(x => ({ key: x.id, img: evoCarImg(x), title: x.label,
-        sub: x.id, tag: x.mod ? 'mod' : '' })), sel.car, id => {
+        sub: x.ac1 ? 'Assetto Corsa · ' + x.folder : x.id, tag: evoTag(x) })), sel.car, id => {
         sel.car = id; sel.livery = ''; sel.setup = '';
         evoSave(); paintCar();
       }));
@@ -571,6 +578,18 @@ async function evoDrivePage() {
     livSel.innerHTML = '<option value="">Default</option>';
     livSel.disabled = true;
     if (!id) return;
+    // an AC1 car: its skins folders (the first is what it wears by default)
+    const ac = cars.find(x => x.id === id && x.ac1);
+    if (ac) {
+      (ac.skins || []).slice(1).forEach(sk => {
+        const o = el('option', null, esc(sk.replace(/_/g, ' ')));
+        o.value = sk;
+        if (sk === sel.livery) o.selected = true;
+        livSel.append(o);
+      });
+      livSel.disabled = (ac.skins || []).length < 2;
+      return;
+    }
     const load = liveryCache[id]
       || (liveryCache[id] = api('viewer/liveries?id=' + encodeURIComponent(id)));
     load.then(r => {
@@ -592,6 +611,11 @@ async function evoDrivePage() {
     setSel.innerHTML = '<option value="">Stock setup</option>';
     setHint.textContent = '';
     if (!id) return;
+    if (c && c.ac1) {
+      setSel.disabled = true;
+      setHint.textContent = 'AC1 cars drive on their own data with EVO handling; they have no setup sheet yet';
+      return;
+    }
     const r = await api('evoview/setups?car=' + encodeURIComponent(id)
       + '&label=' + encodeURIComponent(c ? c.label : ''));
     if (sel.car !== id) return;
@@ -636,8 +660,8 @@ async function evoDrivePage() {
       t ? [lay && lays.length > 1 ? lay.label : '', evoKm((lay && lay.length_m) || t.length_m),
            t.folder].filter(Boolean).join(' · ') : '',
       () => evoPicker('Track', tracks.map(x => ({ key: x.folder, img: evoTrackImg(x.folder),
-        title: x.name, sub: [x.folder, x.layouts.length > 1 ? x.layouts.length + ' layouts' : '',
-          evoKm(x.length_m)].filter(Boolean).join(' · '), tag: x.mod ? 'mod' : '' })),
+        title: x.name, sub: [x.ac1 ? 'Assetto Corsa' : x.folder, x.layouts.length > 1 ? x.layouts.length + ' layouts' : '',
+          evoKm(x.length_m)].filter(Boolean).join(' · '), tag: evoTag(x) })),
         sel.track, f => { sel.track = f; sel.layout = ''; evoSave(); paintTrack(); }));
     layBox.innerHTML = '';
     if (lays.length > 1) {
