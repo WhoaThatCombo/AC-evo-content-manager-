@@ -1038,6 +1038,25 @@ async function evoOnlinePage() {
       b.append(tb);
       detail.append(b);
     }
+    // what this PC lacks: the host's ACECM offers its mod content (stock
+    // content never - everyone has it)
+    const lacking = allowed.filter(id => !carOf(id));
+    if ((t && !t.installed) || lacking.length) {
+      const box = el('div', 'evo-lack');
+      box.append(el('div', 'tiny', esc([t && !t.installed ? 'the track (' + t.name + ')' : '',
+        lacking.length ? lacking.length + ' of its cars (' + lacking.map(carName).join(', ') + ')' : '']
+        .filter(Boolean).join(' and ') + ' not installed here.')));
+      const get = el('button', 'sm', 'Get content from the host');
+      get.title = 'Downloads the mod cars and track this server runs from the host’s ACECM, if it shares them';
+      get.onclick = () => {
+        const host = r.addr.replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+        const port = (r.addr.match(/:(\d+)$/) || [])[1] || '9750';
+        contentFrom({ server_ip: host }, 'evonet-' + port);
+      };
+      box.append(get, el('div', 'tiny dim evo-hint', 'Mod content only, from a host running ACECM. '
+        + 'Stock Assetto Corsa and EVO content comes from your own games.'));
+      detail.append(box);
+    }
     // the car: one the server allows and this PC has
     const usable = cars.filter(c => !allowed.length || allowed.includes(c.id));
     if (!usable.length) {
@@ -1067,11 +1086,6 @@ async function evoOnlinePage() {
     const pw = inp(evoOnlinePw.join[r.addr] || '', 'the server’s password', 'password');
     pw.oninput = () => { evoOnlinePw.join[r.addr] = pw.value; };
     if (i.password) detail.append(mkf('Password', pw));
-    if (t && !t.installed) {
-      detail.append(el('div', 'tiny evo-bad evo-hint', t.ac1
-        ? 'This server runs an Assetto Corsa track you do not have installed.'
-        : 'This server runs a track that is not in your game.'));
-    }
     const go = el('button', 'primary', 'Join');
     if (i.max && pl.length >= i.max) { go.disabled = true; go.textContent = 'Full'; }
     go.onclick = () => evoJoin(r.addr, i, carSel.value, livSel.value, pw.value);
@@ -1198,7 +1212,8 @@ async function evoOnlinePage() {
   const startBtn = el('button', 'primary', 'Start server');
   const hostNote = el('div', 'tiny dim evo-hint',
     'Windows may ask to let evoview through the firewall the first time: allow it, or nobody else can join. '
-    + 'For players outside your network, forward the port (TCP and UDP) on your router to this PC.');
+    + 'Your router is asked to open the port by itself (UPnP, Settings); if it cannot, forward TCP and UDP on it yourself. '
+    + 'Mod cars and tracks the server runs are offered to players who lack them.');
   hostForm.append(grid, el('h3', 'evo-sub', 'Allowed cars'), anyL, carBox, mkf('Welcome message', hmotd), startBtn, hostNote);
 
   startBtn.onclick = async () => {
@@ -1236,9 +1251,27 @@ async function evoOnlinePage() {
         row.append(el('span', null, `Address on your network: <b>${esc(hs.lan)}</b>`), b);
         share.append(row);
       }
-      share.append(el('div', 'tiny dim evo-hint', `Players on your network find it under Search this network. `
-        + `Over the internet they need your public address and port ${hs.port}, with TCP and UDP ${hs.port} `
-        + 'forwarded on your router to this PC.'));
+      // over the internet: UPnP opened the port, or the host forwards it
+      const u = hs.upnp;
+      if (hs.public && u && u.ok) {
+        const b = el('button', 'sm', 'Copy');
+        b.onclick = () => navigator.clipboard.writeText(hs.public).then(() => toast('Copied ' + hs.public));
+        const row = el('div', 'row wrap evo-acts');
+        row.append(el('span', null, `Over the internet: <b>${esc(hs.public)}</b>`), b);
+        share.append(row, el('div', 'tiny dim evo-hint', `Your router opened port ${hs.port} by itself (UPnP${u.router ? ', ' + esc(u.router) : ''}). `
+          + 'Players on your network find the server under Search this network.'));
+      } else if (hs.upnp_wanted && !u) {
+        share.append(el('div', 'tiny dim evo-hint', 'Asking your router to open the port (UPnP)…'));
+      } else {
+        share.append(el('div', 'tiny dim evo-hint', (u && u.error ? `Your router did not open the port by itself: ${esc(u.error)}. ` : '')
+          + `For players outside your network, forward TCP and UDP ${hs.port} on your router to this PC and give them `
+          + `your public address with port ${hs.port}` + (u && u.external_ip ? ` (<b>${esc(u.external_ip)}:${hs.port}</b>)` : '') + '. '
+          + 'Players on your network find the server under Search this network.'));
+      }
+      if (hs.sharing) {
+        share.append(el('div', 'tiny dim evo-hint', 'Players who lack this server’s mod cars or track can download them from you '
+          + '(Get content on their Online page). Stock content is never shared.'));
+      }
       hostLive.append(share);
       // drivers
       if (pl.length) {

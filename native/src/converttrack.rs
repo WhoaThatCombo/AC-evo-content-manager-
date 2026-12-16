@@ -126,7 +126,7 @@ pub fn image(folder: &str, layout: &str, outline: bool) -> Option<PathBuf> {
 /// The kn5 files the layouts actually load (the FILE= lines of models*.ini,
 /// else <folder>.kn5). Spare copies kept in sub-folders ("Enhanced Version")
 /// don't count towards a track being locked.
-fn used_kn5s(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn used_kn5s(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {

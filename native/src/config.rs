@@ -45,6 +45,7 @@ pub fn defaults() -> Map<String, Value> {
         "evoview": {},
         "backend_listen": "127.0.0.1",
         "auto_proxy": true,
+        "upnp": true,
         "default_tcp_port": 9700,
         "default_http_port": 8080
     });

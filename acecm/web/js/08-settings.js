@@ -335,7 +335,7 @@ async function settingsPage() {
   p.append(ic);
 
   const pc = el('div', 'card');
-  pc.innerHTML = '<h2>Lobby proxy</h2>'
+  pc.innerHTML = '<h2>Lobby proxy and ports</h2>'
     + '<div class="tiny dim" style="margin-bottom:8px">The game talks to Kunos '
     + 'through this process. Drive\'s public server list and Join need it.</div>';
   const pl = el('label', 'ctl');
@@ -357,6 +357,19 @@ async function settingsPage() {
   pl.append(pbox, el('span', null,
     'Start the lobby proxy when ACECM opens, and stop it when ACECM closes'));
   pc.append(pl);
+  // servers this PC hosts (game and evoview) open their ports on the router
+  const ul = el('label', 'ctl');
+  const ubox = el('input');
+  ubox.type = 'checkbox';
+  ubox.checked = cfg.upnp !== false;
+  ubox.onchange = async () => {
+    await api('config', { upnp: ubox.checked });
+    toast(ubox.checked ? 'Servers will open their ports on your router (UPnP)'
+                       : 'UPnP off: forward server ports on your router yourself');
+  };
+  ul.append(ubox, el('span', null,
+    'Open server ports on my router automatically (UPnP), so players outside my network can join'));
+  pc.append(ul);
   p.append(pc);
 
   const c = el('div', 'card');

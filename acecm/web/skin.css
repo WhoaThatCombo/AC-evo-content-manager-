@@ -338,3 +338,5 @@ details > summary:hover{color:var(--fg)}
 .evo-live-head{margin-bottom:10px}
 .evo-share{margin-bottom:10px}
 .evo-online-page .primary{margin-top:10px}
+.evo-lack{margin:0 0 10px;padding:8px 11px;border:1px dashed var(--line);border-radius:6px}
+.evo-lack button{margin-top:6px}

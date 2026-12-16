@@ -24,6 +24,63 @@ struct Host {
     track: String,
     name: String,
     admin_key: String,
+    /// the share entry ("evonet-<port>") when it offers mod content
+    share: Option<String>,
+    /// what UPnP was asked to open (closed again on stop)
+    upnp: Vec<(u16, &'static str)>,
+}
+
+/// The UPnP outcome for the running server (filled in the background).
+static UPNP: Mutex<Option<(u16, Value)>> = Mutex::new(None);
+
+/// The share id of the server on `port`.
+pub fn share_id(port: u16) -> String {
+    format!("evonet-{port}")
+}
+
+/// The mod content a server runs, for joiners who lack it: an AC1 mod track
+/// or EVO mod track, AC1 mod cars and EVO mod cars among the allowed ones.
+/// Stock content never (everyone has it; it is not ours to hand out). With
+/// any car allowed only the track: the host cannot know what others bring.
+fn needs(track: &str, cars: &[String]) -> Value {
+    let (mut mods, mut tracks, mut ac1c, mut ac1t) = (Vec::<String>::new(), Vec::<String>::new(), Vec::<String>::new(), Vec::<String>::new());
+    if let Some(t) = track.strip_prefix("ac1:") {
+        let folder = t.split('/').next().unwrap_or("");
+        if crate::ac1share::shareable_track(folder) {
+            ac1t.push(folder.to_string());
+        }
+    } else if crate::autoshare::imported_tracks().contains(track) {
+        tracks.push(track.to_string());
+    }
+    let by_car = crate::autoshare::mod_by_car();
+    for c in cars {
+        if let Some(f) = c.strip_prefix("ac1:") {
+            if crate::ac1share::shareable_car(f) && !ac1c.iter().any(|x| x == f) {
+                ac1c.push(f.to_string());
+            }
+        } else if let Some(m) = by_car.get(c) {
+            if !mods.contains(m) {
+                mods.push(m.clone());
+            }
+        }
+    }
+    json!({"required_mods": mods, "required_tracks": tracks, "required_ac1_cars": ac1c, "required_ac1_tracks": ac1t})
+}
+
+fn has_needs(n: &Value) -> bool {
+    ["required_mods", "required_tracks", "required_ac1_cars", "required_ac1_tracks"].iter()
+        .any(|k| n[*k].as_array().is_some_and(|a| !a.is_empty()))
+}
+
+/// Undo what a running server set up: its share entry, its router ports.
+fn cleanup(share: Option<String>, ports: Vec<(u16, &'static str)>) {
+    if let Some(id) = share {
+        crate::registry::remove(&id);
+        crate::registry::forget_public_sizes();
+    }
+    *UPNP.lock().unwrap() = None;
+    // ⚠ in line, not a thread: quitting exits right after this
+    crate::upnp::close_all(&ports);
 }
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 
@@ -335,7 +392,39 @@ pub fn start(body: &Value) -> Value {
         Err(e) => return json!({"ok": false, "error": format!("could not start the server: {e}")}),
     };
     crate::logs::info(format!("evonet host: pid {} port {port} track {track}", child.id()));
-    *HOST.lock().unwrap() = Some(Host { child, started: std::time::Instant::now(), port, track, name, admin_key });
+    // the mod content it runs, offered to joiners who lack it (Online page)
+    let n = needs(&track, &cars);
+    let share = has_needs(&n).then(|| {
+        let id = share_id(port);
+        let mut e = n.clone();
+        e["id"] = json!(id);
+        e["name"] = json!(format!("{name} (evoview)"));
+        e["description"] = json!(format!("evoview server on {track}"));
+        e["kind"] = json!("evonet");
+        e["port"] = json!(port);
+        e["ip"] = json!("");
+        e["public"] = json!(true);
+        let _ = crate::registry::upsert(&e);
+        crate::registry::forget_public_sizes();
+        id
+    });
+    // the router opens the ports itself when it can; ACECM's own port too
+    // when there is content to fetch from it
+    let mut ports: Vec<(u16, &'static str)> = vec![(port, "TCP"), (port, "UDP")];
+    if share.is_some() {
+        ports.push((paths::listen().port, "TCP"));
+    }
+    let ports = if crate::upnp::enabled() { ports } else { Vec::new() };
+    *UPNP.lock().unwrap() = None;
+    if !ports.is_empty() {
+        let (pp, nm) = (ports.clone(), name.clone());
+        std::thread::spawn(move || {
+            let r = crate::upnp::open_all(&pp, &format!("ACECM evoview {nm}"));
+            *UPNP.lock().unwrap() = Some((port, r));
+        });
+    }
+    *HOST.lock().unwrap() = Some(Host { child, started: std::time::Instant::now(), port, track, name, admin_key,
+                                        share, upnp: ports });
     // its first line, or why it stopped at once
     std::thread::sleep(std::time::Duration::from_millis(400));
     state()
@@ -344,11 +433,11 @@ pub fn start(body: &Value) -> Value {
 /// POST /api/evoview/host_stop
 pub fn stop() -> Value {
     let mut g = HOST.lock().unwrap();
-    if let Some(h) = g.as_mut() {
+    if let Some(mut h) = g.take() {
         let _ = h.child.kill();
         let _ = h.child.wait();
+        cleanup(h.share.take(), std::mem::take(&mut h.upnp));
     }
-    *g = None;
     json!({"ok": true, "running": false})
 }
 
@@ -363,7 +452,9 @@ pub fn state() -> Value {
     };
     if !matches!(h.child.try_wait(), Ok(None)) {
         let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
-        *g = None;
+        if let Some(mut h) = g.take() {
+            cleanup(h.share.take(), std::mem::take(&mut h.upnp));
+        }
         return json!({"ok": true, "running": false, "stopped": why, "log": tail, "default_port": DEFAULT_PORT});
     }
     // "...; N player(s)" on every join and leave
@@ -376,7 +467,14 @@ pub fn state() -> Value {
     let mut v = json!({"ok": true, "running": true, "port": h.port, "track": h.track, "name": h.name,
            "seconds": h.started.elapsed().as_secs(), "players": players,
            "lan": lan.as_ref().map(|ip| format!("{ip}:{}", h.port)), "local": format!("127.0.0.1:{}", h.port),
-           "log": tail});
+           "log": tail, "sharing": h.share.is_some(), "upnp_wanted": !h.upnp.is_empty()});
+    if let Some((p, u)) = UPNP.lock().unwrap().as_ref().filter(|(p, _)| *p == port) {
+        let _ = p;
+        v["upnp"] = u.clone();
+        if let Some(ip) = u["external_ip"].as_str() {
+            v["public"] = json!(format!("{ip}:{port}"));
+        }
+    }
     drop(g);
     // the live list from the server itself (an older evoview: the count only)
     if let Ok((i, _)) = ask(&format!("127.0.0.1:{port}"), &json!({"t": "info"}), 800) {

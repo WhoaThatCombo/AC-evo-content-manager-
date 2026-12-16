@@ -293,7 +293,10 @@ pub fn manifest(sid: &str, base_url: &str, digests: bool) -> Value {
     let mut acemods = Vec::new();
     let mut total: u64 = 0;
     for (kind, names, finder) in [("mod", strs(&entry, "required_mods"), mod_files as fn(&str) -> Vec<(String, PathBuf)>),
-                                  ("track", strs(&entry, "required_tracks"), track_files)] {
+                                  ("track", strs(&entry, "required_tracks"), track_files),
+                                  // Assetto Corsa mods an evoview server runs (ac1share.rs)
+                                  ("ac1car", strs(&entry, "required_ac1_cars"), crate::ac1share::car_files),
+                                  ("ac1track", strs(&entry, "required_ac1_tracks"), crate::ac1share::track_files)] {
         for name in names {
             let got = finder(&name);
             if got.is_empty() {
@@ -315,7 +318,7 @@ pub fn manifest(sid: &str, base_url: &str, digests: bool) -> Value {
                 files.push(json!({"path": rel, "size": size, "sha256": sha, "kind": kind,
                                   "url": format!("{base_url}/api/registry/file?id={sid}&path={rel}")}));
             }
-            if digests && !cover.is_empty() {
+            if digests && !cover.is_empty() && !kind.starts_with("ac1") {
                 let (akind, src) = if kind == "mod" { ("car", pkg_src) } else { ("track", track_root(&name)) };
                 if let Some(src) = src {
                     let url = format!("{base_url}/api/registry/acemod?id={sid}&kind={akind}&name={name}");
@@ -330,7 +333,7 @@ pub fn manifest(sid: &str, base_url: &str, digests: bool) -> Value {
         flush_cache();
     }
     let mut server = Map::new();
-    for k in ["id", "name", "description", "ip", "port"] {
+    for k in ["id", "name", "description", "ip", "port", "kind"] {
         server.insert(k.into(), entry.get(k).cloned().unwrap_or(Value::Null));
     }
     json!({"ok": true, "server": server, "files": files, "total_bytes": total, "missing_locally": missing, "acemods": acemods})
@@ -346,6 +349,16 @@ pub fn resolve(sid: &str, rel: &str) -> Option<PathBuf> {
     }
     for t in strs(&entry, "required_tracks") {
         if let Some((_, p)) = track_files(&t).into_iter().find(|(r, _)| r == rel) {
+            return Some(p);
+        }
+    }
+    for c in strs(&entry, "required_ac1_cars") {
+        if let Some((_, p)) = crate::ac1share::car_files(&c).into_iter().find(|(r, _)| r == rel) {
+            return Some(p);
+        }
+    }
+    for t in strs(&entry, "required_ac1_tracks") {
+        if let Some((_, p)) = crate::ac1share::track_files(&t).into_iter().find(|(r, _)| r == rel) {
             return Some(p);
         }
     }
@@ -515,7 +528,7 @@ fn compute_sizes(entries: &[Value], base_url: &str) -> Map<String, Value> {
 /// content_bytes per entry id, cached - never recomputed on the request
 /// path once something usable is cached (a joiner's probe gives up at 4 s).
 fn public_sizes(entries: &[Value], base_url: &str) -> Map<String, Value> {
-    let mut keys: Vec<String> = entries.iter().map(|e| json!([sv(e, "id"), strs(e, "required_mods"), strs(e, "required_tracks")]).to_string()).collect();
+    let mut keys: Vec<String> = entries.iter().map(|e| json!([sv(e, "id"), strs(e, "required_mods"), strs(e, "required_tracks"), strs(e, "required_ac1_cars"), strs(e, "required_ac1_tracks")]).to_string()).collect();
     keys.sort();
     let key = keys.join("|");
     {
@@ -572,6 +585,10 @@ pub fn public_list(base_url: &str) -> Value {
             "join": format!("join:{}:{}", show(&ip), show(&port)),
             "required_mods": e.get("required_mods").cloned().unwrap_or(json!([])),
             "required_tracks": e.get("required_tracks").cloned().unwrap_or(json!([])),
+            "required_ac1_cars": e.get("required_ac1_cars").cloned().unwrap_or(json!([])),
+            "required_ac1_tracks": e.get("required_ac1_tracks").cloned().unwrap_or(json!([])),
+            // "evonet": an evoview server's content (the Online page fetches it, not the game's Get content)
+            "kind": e.get("kind").cloned().unwrap_or(json!("game")),
             "content_bytes": sizes.get(&id).cloned().unwrap_or(json!(0)),
             "manifest": format!("{base_url}/api/registry/manifest?id={id}"),
         }));

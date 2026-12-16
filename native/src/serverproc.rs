@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 
-use crate::{autoshare, content, damage, detect, lobby, paths, procs, profiles, servers,
+use crate::{autoshare, content, damage, detect, lobby, logs, paths, procs, profiles, servers,
             splines, trackdeploy, trackimport, tracktables};
 
 pub fn template() -> Map<String, Value> {
@@ -720,7 +720,23 @@ fn start_inner(mut profile: Value) -> Value {
     if !warning.is_empty() {
         out["warning"] = json!(warning);
     }
+    // the router opens the ports itself when it can (no manual forwarding)
+    if crate::upnp::enabled() {
+        let r = crate::upnp::open_all(&upnp_ports(&profile), &format!("ACECM {}", sv(&profile, "name")));
+        if r["ok"] != json!(true) {
+            logs::warn(format!("upnp for {}: {}", sv(&profile, "name"), sv(&r, "error")));
+        }
+        out["upnp"] = r;
+    }
     out
+}
+
+/// What a dedicated server needs reachable: the game port (TCP and UDP)
+/// and the HTTP port the lobby checks.
+fn upnp_ports(profile: &Value) -> Vec<(u16, &'static str)> {
+    let tcp = iv(profile, "tcp_port", 9700) as u16;
+    let http = iv(profile, "http_port", 8080) as u16;
+    vec![(tcp, "TCP"), (tcp, "UDP"), (http, "TCP")]
 }
 
 static WATCHED: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
@@ -850,6 +866,9 @@ pub fn stop(profile_id: &str) -> Value {
         let stopped: Vec<u32> = pids.iter().copied().filter(|p| procs::kill(*p)).collect();
         let stuck: Vec<u32> = pids.iter().copied().filter(|p| !stopped.contains(p)).collect();
         if let Some(m) = LAUNCHING.lock().unwrap().as_mut() { m.clear(); }
+        for p in profiles::load() {
+            crate::upnp::close_all(&upnp_ports(&p));
+        }
         if !stuck.is_empty() {
             return json!({"ok": false, "stopped": stopped, "scope": "all", "error": denied_msg(&stuck)});
         }
@@ -872,6 +891,7 @@ pub fn stop(profile_id: &str) -> Value {
     }
     forget_pid(profile_id, None);
     release(&[iv(&prof, "tcp_port", 9700), iv(&prof, "http_port", 8080)]);
+    crate::upnp::close_all(&upnp_ports(&prof));
     json!({"ok": true, "stopped": [pid], "scope": prof.get("name").cloned().unwrap_or(Value::Null)})
 }
 

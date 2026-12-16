@@ -151,6 +151,15 @@ fn autostart_proxy() {
 /// (rollback flag, share sizes, lobby prefetch, bundle sweep, pit button).
 pub fn run(port: u16) {
     rescan_content();
+    // an evoview server's share entry outlives a crash or a kill: no server
+    // runs at startup, so none of them is real
+    {
+        let items = crate::registry::load();
+        if items.iter().any(|e| e.get("kind").and_then(|v| v.as_str()) == Some("evonet")) {
+            let keep: Vec<Value> = items.into_iter().filter(|e| e.get("kind").and_then(|v| v.as_str()) != Some("evonet")).collect();
+            let _ = crate::registry::save(&keep);
+        }
+    }
     crate::updater::watch();
     // the third-party directory, so Drive's first open is not empty
     std::thread::spawn(|| { let _ = crate::evoreg::fetch(true, true); });

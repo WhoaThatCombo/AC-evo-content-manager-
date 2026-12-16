@@ -20,7 +20,7 @@ fn sv(v: &Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
 }
 
-fn mod_by_car() -> HashMap<String, String> {
+pub(crate) fn mod_by_car() -> HashMap<String, String> {
     let mut out = HashMap::new();
     for side in ["client", "server"] {
         for m in mods::installed(side).get("mods").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
@@ -34,7 +34,7 @@ fn mod_by_car() -> HashMap<String, String> {
     out
 }
 
-fn imported_tracks() -> HashSet<String> {
+pub(crate) fn imported_tracks() -> HashSet<String> {
     trackimport::installed_tracks().into_iter().collect()
 }
 

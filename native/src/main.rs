@@ -310,6 +310,8 @@ fn main() {
         let side_q = side.clone();
         acecm::api::set_quit(move || {
             let _ = acecm::backend::stop();
+            // our evoview server, its share entry and router ports go with us
+            let _ = acecm::evonethost::stop();
             if let Some(mut s) = side_q.lock().unwrap().take() {
                 s.stop();
             }
@@ -372,6 +374,8 @@ fn main() {
         if let RunEvent::Exit = ev {
             // the shell owns the lobby proxy: it goes with us
             let _ = acecm::backend::stop();
+            // our evoview server, its share entry and router ports go with us
+            let _ = acecm::evonethost::stop();
             if let Some(mut s) = side_exit.lock().unwrap().take() {
                 s.stop();
             }

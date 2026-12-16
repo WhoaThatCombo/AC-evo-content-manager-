@@ -99,6 +99,10 @@ pub fn destination(rel: &str) -> Result<PathBuf, String> {
         return Err("bad content path".into());
     }
     let last = parts[parts.len() - 1];
+    // Assetto Corsa content (an evoview server's mods): its own types and place
+    if parts[0] == "ac1" {
+        return crate::ac1share::destination(&parts);
+    }
     if !content_allowed(last) {
         return Err(format!("refusing '{last}': content is only {}", exts_sorted()));
     }

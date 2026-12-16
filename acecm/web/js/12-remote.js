@@ -140,7 +140,9 @@ function evoshareWatch(item, onDone, jobId) {
   });
 }
 
-async function contentFrom(s) {
+// `onlyId`: one share entry (an evoview server's, from the Online page);
+// otherwise everything the host publishes for the game's servers
+async function contentFrom(s, onlyId) {
   /* ⚠ An EvoForge host does NOT run ACECM, so asking browser/discover about
      it can only ever answer "not sharing". Take its own share when the
      directory gave us one, and keep the ACECM protocol for everything else. */
@@ -148,8 +150,11 @@ async function contentFrom(s) {
   toast('Looking for ACECM on ' + s.server_ip + '…');
   const d = await api(`browser/discover?host=${encodeURIComponent(s.server_ip)}`);
   if (!d.ok) { toast(d.error || 'host is not sharing content', true); return; }
-  if (!(d.servers || []).length) {
-    toast('That host runs ACECM but publishes no content', true); return;
+  // an evoview server's content is fetched from its own page, not with the
+  // game's servers (and the other way round)
+  d.servers = (d.servers || []).filter(e => onlyId ? e.id === onlyId : e.kind !== 'evonet');
+  if (!d.servers.length) {
+    toast(onlyId ? 'That server offers no content to download' : 'That host runs ACECM but publishes no content', true); return;
   }
   // ⚠ Ask about EVERYTHING the host publishes, not just the entry matching
   // the track. A host lists one entry per thing - tracks and car mods - so
