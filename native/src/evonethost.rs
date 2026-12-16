@@ -2,7 +2,13 @@
 //! as a background process, one at a time, its log in evonet_host.log.
 //! Unlike the game's dedicated server it takes AC1 tracks and cars
 //! (ac1:<folder>) as well as EVO ones; players join from the evoview tab's
-//! Online section (EVOVIEW_MP=evonet://host:port).
+//! Online page (EVOVIEW_MP=evonet://host:port).
+//!
+//! Besides running it: `query` asks any evonet server for its info (name,
+//! track, allowed cars, players, best laps) and times the answer,
+//! `discover` finds the ones on this network (a UDP broadcast the servers
+//! answer), `admin` kicks / speaks on our own server with the key it was
+//! started with (EVOVIEW_EVONET_ADMIN, loopback only).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -17,6 +23,7 @@ struct Host {
     port: u16,
     track: String,
     name: String,
+    admin_key: String,
 }
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 
@@ -55,8 +62,172 @@ fn evonet_exe() -> Result<String, String> {
     Ok(exe)
 }
 
-/// POST /api/evoview/host {track, layout, name, password, max, port, rate}:
-/// start the server on that track.
+// ---- the evonet wire: u32 LE length + JSON ----
+
+fn write_msg(s: &mut std::net::TcpStream, v: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let b = v.to_string().into_bytes();
+    let mut out = (b.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(&b);
+    s.write_all(&out)
+}
+
+fn read_msg(s: &mut std::net::TcpStream) -> std::io::Result<Value> {
+    use std::io::Read;
+    let mut n = [0u8; 4];
+    s.read_exact(&mut n)?;
+    let n = u32::from_le_bytes(n) as usize;
+    if n > 1 << 20 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "message too large"));
+    }
+    let mut b = vec![0u8; n];
+    s.read_exact(&mut b)?;
+    serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// `host[:port]` (evonet:// allowed), the port defaulting to 9750.
+pub fn norm_addr(a: &str) -> Option<String> {
+    let a = a.trim().trim_start_matches("evonet://").trim_start_matches("evonet:").trim_end_matches('/');
+    if a.is_empty() || a.len() > 255 || !a.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)) {
+        return None;
+    }
+    let has_port = a.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && !h.ends_with(':') && p.parse::<u16>().is_ok())
+        && !(a.starts_with('[') && a.ends_with(']'));
+    Some(if has_port { a.to_string() } else { format!("{a}:{DEFAULT_PORT}") })
+}
+
+/// One request, one answer, on a fresh connection.
+fn ask(addr: &str, req: &Value, timeout_ms: u64) -> Result<(Value, u128), String> {
+    use std::net::ToSocketAddrs;
+    let sa = addr.to_socket_addrs().map_err(|e| format!("{addr}: {e}"))?.next().ok_or_else(|| format!("{addr}: no address"))?;
+    let t0 = std::time::Instant::now();
+    let to = std::time::Duration::from_millis(timeout_ms);
+    let mut s = std::net::TcpStream::connect_timeout(&sa, to).map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut => "no answer (offline, or the port is not forwarded)".to_string(),
+        std::io::ErrorKind::ConnectionRefused => "nothing is running there".to_string(),
+        _ => e.to_string(),
+    })?;
+    let rtt = t0.elapsed().as_millis();
+    s.set_read_timeout(Some(to)).ok();
+    s.set_write_timeout(Some(to)).ok();
+    s.set_nodelay(true).ok();
+    write_msg(&mut s, req).map_err(|e| e.to_string())?;
+    let v = read_msg(&mut s).map_err(|e| format!("no answer: {e}"))?;
+    Ok((v, rtt))
+}
+
+/// POST /api/evoview/server_info {addr}: the server's info and the time a
+/// connection took (its ping, near enough).
+pub fn query(body: &Value) -> Value {
+    let Some(addr) = body.get("addr").and_then(|v| v.as_str()).and_then(norm_addr) else {
+        return json!({"ok": false, "error": "type the address, e.g. 192.168.1.20:9750"});
+    };
+    match ask(&addr, &json!({"t": "info"}), 2500) {
+        Ok((v, rtt)) if v["t"] == "info" => {
+            let mut v = v;
+            v["ok"] = json!(true);
+            v["addr"] = json!(addr);
+            v["ping_ms"] = json!(rtt);
+            v
+        }
+        // an evoview from before `info`: it refuses anything but a hello
+        Ok((v, rtt)) if v["t"] == "refused" => json!({"ok": true, "old": true, "addr": addr, "ping_ms": rtt,
+            "name": addr, "note": "an older evoview server: no details, but it is up"}),
+        Ok(_) => json!({"ok": false, "addr": addr, "error": "that is not an evoview server"}),
+        Err(e) => json!({"ok": false, "addr": addr, "error": e}),
+    }
+}
+
+/// GET /api/evoview/discover: evonet servers on this network. A broadcast
+/// of the discovery question to ports 9750-9769 and our own server's (and 127.0.0.1, for a
+/// server on this PC); answers for 700 ms.
+pub fn discover() -> Value {
+    const Q_BYTES: usize = 512;
+    let mut q = vec![0u8; Q_BYTES];
+    q[0] = 0x20;
+    q[1..8].copy_from_slice(b"EVONET?");
+    let Ok(u) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+        return json!({"ok": false, "error": "no UDP socket"});
+    };
+    u.set_broadcast(true).ok();
+    u.set_read_timeout(Some(std::time::Duration::from_millis(100))).ok();
+    let mut ports: Vec<u16> = (DEFAULT_PORT..DEFAULT_PORT + 20).collect();
+    if let Some(h) = HOST.lock().unwrap().as_ref() {
+        if !ports.contains(&h.port) {
+            ports.push(h.port);
+        }
+    }
+    for port in ports {
+        let _ = u.send_to(&q, ("255.255.255.255", port));
+        let _ = u.send_to(&q, ("127.0.0.1", port));
+    }
+    let lan = lan_ip();
+    let mut found: Vec<Value> = Vec::new();
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(700);
+    let mut b = [0u8; 2048];
+    while std::time::Instant::now() < end {
+        let Ok((n, from)) = u.recv_from(&mut b) else { continue };
+        if n < 2 || b[0] != 0x21 {
+            continue;
+        }
+        let Ok(mut v) = serde_json::from_slice::<Value>(&b[1..n]) else { continue };
+        let port = v["port"].as_u64().unwrap_or(from.port() as u64);
+        // ours answers on loopback and on the LAN address: list it once,
+        // by the address others would use
+        // (an address this PC owns - any adapter, VirtualBox's too - binds)
+        let mine = from.ip().is_loopback() || std::net::UdpSocket::bind((from.ip(), 0)).is_ok();
+        let ip = if mine { lan.clone().unwrap_or_else(|| "127.0.0.1".into()) } else { from.ip().to_string() };
+        let addr = format!("{ip}:{port}");
+        if found.iter().any(|f| f["addr"] == json!(addr)) {
+            continue;
+        }
+        v["addr"] = json!(addr);
+        v["this_pc"] = json!(mine);
+        found.push(v);
+    }
+    json!({"ok": true, "servers": found})
+}
+
+/// POST /api/evoview/host_admin {cmd: kick|say, id, text}: on our server.
+pub fn admin(body: &Value) -> Value {
+    let (port, key) = {
+        let g = HOST.lock().unwrap();
+        match g.as_ref() {
+            Some(h) => (h.port, h.admin_key.clone()),
+            None => return json!({"ok": false, "error": "no server running"}),
+        }
+    };
+    let cmd = body.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+    if !matches!(cmd, "kick" | "say") {
+        return json!({"ok": false, "error": "unknown command"});
+    }
+    let mut req = json!({"t": "admin", "key": key, "cmd": cmd,
+        "text": body.get("text").and_then(|v| v.as_str()).unwrap_or("").chars().take(200).collect::<String>()});
+    if let Some(id) = body.get("id").and_then(|v| v.as_u64()) {
+        req["id"] = json!(id);
+    }
+    match ask(&format!("127.0.0.1:{port}"), &req, 2000) {
+        Ok((v, _)) if v["t"] == "refused" => json!({"ok": false, "error": "this evoview cannot do that yet - update tools\\evoview.exe"}),
+        Ok((v, _)) => v,
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+/// A key for this run of the server: only ACECM, on this PC, can kick.
+fn new_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    for i in 0..2u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i);
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+/// POST /api/evoview/host {track, layout, name, password, max, port, rate,
+/// tod "HH:MM", time_mult, cars [ids], motd}: start the server on that track.
 pub fn start(body: &Value) -> Value {
     let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let n = |k: &str, d: u64| body.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok()))).unwrap_or(d);
@@ -90,6 +261,21 @@ pub fn start(body: &Value) -> Value {
     let password: String = s("password").chars().filter(|c| !c.is_control()).take(48).collect();
     let max = n("max", 16).clamp(1, 64);
     let rate = n("rate", 30).clamp(10, 60);
+    let tod = s("tod");
+    let tod = tod.split_once(':').and_then(|(h, m)| Some((h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?)))
+        .filter(|(h, m)| *h < 24 && *m < 60).map(|(h, m)| format!("{h:02}:{m:02}"));
+    let time_mult = body.get("time_mult").and_then(|v| v.as_f64()).filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 60.0));
+    let motd: String = s("motd").chars().filter(|c| !c.is_control()).take(200).collect();
+    let mut cars: Vec<String> = Vec::new();
+    for c in body.get("cars").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()) {
+        let ok = if c.starts_with("ac1:") { crate::evodrive::ac1_name_ok(c) } else { ok_id(c) };
+        if !ok {
+            return json!({"ok": false, "error": format!("{c:?} is not a car name evoview can take")});
+        }
+        if !cars.iter().any(|x| x == c) {
+            cars.push(c.to_string());
+        }
+    }
     let exe = match evonet_exe() {
         Ok(e) => e,
         Err(e) => return json!({"ok": false, "error": e}),
@@ -114,6 +300,19 @@ pub fn start(body: &Value) -> Value {
     if !password.is_empty() {
         args.extend(["--password".to_string(), password]);
     }
+    if let Some(t) = tod {
+        args.extend(["--tod".to_string(), t]);
+    }
+    if let Some(x) = time_mult {
+        args.extend(["--time-mult".to_string(), format!("{x}")]);
+    }
+    if !cars.is_empty() {
+        args.extend(["--cars".to_string(), cars.join(",")]);
+    }
+    if !motd.is_empty() {
+        args.extend(["--motd".to_string(), motd]);
+    }
+    let admin_key = new_key();
     let f = match std::fs::File::create(log_path()) {
         Ok(f) => f,
         Err(e) => return json!({"ok": false, "error": format!("cannot write the server log: {e}")}),
@@ -129,13 +328,14 @@ pub fn start(body: &Value) -> Value {
             c.env_remove(k);
         }
     }
+    c.env("EVOVIEW_EVONET_ADMIN", &admin_key);
     crate::procs::hide(&mut c);
     let child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => return json!({"ok": false, "error": format!("could not start the server: {e}")}),
     };
     crate::logs::info(format!("evonet host: pid {} port {port} track {track}", child.id()));
-    *HOST.lock().unwrap() = Some(Host { child, started: std::time::Instant::now(), port, track, name });
+    *HOST.lock().unwrap() = Some(Host { child, started: std::time::Instant::now(), port, track, name, admin_key });
     // its first line, or why it stopped at once
     std::thread::sleep(std::time::Duration::from_millis(400));
     state()
@@ -172,18 +372,55 @@ pub fn state() -> Value {
         rest.strip_suffix(" player(s)")?.trim().parse::<u32>().ok()
     }).unwrap_or(0);
     let lan = lan_ip();
-    json!({"ok": true, "running": true, "port": h.port, "track": h.track, "name": h.name,
+    let port = h.port;
+    let mut v = json!({"ok": true, "running": true, "port": h.port, "track": h.track, "name": h.name,
            "seconds": h.started.elapsed().as_secs(), "players": players,
            "lan": lan.as_ref().map(|ip| format!("{ip}:{}", h.port)), "local": format!("127.0.0.1:{}", h.port),
-           "log": tail})
+           "log": tail});
+    drop(g);
+    // the live list from the server itself (an older evoview: the count only)
+    if let Ok((i, _)) = ask(&format!("127.0.0.1:{port}"), &json!({"t": "info"}), 800) {
+        if i["t"] == "info" {
+            v["info"] = i;
+            v["players"] = json!(v["info"]["players"].as_array().map_or(0, |a| a.len()));
+        }
+    }
+    v
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn addresses() {
+        use super::norm_addr;
+        assert_eq!(norm_addr("192.168.1.20").as_deref(), Some("192.168.1.20:9750"));
+        assert_eq!(norm_addr(" evonet://host.example:9800/ ").as_deref(), Some("host.example:9800"));
+        assert_eq!(norm_addr("[::1]").as_deref(), Some("[::1]:9750"));
+        assert_eq!(norm_addr("[::1]:9751").as_deref(), Some("[::1]:9751"));
+        assert_eq!(norm_addr("a b"), None);
+        assert_eq!(norm_addr(""), None);
+    }
+
+    #[test]
     fn players_parse() {
         let l = "evonet: #2 \"B\" joined in x (pit 1); 2 player(s)";
         let n = l.rsplit_once("; ").and_then(|(_, r)| r.strip_suffix(" player(s)")).and_then(|x| x.parse::<u32>().ok());
         assert_eq!(n, Some(2));
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// EVONET_TEST_ADDR=127.0.0.1:9761 cargo test --release live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn against_a_running_server() {
+        let addr = std::env::var("EVONET_TEST_ADDR").unwrap();
+        let q = super::query(&serde_json::json!({"addr": addr}));
+        println!("query: {q}");
+        assert_eq!(q["ok"], true);
+        let d = super::discover();
+        println!("discover: {d}");
+        assert!(d["servers"].as_array().unwrap().iter().any(|s| s["port"].as_u64() == addr.rsplit(':').next().unwrap().parse().ok()));
     }
 }

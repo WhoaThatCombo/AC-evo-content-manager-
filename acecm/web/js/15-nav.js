@@ -15,6 +15,7 @@ const PAGES = {
   convert: ['Convert', 'Assetto Corsa cars and tracks into EVO mods', convertPage],
   // evoview's driving mode (14d-evoview.js): its own section, not on Home
   evodrive: ['evoview', 'Drive evoview on any track, with any car', evoDrivePage],
+  evoonline: ['evoview online', 'Host and join evoview servers: AC1 and EVO cars and tracks', evoOnlinePage],
   evocontrols: ['evoview controls', 'Wheel, buttons, force feedback and keys', evoControlsPage],
   evographics: ['evoview graphics', 'Upscaler, sharpening, blur and head movement', evoGraphicsPage],
   evoreplays: ['evoview replays', 'Watch the game’s replays in evoview', evoReplaysPage],
@@ -36,7 +37,7 @@ const SECTIONS = [
   { id: 'content', label: 'Content', pages: [['content', 'Install & share'],
                                              ['tracks', 'Tracks']] },
   { id: 'convert', label: 'Convert', pages: [['convert', 'Cars & tracks']] },
-  { id: 'evoview', label: 'evoview', pages: [['evodrive', 'Drive'],
+  { id: 'evoview', label: 'evoview', pages: [['evodrive', 'Drive'], ['evoonline', 'Online'],
                                              ['evocontrols', 'Controls'],
                                              ['evographics', 'Graphics'],
                                              ['evoreplays', 'Replays']] },

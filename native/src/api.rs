@@ -429,7 +429,8 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/convert" | "/api/convert/cars" | "/api/convert/status" | "/api/convert/tracks"
             | "/api/convert/track_info" | "/api/convert/earlier"
             | "/api/evoview/catalog" | "/api/evoview/caps" | "/api/evoview/setups" | "/api/evoview/state"
-            | "/api/evoview/controls" | "/api/evoview/replays" | "/api/evoview/places" | "/api/evoview/host_state"),
+            | "/api/evoview/controls" | "/api/evoview/replays" | "/api/evoview/places" | "/api/evoview/host_state"
+            | "/api/evoview/discover"),
         Method::POST => matches!(path, "/api/config" | "/api/splines/ship"
             | "/api/trackdeploy/deploy" | "/api/trackdeploy/restore"
             | "/api/trackdeploy/redeclare" | "/api/trackdeploy/redeclare_client"
@@ -457,6 +458,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/convert/track_start" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
             | "/api/evoview/profile" | "/api/evoview/launch" | "/api/evoview/stop" | "/api/evoview/bind"
             | "/api/evoview/ffb" | "/api/evoview/wheel_setup" | "/api/evoview/host" | "/api/evoview/host_stop"
+            | "/api/evoview/server_info" | "/api/evoview/host_admin"
             | "/api/evoview/replay_info" | "/api/evoview/replay_play" | "/api/evoview/replay_folder"),
         _ => false,
     }
@@ -990,6 +992,9 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/evoview/host_state") => json_resp(200, &blocking(crate::evonethost::state).await),
         (true, "/api/evoview/host") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evonethost::start(&b)).await) }
         (true, "/api/evoview/host_stop") => json_resp(200, &blocking(crate::evonethost::stop).await),
+        (true, "/api/evoview/server_info") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evonethost::query(&b)).await) }
+        (true, "/api/evoview/host_admin") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evonethost::admin(&b)).await) }
+        (false, "/api/evoview/discover") => json_resp(200, &blocking(crate::evonethost::discover).await),
         (false, "/api/evoview/places") => { let t = q_get(&query, "track").unwrap_or_default(); json_resp(200, &blocking(move || crate::evodrive::places(&t)).await) }
         (true, "/api/evoview/replay_info") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evoreplay::info(&b)).await) }
         (true, "/api/evoview/replay_play") => { let b = body.clone(); json_resp(200, &blocking(move || crate::evoreplay::play(&b)).await) }

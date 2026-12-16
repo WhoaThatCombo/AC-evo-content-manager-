@@ -2085,7 +2085,7 @@ async function drivePage() {
     const ep = Object.assign({ knobs: {} }, (cfg && cfg.evoview) || {});
     const env = (typeof evoEnv === 'function' && evoProf) ? evoEnv() : {};
     Object.assign(env, { EVOVIEW_MP: addr, EVOVIEW_MP_PRESET: c.id });
-    const name = String((ep.knobs || {}).mp_name || '').trim();
+    const name = String((ep.online && ep.online.name) || (ep.knobs || {}).mp_name || '').trim();
     if (name) env.EVOVIEW_MP_NAME = name;
     // a locked server's password, as the game's join sends it
     if (s.locked && sel.password) env.EVOVIEW_MP_PASSWORD = sel.password;
