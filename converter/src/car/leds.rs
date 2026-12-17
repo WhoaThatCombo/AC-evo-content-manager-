@@ -63,6 +63,8 @@ pub struct Led {
     pub colour: [f32; 3],
     /// second method: dark until on, then its own texture
     pub hidden: bool,
+    /// later rpm rules (rpm, colour): a left-out overlay's, see prepare
+    pub extra: Vec<(f32, [f32; 3])>,
 }
 
 #[derive(Clone, Debug)]
@@ -96,17 +98,13 @@ fn srgb_lin(c: f32) -> f32 {
 }
 
 /// The colour a first-method AC1 LED shows: texture (linear mean) times its
-/// EMISSIVE, exposed so its brightest channel is 1.5, each channel rolling
-/// off towards 1 (x / (1 + x), a tonemap's shoulder), as a hue (max 1).
-/// A fixed exposure: the raw product (ks_ferrari_sf70h's 8,13,90 on a grey
-/// LED texture is ~2,3,22) rolled every channel off to near white.
+/// EMISSIVE, as a hue (brightest channel 1). The product's own ratios: the
+/// lit LED is bright enough that the render's tonemap shoulder lifts the
+/// weaker channels in EVO as it does in AC1 (ks_audi_r8_lms's 150,20,0 on a
+/// blue texture still reads yellow). Rolled off here as well, they were
+/// lifted twice: ks_ferrari_sf70h's 8,13,90 blue came out lavender.
 pub fn lit_hue(tex_mean: [f32; 3], emissive: [f32; 3]) -> [f32; 3] {
-    let raw = [0, 1, 2].map(|i| (tex_mean[i] * emissive[i]).max(0.0));
-    let peak = raw.iter().cloned().fold(0.0f32, f32::max);
-    let c = raw.map(|x| {
-        let x = if peak > 0.0 { x * 1.5 / peak } else { 0.0 };
-        x / (1.0 + x)
-    });
+    let c = [0, 1, 2].map(|i| (tex_mean[i] * emissive[i]).max(0.0));
     let h = fx::hue(c);
     if h == [0.0; 3] { fx::hue(emissive) } else { h }
 }
@@ -276,6 +274,54 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
             p.notes.push(format!("leds: {n_tell} CSP dash telltale(s) (turn signals, high beam, ABS / TC, handbrake, battery, fuel)"));
         }
     }
+    // a second-method rpm LED drawn over first-method ones
+    // (ks_ferrari_488_gt3's limiter strip RPM_LED_LIMITER_1 over RPM_LED_2..7):
+    // AC1 hides it until it fires, EVO would draw it black over them. It is
+    // left out and its rule joins each LED it covers, after their own (a
+    // later rule that holds wins: stock ks_mazda_mx5_nd_cup steps one fuel
+    // LED through three colours with three rules).
+    let bbox = |n: &str| -> Option<([f64; 3], [f64; 3])> {
+        let mut b: Option<([f64; 3], [f64; 3])> = None;
+        for i in insts.iter().filter(|i| i.node.eq_ignore_ascii_case(n)) {
+            for v in 0..i.mesh.vertex_count {
+                let q = i.mesh.position(v);
+                let w = crate::car::frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64]);
+                let (lo, hi) = b.get_or_insert((w, w));
+                for c in 0..3 {
+                    lo[c] = lo[c].min(w[c]);
+                    hi[c] = hi[c].max(w[c]);
+                }
+            }
+        }
+        b
+    };
+    let mut extra: HashMap<String, Vec<(f32, [f32; 3])>> = HashMap::new();
+    let overlays: Vec<(String, f32)> = want.iter().filter_map(|(n, w, e)| match (w, e) {
+        (LedKind::Rpm(r, _), None) => Some((n.clone(), *r)),
+        _ => None,
+    }).collect();
+    for (n, r) in overlays {
+        let Some((lo, hi)) = bbox(&n) else { continue };
+        let covered: Vec<String> = want.iter().filter(|(m, w, e)| e.is_some() && matches!(w, LedKind::Rpm(..)) && *m != n)
+            .filter(|(m, _, _)| bbox(m).is_some_and(|(a, b)| (0..3).all(|c| {
+                let mid = (a[c] + b[c]) / 2.0;
+                mid > lo[c] - 0.001 && mid < hi[c] + 0.001
+            })))
+            .map(|w| w.0.clone()).collect();
+        if covered.is_empty() {
+            continue;
+        }
+        let mean = nodes.get(&n).and_then(|x| x.1.clone())
+            .and_then(|t| tex_cache.entry(t.to_lowercase()).or_insert_with(|| tex_info(k, &t)).as_ref().map(|i| i.0))
+            .unwrap_or([1.0; 3]);
+        let col = lit_hue(mean, own_emissive.get(&n).copied().unwrap_or([1.0; 3]));
+        for c in &covered {
+            extra.entry(c.clone()).or_default().push((r, col));
+        }
+        p.notes.push(format!("leds: {n} lies over {} - left out, its {r:.0} rpm rule added to them", covered.join(" ")));
+        hints.drop.insert(n.clone());
+        want.retain(|w| w.0 != n);
+    }
     for (node, what, emissive) in want {
         let tex = match nodes.get(&node) {
             Some((true, tex)) => tex.clone(),
@@ -333,7 +379,8 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
             }).collect()),
             w => w,
         };
-        p.leds.push(Led { index, node, what, colour, hidden });
+        let extra = extra.remove(&node).unwrap_or_default();
+        p.leds.push(Led { index, node, what, colour, hidden, extra });
     }
     p.notes.push(format!("leds: {} LED(s) ({} shift light(s)), limiter {:.0} rpm", p.leds.len(),
         p.leds.iter().filter(|l| matches!(l.what, LedKind::Rpm(..))).count(), p.limiter));
@@ -373,8 +420,14 @@ pub fn led_system(tmpl: &Msg, p: &LedPlan) -> Msg {
             LedKind::Rpm(r, blink) => {
                 // never past the limiter
                 groups.entry(1).or_default().push(instance(l.index, r.min(lim * 0.995), l.colour, None, 1.0));
+                for &(x, c) in &l.extra {
+                    groups.entry(1).or_default().push(instance(l.index, x.min(lim * 0.995), c, None, 1.0));
+                }
                 if let Some(hz) = blink {
-                    groups.entry(3).or_default().push(instance(l.index, 0.0, l.colour, Some(0.5 / hz.max(1.0)), 1.0));
+                    // in the colour of the last rule on by then
+                    let at = p.blink_rpm.unwrap_or(lim);
+                    let c = l.extra.iter().filter(|e| e.0 <= at).last().map_or(l.colour, |e| e.1);
+                    groups.entry(3).or_default().push(instance(l.index, 0.0, c, Some(0.5 / hz.max(1.0)), 1.0));
                 }
             }
             LedKind::Fuel(lt) => groups.entry(4).or_default().push(instance(l.index, lt, l.colour, None, 1.0)),
@@ -448,6 +501,18 @@ fn black(files: &mut Files, base: &str) -> String {
     w
 }
 
+/// The car's flat LED normal map (written once).
+fn flat_normal(files: &mut Files, base: &str) -> String {
+    let w = format!("{base}\\texture\\leds\\led_flat_nm.texture");
+    if files.get(&w).is_none() {
+        let img = crate::io::texture::Image { w: 8, h: 8, px: [128u8, 128, 255, 255].repeat(64) };
+        let e = crate::io::texture::encode(&img, crate::io::texture::Fmt::Bc6h, false, "led_flat_nm");
+        files.put(&w, e.header);
+        files.put(&format!("{w}mips"), e.mips);
+    }
+    w
+}
+
 /// Flag texture slot `name` of a child material as its own (f22 {f1 name,
 /// f2 1}), not the parent's (f20). Stock children do the same for the slots
 /// they change (common_assets EXT_WINDOWS children: Rain_RSMask).
@@ -479,9 +544,13 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
             break;
         };
         let tex = get_slot(&generic, "Base_BaseColorMap");
-        for slot in ["Base_NormalMap", "RoughnessMap", "txRoughness"] {
+        for slot in ["RoughnessMap", "txRoughness"] {
             set_slot(&mut m, slot, "");
         }
+        // a flat normal map of our own: an empty slot falls back to the
+        // parent's INT_LEDS_NM (a bump per strip LED), which shaded
+        // ks_ferrari_sf70h's domes dark but for a crescent
+        set_slot(&mut m, "Base_NormalMap", &flat_normal(files, &base));
         set_prop(&mut m, "Base_HasNormalMap", &[0.0]);
         // first method: the texture is the off look, its luminance the
         // emission (the LED colour tints it); second method: dark until on,
@@ -515,6 +584,9 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
                 set_slot(&mut m, "Base_EmissiveMap", &e);
                 set_prop(&mut m, "Base_HasBaseColorMap", &[1.0]);
                 set_prop(&mut m, "Base_HasEmissiveMap", &[1.0]);
+                // the AC1 texture is a plain painted dome, not the stock
+                // LED's metal reflector (template metalness 0.6)
+                set_prop(&mut m, "Base_Metalness", &[0.0]);
             }
             None => {
                 set_slot(&mut m, "Base_BaseColorMap", &black(files, &base));
@@ -592,11 +664,25 @@ mod tests {
 
     #[test]
     fn shift_lights_stay_below_the_limiter() {
-        let p = LedPlan { limiter: 7000.0, leds: vec![Led { index: 0, node: "a".into(), what: LedKind::Rpm(7500.0, Some(8.0)), colour: [1.0, 0.0, 0.0], hidden: false }], ..Default::default() };
+        let p = LedPlan { limiter: 7000.0, leds: vec![Led { index: 0, node: "a".into(), what: LedKind::Rpm(7500.0, Some(8.0)), colour: [1.0, 0.0, 0.0], hidden: false, extra: Vec::new() }], ..Default::default() };
         let m = led_system(&Msg::default(), &p);
         let r = m.sub(1).unwrap().subs(1)[0].f32(2).unwrap();
         assert!(r < 7000.0);
         assert_eq!(m.sub(3).unwrap().subs(1).len(), 1);
+    }
+
+    #[test]
+    fn an_overlay_rule_follows_the_led_own() {
+        let led = Led { index: 2, node: "rpm_led_2".into(), what: LedKind::Rpm(5250.0, Some(5.0)), colour: [0.0, 1.0, 0.0], hidden: false,
+            extra: vec![(6750.0, [1.0, 0.0, 0.0])] };
+        let p = LedPlan { limiter: 8000.0, blink_rpm: Some(6900.0), leds: vec![led], ..Default::default() };
+        let m = led_system(&Msg::default(), &p);
+        let g1 = m.sub(1).unwrap().subs(1);
+        assert_eq!(g1.len(), 2);
+        assert_eq!((g1[0].f32(2), g1[1].f32(2)), (Some(5250.0), Some(6750.0)));
+        // the blink past 6900 rpm shows the overlay's red, not the LED's green
+        let b = m.sub(3).unwrap().subs(1)[0].sub(20).unwrap();
+        assert_eq!((b.f32(1), b.f32(2)), (Some(1.0), None));
     }
 
     #[test]
@@ -620,7 +706,7 @@ mod tests {
             t.push(19, Val::Msg(Msg::default()));
         }
         t.push(35, Val::Bytes(vec![0, 0, 0x48, 0x42]));
-        let led = Led { index: 4, node: "hb".into(), what: LedKind::Groups(vec![(2019, 0.0, [0.0, 0.3, 1.0])]), colour: [0.0, 0.3, 1.0], hidden: false };
+        let led = Led { index: 4, node: "hb".into(), what: LedKind::Groups(vec![(2019, 0.0, [0.0, 0.3, 1.0])]), colour: [0.0, 0.3, 1.0], hidden: false, extra: Vec::new() };
         let p = LedPlan { limiter: 7000.0, leds: vec![led], ..Default::default() };
         let m = led_system(&t, &p);
         let st = m.subs(19);
@@ -629,14 +715,15 @@ mod tests {
     }
 
     #[test]
-    fn red_on_a_blue_led_saturates_to_yellow() {
+    fn lit_hue_is_the_products_ratio() {
         // ks_audi_r8_lms: EMISSIVE 150,20,0 on a blue INT_Leds texture
+        // (the render's shoulder takes it on to AC1's yellow)
         let h = lit_hue([0.07, 0.27, 0.56], [150.0, 20.0, 0.0]);
-        assert!(h[0] > 0.99 && h[1] > 0.65 && h[2] < 0.01);
-        // ks_ferrari_sf70h: 8,13,90 stays blue, on a dark or a grey LED
+        assert!(h[0] > 0.99 && (0.45..0.6).contains(&h[1]) && h[2] < 0.01, "{h:?}");
+        // ks_ferrari_sf70h: 8,13,90 stays a saturated blue, dark or grey LED
         for m in [0.05, 0.25] {
             let b = lit_hue([m; 3], [8.0, 13.0, 90.0]);
-            assert!(b[2] > 0.99 && b[0] < 0.3 && b[1] < 0.4, "{b:?}");
+            assert!(b[2] > 0.99 && b[0] < 0.1 && b[1] < 0.16, "{b:?}");
         }
         let g = lit_hue([0.07, 0.27, 0.56], [0.0, 66.0, 0.0]);
         assert_eq!(g, [0.0, 1.0, 0.0]);

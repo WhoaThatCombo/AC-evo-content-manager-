@@ -1211,7 +1211,17 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
             l
         }
         Kind::Lamp => {
-            let glass = m.blend_mode == 1;
+            // VehicleGlass draws no diffuse colour of its own (it darkens
+            // what is behind it and reflects): a coloured, nearly opaque
+            // AC1 lens (simt_nissan_skyline_gtr_32's amber front indicator
+            // lenses, h_turnlights4 (1, 0.18, 0) at alpha 0.9) came out a
+            // dark red window over the black housing. Such a lens is drawn
+            // as the opaque VehicleLight, its texture as the base colour.
+            let opaque_colour = tex.covered_mean(&diffuse, skin.map(|s| s.1)).is_some_and(|mu| {
+                let (hi, lo) = (mu[0].max(mu[1]).max(mu[2]), mu[0].min(mu[1]).min(mu[2]));
+                mu[3] >= 0.85 && hi >= 0.5 && hi - lo >= 0.4
+            });
+            let glass = m.blend_mode == 1 && !opaque_colour;
             let mut l = if glass { t.lamp_glass.clone() } else { t.lamp.clone() };
             if let Some(p) = tex.get(files, &diffuse, Role::Color, skin) {
                 if glass {
@@ -1470,8 +1480,20 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
         }
         _ => {}
     }
+    // AC1 draws a material with ksSpecular 0 and no reflection
+    // (fresnelMaxLevel 0) fully matte: no highlight, no environment. The
+    // exponent rule (`roughness`) still made it 0.69 rough with a 0.69
+    // roughness map, a dielectric that reflects the sky at grazing angles
+    // (avrp_falcon_xa_72's carpet_main, ksSpecular 0 / fresnelMaxLevel 0, a
+    // light blue-grey cabin floor over AC1's near-black one): fully rough
+    // here, no map.
+    let matte = matches!(inp.kind, Kind::Generic) && prop(m, "ksSpecular").is_some_and(|v| v <= 0.0)
+        && prop(m, "fresnelMaxLevel").map_or(true, |l| l <= 0.0);
+    if matte {
+        rough = 1.0;
+    }
     // multimap: a baked roughness map (it replaces the scalar)
-    if let Some(maps) = m.texture("txMaps") {
+    if let Some(maps) = m.texture("txMaps").filter(|_| !matte) {
         let exp = prop(m, "ksSpecularEXP").unwrap_or(20.0);
         let spec = prop(m, "ksSpecular").unwrap_or(0.3);
         // quantised (exponent in 25 % steps, specular in 0.05 steps) so

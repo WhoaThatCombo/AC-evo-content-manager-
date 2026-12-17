@@ -43,6 +43,8 @@ struct Turbo {
     ref_rpm: f64,
     gamma: f64,
     adjustable: bool,
+    /// the setup's default turbo level (0..1) of an adjustable turbo
+    level: f64,
     stages: Vec<Stage>,
 }
 
@@ -64,7 +66,9 @@ impl Turbo {
             }
             target = target.min(v.max(0.0));
         }
-        (target * spool).min(if self.wastegate > 0.0 { self.wastegate } else { f64::MAX }).max(0.0)
+        // the game caps an adjustable turbo at wastegate x level (setup.rs)
+        let cap = if self.adjustable { self.wastegate * self.level } else { self.wastegate };
+        (target * spool).min(if self.wastegate > 0.0 { cap } else { f64::MAX }).max(0.0)
     }
 }
 
@@ -89,6 +93,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     };
     // turbos
     let mut turbos = Vec::new();
+    let level = ei.num("ENGINE_DATA", "DEFAULT_TURBO_ADJUSTMENT").filter(|v| *v > 0.0).map(|v| if v <= 1.0 { v } else { v / 100.0 }).unwrap_or(1.0).min(1.0);
     for n in 0..8 {
         let s = format!("TURBO_{n}");
         if !ei.has(&s) {
@@ -106,6 +111,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             ref_rpm: ei.num(&s, "REFERENCE_RPM").unwrap_or(3000.0),
             gamma: ei.num(&s, "GAMMA").unwrap_or(2.0),
             adjustable: ei.num(&s, "COCKPIT_ADJUSTABLE").unwrap_or(0.0) > 0.0,
+            level,
             stages,
         });
     }

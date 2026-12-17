@@ -39,6 +39,33 @@ pub fn peak_power(d: &Derived) -> (f64, f64) {
     best
 }
 
+/// Full-throttle crank torque with boost and the ERS at full deployment.
+pub fn torque_ers(d: &Derived, rpm: f64) -> f64 {
+    torque(d, rpm) + if d.ers.is_empty() { 0.0 } else { lut(&d.ers, rpm).max(0.0) }
+}
+
+/// Peak crank power (W) and its rpm with the ERS at full deployment.
+pub fn peak_power_ers(d: &Derived) -> (f64, f64) {
+    best_of(d, |r| torque_ers(d, r) * r * std::f64::consts::TAU / 60.0)
+}
+
+pub fn peak_torque_ers(d: &Derived) -> (f64, f64) {
+    best_of(d, |r| torque_ers(d, r))
+}
+
+fn best_of(d: &Derived, f: impl Fn(f64) -> f64) -> (f64, f64) {
+    let mut best = (0.0, 0.0);
+    let mut r = d.idle.max(500.0);
+    while r <= d.limiter {
+        let v = f(r);
+        if v > best.0 {
+            best = (v, r);
+        }
+        r += 50.0;
+    }
+    best
+}
+
 pub fn peak_torque(d: &Derived) -> (f64, f64) {
     let mut best = (0.0, 0.0);
     let mut r = d.idle.max(500.0);

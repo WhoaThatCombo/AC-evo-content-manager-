@@ -330,7 +330,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let templates = materials::Templates::load(&refmats, &files, &id)?;
     // car functions that shape the body's sections (read before the body
     // overwrites the donor's materials)
-    let lamp_plan = lights::prepare(&car, &insts, &frame, &mut hints);
+    let lamp_plan = lights::prepare(&car, &k, &insts, &frame, &mut hints);
     let led_plan = leds::prepare(&car, &k, &insts, &files, &id, &mut hints);
     let disp_plan = display::prepare(&car, &k, &frame, &insts, &files, &id, &hints.leds);
     notes.extend(lamp_plan.notes.iter().cloned());

@@ -126,6 +126,49 @@ pub struct Backdrop {
     /// driver) when something live sits between the screen and the text
     /// plane: just behind it, with only what is behind baked
     pub quad_z: Option<f64>,
+    /// a needle turning behind the quad (ks_lamborghini_aventador_sv's
+    /// rpm bar arc, masked by the dial in front): the backdrop is baked at
+    /// the needle's lowest value and each step is the patch that changes
+    /// from the step before, shown from its value up
+    pub steps: Vec<Step>,
+}
+
+pub struct Step {
+    /// the page binding the step follows ("rpm", "display_speed_kmh")
+    pub channel: &'static str,
+    pub value: f64,
+    /// texels of the backdrop
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// A needle (rpm / speed) whose meshes may turn behind a page quad.
+pub struct Sweep {
+    /// its node (lower case), as in the mesh paths
+    obj: String,
+    /// the node's AC1 world matrix: the needle turns about its local Z
+    wn: frame::M4,
+    lut: Vec<(f64, f64)>,
+    channel: &'static str,
+}
+
+/// Steps a turning needle behind a page is baked in.
+const SWEEP_STEPS: usize = 32;
+
+fn lut_at(lut: &[(f64, f64)], v: f64) -> f64 {
+    if v <= lut[0].0 {
+        return lut[0].1;
+    }
+    for w in lut.windows(2) {
+        if v <= w[1].0 {
+            let t = if w[1].0 > w[0].0 { (v - w[0].0) / (w[1].0 - w[0].0) } else { 1.0 };
+            return w[0].1 + (w[1].1 - w[0].1) * t;
+        }
+    }
+    lut[lut.len() - 1].1
 }
 
 /// Item types the page shows (others are left out with a note).
@@ -155,7 +198,16 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
     };
     let steer_nodes = steer_subtree(k);
     let mut live = live.clone();
-    live.extend(crate::car::needles::specs(car.ini("analog_instruments.ini"), &car.data, &mut Vec::new()).into_iter().map(|n| n.object.to_lowercase()));
+    let needle_specs = crate::car::needles::car_specs(&car.dir, &car.data, &mut Vec::new());
+    live.extend(needle_specs.iter().map(|n| n.object.to_lowercase()));
+    // rpm / speed needles: the frame of the node AC1 turns
+    let sweeps: Vec<Sweep> = needle_specs.iter().filter(|n| n.lut.len() >= 2 && (n.field == 1 || n.field == 3)).filter_map(|n| {
+        let o = n.object.to_lowercase();
+        let wn = f.node_world.iter().find(|(k, _)| k.eq_ignore_ascii_case(&o)).map(|(_, m)| *m)?;
+        let mut lut = n.lut.clone();
+        lut.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Some(Sweep { obj: o, wn, lut, channel: if n.field == 1 { "rpm" } else { "display_speed_kmh" } })
+    }).collect();
     let di = car.ini("digital_instruments.ini");
     let mut skipped: Vec<String> = Vec::new();
     for (sec, kv) in di.sections.iter() {
@@ -236,7 +288,7 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
     let mut tex_cache: Vec<(String, Option<crate::io::texture::Image>)> = Vec::new();
     for si in 0..p.screens.len() {
         let cs = clusters(&p.screens[si], &p.fonts);
-        let singles: Vec<Option<Backdrop>> = cs.iter().map(|c| backdrop(k, insts, &live, &p.screens[si], c.rect, c.z, &mut tex_cache)).collect();
+        let singles: Vec<Option<Backdrop>> = cs.iter().map(|c| backdrop(k, insts, &live, &sweeps, &p.screens[si], c.rect, c.z, &mut tex_cache)).collect();
         // one quad when the whole span between the clusters is covered by
         // the surfaces under the clusters themselves (an LCD and its printed
         // boxes; not the dash plastic between separate screens)
@@ -244,7 +296,7 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
             let seen: Vec<usize> = singles.iter().flatten().flat_map(|b| b.texs.iter().copied()).collect();
             p.screens[si].join = true;
             let j = clusters(&p.screens[si], &p.fonts);
-            match backdrop(k, insts, &live, &p.screens[si], j[0].rect, j[0].z, &mut tex_cache) {
+            match backdrop(k, insts, &live, &sweeps, &p.screens[si], j[0].rect, j[0].z, &mut tex_cache) {
                 Some(b) if b.cover > 0.97 && b.texs.iter().all(|t| seen.contains(t)) => {
                     p.backdrops.push(Backdrop { screen: si, ..b });
                     continue;
@@ -581,26 +633,32 @@ fn clusters(s: &Screen, fonts: &[(String, Option<BitmapFont>)]) -> Vec<Cluster> 
 
 // --------------------------------------------------------------- backdrop --
 
+// triangles in the null's frame: (corners xy, z, uv, texture)
+struct Tri {
+    p: [[f64; 2]; 3],
+    z: [f64; 3],
+    uv: [[f32; 2]; 3],
+    tex: usize,
+    /// linear brightness of the AC1 surface (emissive + lit), per channel
+    gain: [f32; 3],
+    /// a decal over the screen (alpha-tested / blended): blended over
+    decal: bool,
+    /// under a needle / LED node
+    live: bool,
+    /// multimap detail: its mean linear colour, laid under the diffuse
+    /// where the diffuse alpha is low
+    detail: Option<[f32; 3]>,
+    /// under a sweeping needle: (sweep, corners in AC1 world)
+    sweep: Option<(usize, [[f64; 3]; 3])>,
+}
+
 /// The AC1 screen surface under a cluster: the front-most surface facing
 /// the driver within REACH of the cluster's depth (and what lies within
 /// 8 mm of it), its diffuse texture
 /// resampled over the cluster rectangle (`rect`, the null's u / v metres).
-fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live: &std::collections::HashSet<String>, s: &Screen, rect: [f64; 4], z: f64,
+fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live: &std::collections::HashSet<String>, sweeps: &[Sweep], s: &Screen, rect: [f64; 4], z: f64,
             cache: &mut Vec<(String, Option<crate::io::texture::Image>)>) -> Option<Backdrop> {
     let Some(inv) = frame::inv(&s.ac1_world) else { return None };
-    // triangles in the null's frame: (corners xy, z, uv, texture)
-    struct Tri {
-        p: [[f64; 2]; 3],
-        z: [f64; 3],
-        uv: [[f32; 2]; 3],
-        tex: usize,
-        /// linear brightness of the AC1 surface (emissive + lit)
-        gain: f32,
-        /// a decal over the screen (alpha-tested / blended): blended over
-        decal: bool,
-        /// under a needle / LED node
-        live: bool,
-    }
     let mut tris: Vec<Tri> = Vec::new();
     let (x0, x1, y0, y1) = (-rect[2], -rect[0], -rect[3], -rect[1]);
     for i in insts {
@@ -613,6 +671,7 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
         }
         let decal = mat.blend_mode != 0 || mat.alpha_tested;
         let is_live = i.path.to_lowercase().split('/').any(|c| live.contains(c));
+        let sw = sweeps.iter().position(|w| i.path.to_lowercase().split('/').any(|c| c == w.obj));
         let gain = surface_gain(mat);
         let m = frame::mul(&i.world, &inv);
         // cheap reject on the mesh's bounds
@@ -635,6 +694,22 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
         if cache[ti].1.is_none() {
             continue;
         }
+        // AC1 multimap: colour = diffuse x lerp(detail, 1, diffuse alpha)
+        // (materials::albedo); a tiled detail averages out at screen scale.
+        // ks_ferrari_sf70h's wheel housing is a light grey atlas texel over a
+        // dark plastic detail: left out, it baked as a grey band.
+        let detail = mat.texture("txDetail").filter(|_| !decal && crate::car::materials::uses_detail(mat)).and_then(|dn| {
+            let dt = k.textures.iter().find(|t| t.name.eq_ignore_ascii_case(dn))?;
+            let img = crate::io::texture::decode_any(dt.data).ok()?;
+            let n = (img.w * img.h).max(1) as f64;
+            let mut s = [0f64; 3];
+            for p in img.px.chunks_exact(4) {
+                for j in 0..3 {
+                    s[j] += srgb_lin(p[j] as f32 / 255.0) as f64;
+                }
+            }
+            Some(s.map(|v| (v / n) as f32))
+        });
         for t in 0..i.mesh.index_count() / 3 {
             let ix = [i.mesh.index(t * 3) as usize, i.mesh.index(t * 3 + 1) as usize, i.mesh.index(t * 3 + 2) as usize];
             if ix.iter().any(|&v| v >= n) {
@@ -654,10 +729,15 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
             }
             let (mx0, mx1) = (p.iter().map(|q| q[0]).fold(f64::MAX, f64::min), p.iter().map(|q| q[0]).fold(f64::MIN, f64::max));
             let (my0, my1) = (p.iter().map(|q| q[1]).fold(f64::MAX, f64::min), p.iter().map(|q| q[1]).fold(f64::MIN, f64::max));
-            if mx1 < x0 || mx0 > x1 || my1 < y0 || my0 > y1 {
+            // a needle's parts are kept whole: they turn into the rect
+            if sw.is_none() && (mx1 < x0 || mx0 > x1 || my1 < y0 || my0 > y1) {
                 continue;
             }
-            tris.push(Tri { p: p.map(|q| [q[0], q[1]]), z: p.map(|q| q[2]), uv: ix.map(|v| i.mesh.uv(v)), tex: ti, gain, decal, live: is_live });
+            let sweep = sw.map(|w| (w, ix.map(|v| {
+                let q = i.mesh.position(v);
+                frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64])
+            })));
+            tris.push(Tri { p: p.map(|q| [q[0], q[1]]), z: p.map(|q| q[2]), uv: ix.map(|v| i.mesh.uv(v)), tex: ti, gain, decal, live: is_live, detail, sweep });
         }
     }
     // the screen: the front-most opaque surface under the rect's centre
@@ -713,18 +793,111 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
     // 2 page pixels per backdrop texel is plenty for a flat LCD
     let ppm = PPM / 2.0;
     let (w, h) = ((((rect[2] - rect[0]) * ppm).ceil() as u32).clamp(4, 512), (((rect[3] - rect[1]) * ppm).ceil() as u32).clamp(4, 512));
+    // a sweeping needle with meshes behind the quad: posed at each value
+    let active: Vec<usize> = (0..sweeps.len()).filter(|&w| tris.iter().any(|t| t.sweep.map_or(false, |s| s.0 == w))).collect();
+    let pose = |tris: &mut Vec<Tri>, vals: &[(usize, f64)]| {
+        for &(wi, v) in vals {
+            let sw = &sweeps[wi];
+            let Some(a) = frame::inv(&sw.wn) else { continue };
+            let (c, sn) = (lut_at(&sw.lut, v).to_radians().cos(), lut_at(&sw.lut, v).to_radians().sin());
+            let r = [c, sn, 0.0, 0.0, -sn, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+            let m = frame::mul(&frame::mul(&frame::mul(&a, &r), &sw.wn), &inv);
+            for t in tris.iter_mut() {
+                if let Some((ti, wp)) = t.sweep {
+                    if ti == wi {
+                        let q = wp.map(|p| frame::xform(&m, p));
+                        t.p = q.map(|p| [p[0], p[1]]);
+                        t.z = q.map(|p| p[2]);
+                    }
+                }
+            }
+        }
+    };
+    let lows: Vec<(usize, f64)> = active.iter().map(|&wi| (wi, sweeps[wi].lut[0].0)).collect();
+    pose(&mut tris, &lows);
+    let mut per_tex: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let (rgba, hit) = raster(&tris, cache, rect, w, h, Some(&mut per_tex));
+    if hit * 2 < (w * h) as usize {
+        return None;
+    }
+    let mut rgba = rgba;
+    // pixels the surface left uncovered take their nearest neighbour's colour
+    fill_holes(&mut rgba, w, h);
+    // each step: the texels that change from the step before
+    let mut steps = Vec::new();
+    for &wi in &active {
+        let sw = &sweeps[wi];
+        let (lo, hi) = (sw.lut[0].0, sw.lut[sw.lut.len() - 1].0);
+        let mut prev = rgba.clone();
+        for k in 1..=SWEEP_STEPS {
+            let v = lo + (hi - lo) * k as f64 / SWEEP_STEPS as f64;
+            pose(&mut tris, &[(wi, v)]);
+            let (mut cur, _) = raster(&tris, cache, rect, w, h, None);
+            fill_holes(&mut cur, w, h);
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+            for y in 0..h {
+                for x in 0..w {
+                    let o = ((y * w + x) * 4) as usize;
+                    if (0..3).any(|j| (cur[o + j] as i32 - prev[o + j] as i32).abs() > 2) {
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    }
+                }
+            }
+            if x0 <= x1 {
+                // at least 4 x 4 texels (a block-compressed texture)
+                let (x0, y0) = (x0.min(w.saturating_sub(4)), y0.min(h.saturating_sub(4)));
+                let (x1, y1) = ((x1 + 1).max(x0 + 4).min(w), (y1 + 1).max(y0 + 4).min(h));
+                let mut px = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+                for y in y0..y1 {
+                    let o = ((y * w + x0) * 4) as usize;
+                    px.extend_from_slice(&cur[o..o + ((x1 - x0) * 4) as usize]);
+                }
+                steps.push(Step { channel: sw.channel, value: v, x: x0, y: y0, w: x1 - x0, h: y1 - y0, rgba: px });
+            }
+            prev = cur;
+        }
+        pose(&mut tris, &[(wi, lo)]);
+    }
+    Some(Backdrop { screen: 0, rect, w, h, rgba, cover: hit as f32 / (w * h) as f32,
+        texs: per_tex.keys().copied().collect(), quad_z, steps })
+}
+
+/// Shade the backdrop texels: per texel the front-most opaque triangle
+/// (smallest z, towards the driver) is the picture, decals in front blend
+/// over. Returns the RGBA (alpha 0 where nothing covers) and the covered
+/// count.
+fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], rect: [f64; 4], w: u32, h: u32,
+                      mut per_tex: Option<&mut std::collections::HashMap<usize, usize>>) -> (Vec<u8>, usize) {
+    // the triangles binned into 8 x 8 texel cells
+    const CELL: u32 = 8;
+    let (gw, gh) = ((w + CELL - 1) / CELL, (h + CELL - 1) / CELL);
+    let mut grid: Vec<Vec<usize>> = vec![Vec::new(); (gw * gh) as usize];
+    let to_px = |x: f64, y: f64| ((-x - rect[0]) / (rect[2] - rect[0]) * w as f64 - 0.5, (-y - rect[1]) / (rect[3] - rect[1]) * h as f64 - 0.5);
+    for (k, t) in tris.iter().enumerate() {
+        let c = t.p.map(|p| to_px(p[0], p[1]));
+        let fx0 = c.iter().map(|p| p.0).fold(f64::MAX, f64::min).floor().max(0.0);
+        let fx1 = c.iter().map(|p| p.0).fold(f64::MIN, f64::max).ceil().min(w as f64 - 1.0);
+        let fy0 = c.iter().map(|p| p.1).fold(f64::MAX, f64::min).floor().max(0.0);
+        let fy1 = c.iter().map(|p| p.1).fold(f64::MIN, f64::max).ceil().min(h as f64 - 1.0);
+        if fx1 < fx0 || fy1 < fy0 {
+            continue;
+        }
+        for cy in (fy0 as u32 / CELL)..=(fy1 as u32 / CELL) {
+            for cx in (fx0 as u32 / CELL)..=(fx1 as u32 / CELL) {
+                grid[(cy * gw + cx) as usize].push(k);
+            }
+        }
+    }
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     let mut hit = 0usize;
-    let mut per_tex: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for py in 0..h {
         for px in 0..w {
             let u = rect[0] + (px as f64 + 0.5) / w as f64 * (rect[2] - rect[0]);
             let v = rect[1] + (py as f64 + 0.5) / h as f64 * (rect[3] - rect[1]);
             let (x, y) = (-u, -v);
-            // every covering triangle: the front-most opaque one (smallest z,
-            // towards the driver) is the picture, decals in front blend over
             let mut hits: Vec<(f64, [f32; 2], usize)> = Vec::new();
-            for (k, t) in tris.iter().enumerate() {
+            for &k in &grid[((py / CELL) * gw + px / CELL) as usize] {
+                let t = &tris[k];
                 let [a, b, c] = t.p;
                 let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
                 if d.abs() < 1e-14 {
@@ -736,10 +909,11 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
                 if l0 < -1e-6 || l1 < -1e-6 || l2 < -1e-6 {
                     continue;
                 }
-                let tz = l0 * t.z[0] + l1 * t.z[1] + l2 * t.z[2];
+                let (z, uv) = (t.z, t.uv);
+                let tz = l0 * z[0] + l1 * z[1] + l2 * z[2];
                 let uv = [
-                    (l0 as f32) * t.uv[0][0] + (l1 as f32) * t.uv[1][0] + (l2 as f32) * t.uv[2][0],
-                    (l0 as f32) * t.uv[0][1] + (l1 as f32) * t.uv[1][1] + (l2 as f32) * t.uv[2][1],
+                    (l0 as f32) * uv[0][0] + (l1 as f32) * uv[1][0] + (l2 as f32) * uv[2][0],
+                    (l0 as f32) * uv[0][1] + (l1 as f32) * uv[1][1] + (l2 as f32) * uv[2][1],
                 ];
                 hits.push((tz, uv, k));
             }
@@ -751,31 +925,34 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
                 continue;
             }
             let base = hits.iter().rposition(|h| !tris[h.2].decal).unwrap_or(0);
-            let bt = tris[hits[base].2].tex;
-            *per_tex.entry(bt).or_default() += 1;
+            if let Some(pt) = per_tex.as_deref_mut() {
+                *pt.entry(tris[hits[base].2].tex).or_default() += 1;
+            }
             let mut col = [0f32; 3];
             for (n, &(_, uv, k)) in hits[base..].iter().enumerate() {
                 let t = &tris[k];
                 let Some(img) = cache[t.tex].1.as_ref() else { continue };
                 let c = sample_img(img, uv);
                 let a = if n == 0 && !t.decal { 1.0 } else { c[3] as f32 / 255.0 };
+                let da = c[3] as f32 / 255.0;
                 for j in 0..3 {
-                    let lin = srgb_lin(c[j] as f32 / 255.0) * t.gain;
+                    let d = t.detail.map_or(1.0, |d| d[j] + (1.0 - d[j]) * da);
+                    let lin = srgb_lin(c[j] as f32 / 255.0) * d * t.gain[j];
                     col[j] = col[j] * (1.0 - a) + lin * a;
                 }
+            }
+            // past white: scaled down whole, keeping the hue (clipping each
+            // channel turned the Aventador's amber yellow)
+            let mx = col[0].max(col[1]).max(col[2]);
+            if mx > 1.0 {
+                col = col.map(|c| c / mx);
             }
             let o = ((py * w + px) * 4) as usize;
             rgba[o..o + 4].copy_from_slice(&[lin_srgb8(col[0]), lin_srgb8(col[1]), lin_srgb8(col[2]), 255]);
             hit += 1;
         }
     }
-    if hit * 2 < (w * h) as usize {
-        return None;
-    }
-    // pixels the surface left uncovered take their nearest neighbour's colour
-    fill_holes(&mut rgba, w, h);
-    Some(Backdrop { screen: 0, rect, w, h, rgba, cover: hit as f32 / (w * h) as f32,
-        texs: per_tex.keys().copied().collect(), quad_z })
+    (rgba, hit)
 }
 
 fn inside(p: [[f64; 2]; 3], x: f64, y: f64) -> bool {
@@ -792,13 +969,20 @@ fn inside(p: [[f64; 2]; 3], x: f64, y: f64) -> bool {
 /// How far behind (or before) a cluster the screen surface under it may be.
 const REACH: f64 = 0.03;
 
-/// How bright an AC1 screen surface looks, as a linear factor on its
-/// texture: its own emission plus ambient + diffuse under a cockpit's
-/// light (about half).
-fn surface_gain(m: &crate::ac1::kn5::Material) -> f32 {
+/// OURS: the share of an AC1 surface's ksEmissive the baked page carries.
+/// The page is shown at the display gain, the same surface as a backlit
+/// interior mesh at the interior emissive gain (evoview: 0.6 / 1.4); at
+/// the full ksEmissive the ks_lamborghini_aventador_sv screen (2.2) baked
+/// clipped and came out a lighter yellow than the converted meshes around it.
+const PAGE_EMISSIVE: f32 = 0.43;
+
+/// How bright an AC1 screen surface looks, per channel, as a linear factor
+/// on its texture: its own emission plus ambient + diffuse under a
+/// cockpit's light (about half).
+fn surface_gain(m: &crate::ac1::kn5::Material) -> [f32; 3] {
     let v = |n: &str| m.prop(n).map(|p| p.value).unwrap_or(0.0);
-    let em = m.prop("ksEmissive").map(|p| p.v3[0].max(p.v3[1]).max(p.v3[2])).unwrap_or(0.0);
-    (em + 0.5 * (v("ksAmbient") + v("ksDiffuse"))).clamp(0.05, 4.0)
+    let em = m.prop("ksEmissive").map(|p| p.v3).unwrap_or([0.0; 3]);
+    em.map(|e| (e * PAGE_EMISSIVE + 0.5 * (v("ksAmbient") + v("ksDiffuse"))).clamp(0.05, 4.0))
 }
 
 fn srgb_lin(c: f32) -> f32 {
@@ -1023,6 +1207,18 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
         }
         css.push_str(&format!("#c{ci} {{ {style} }}\n"));
         html.push_str(&format!("    <div id=\"c{ci}\" class=\"cl\">\n"));
+        // a needle turning behind the page: its patches, each shown from
+        // its value up (a bound width, 0 below it: no comparisons needed;
+        // the image is the box, as the cluster's own)
+        for (sk, st) in bd.map(|b| b.steps.as_slice()).unwrap_or(&[]).iter().enumerate() {
+            let b = bd.unwrap();
+            let (kx, ky) = (cw / b.w as f64, ch / b.h as f64);
+            let (sx, sy, sw, sh) = (st.x as f64 * kx, st.y as f64 * ky, st.w as f64 * kx, st.h as f64 * ky);
+            let name = format!("images/ac1_bg_{ci}_s{sk}.texture");
+            css.push_str(&format!("#c{ci}s{sk} {{ position: absolute; left: {sx:.1}px; top: {sy:.1}px; width: 0px; height: {sh:.1}px; overflow: hidden; background-image: url('{name}'); background-size: 100% 100%; background-repeat: no-repeat; }}\n"));
+            html.push_str(&format!("        <div id=\"c{ci}s{sk}\" data-bind-style-width=\"ksUI.clamp({{{{ModelCurrentCar}}}}.{} - {:.0} + 1, 0, 1) * {sw:.1}\"></div>\n", st.channel, st.value.ceil()));
+            images.push((name, crate::io::texture::Image { w: st.w, h: st.h, px: st.rgba.clone() }));
+        }
         for &k in &c.items {
             let it = &s.items[k];
             let e = extent(it, &p.fonts);

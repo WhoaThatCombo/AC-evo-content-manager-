@@ -132,15 +132,21 @@ pub fn csp_config_at(dir: &std::path::Path, folder: &str) -> Option<(std::path::
 fn with_includes(dir: &std::path::Path, secs: Vec<CspSection>, depth: usize) -> Vec<CspSection> {
     let mut out = Vec::new();
     for s in secs {
-        match s.name.strip_prefix("INCLUDE:").map(|f| f.trim().to_lowercase()) {
-            Some(f) => {
-                if depth < 4 {
-                    if let Ok(b) = std::fs::read(dir.join(&f)) {
-                        out.extend(with_includes(dir, parse_csp(&String::from_utf8_lossy(&b)), depth + 1));
-                    }
+        // `[INCLUDE: x.ini]`, or `[INCLUDE]` with `INCLUDE = x.ini` keys
+        let files: Vec<String> = match s.name.strip_prefix("INCLUDE:") {
+            Some(f) => vec![f.trim().to_lowercase()],
+            None if s.name == "INCLUDE" => s.keys.iter().filter(|(k, _)| k.eq_ignore_ascii_case("INCLUDE")).map(|(_, v)| v.trim().trim_matches('"').to_lowercase()).collect(),
+            None => {
+                out.push(s);
+                continue;
+            }
+        };
+        for f in files {
+            if depth < 4 {
+                if let Ok(b) = std::fs::read(dir.join(&f)) {
+                    out.extend(with_includes(dir, parse_csp(&String::from_utf8_lossy(&b)), depth + 1));
                 }
             }
-            None => out.push(s),
         }
     }
     out

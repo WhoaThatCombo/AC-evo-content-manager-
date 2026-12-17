@@ -10,12 +10,26 @@
 //!   the garages (type 5).
 //! - Timing: one "Zone" entity, f50.f112 ZoneActorData {f30 debug, f1000
 //!   ZoneData {f1 one ZoneGeometricData per gate: 4 corner transforms
-//!   (position only, zero rotation), f21
+//!   (positions; rotation below), f21
 //!   colour, f22 render height 0.8; f2 instance {f100 timelines}}}. The
 //!   gates are in lap order with the start / finish line LAST (stock: the
 //!   last gate lies at distance 0 / lap length of the ideal line, the
 //!   others at the sector splits). Stock gates are thin quads 26..50 m
 //!   wide and 0.7..2.4 m deep.
+//! - Gates per layout (the 36 stock `timelines_*` containers, 2026-12): 3
+//!   on most, 2 on fuji gp and the nurburgring sprint, 1 on cota club,
+//!   the mullenbachschleife and the oldtimer layout, none (an empty file)
+//!   on the point-to-point nordschleife_btg: a gate is a sector, so a
+//!   layout takes as many as AC1 has time lines (Zandvoort 2, touge
+//!   tracks 1).
+//! - Corner rotation (same set): every finish gate's corners and about a
+//!   third of the sector gates' carry none; the rest carry the editor's
+//!   gizmo orientation - yaws and flips that agree with neither the gate's
+//!   across nor its depth axis (cota national's corners are upside down).
+//!   A corner is a point; ours carry none, like every finish line.
+//! - Point-to-point (AC1 AC_AB_START / AC_AB_FINISH, Deals Gap): the game
+//!   has no such timing (nordschleife_btg drives untimed); the AC1 time
+//!   line stays the one gate.
 //!
 //! - Rotation (checked against stock brands_hatch, 2026-10): its pit
 //!   container (174.87, 67.33, 174.14) x pit_spawn_0 (-1.32, 2.27, -1.78)
@@ -395,8 +409,8 @@ pub fn write(b: &mut SceneBuilder, stem: &str, s: &Spawns) -> Vec<String> {
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for gt in &s.gates {
             let mut geo = Msg::default();
-            // stock corner transforms carry no rotation (brands_hatch,
-            // every gate): the corners are points
+            // the corners are points: no rotation, as every stock finish
+            // gate (the sector gates' rotations are editor leftovers)
             for c in &gt.corners {
                 geo.push(1, Val::Msg(transform(*c, [0.0; 3], [1.0; 3])));
                 lo = [lo[0].min(c[0]), lo[1].min(c[2])];

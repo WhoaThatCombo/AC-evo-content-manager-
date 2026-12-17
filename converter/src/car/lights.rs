@@ -326,7 +326,7 @@ fn centroids(insts: &[Inst], f: &Frame) -> HashMap<String, ([f64; 3], bool)> {
 
 /// Read lights.ini + the CSP config; fill `hints` (lamp meshes, one section
 /// tag per function set, cockpit backlights).
-pub fn prepare(car: &Car, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampPlan {
+pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampPlan {
     let mut p = LampPlan::default();
     let cen = centroids(insts, f);
     let front = |n: &str| cen.get(n).map(|c| c.0[2] > 0.0).unwrap_or(true);
@@ -453,6 +453,13 @@ pub fn prepare(car: &Car, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampP
         p.notes.push(format!("lights: {shared} mesh(es) shared by an indicator and another lamp keep the other lamp only"));
     }
     p.funcs.retain(|_, s| !s.is_empty());
+    let lenses = indicator_lenses(k, insts, f, &cen, &p.funcs);
+    if !lenses.is_empty() {
+        p.notes.push(format!("lights: {} indicator lens(es) over their bulbs blink with them: {}", lenses.len(), lenses.join(", ")));
+    }
+    for n in lenses {
+        p.funcs.entry(n).or_default().insert(Func::Indicator);
+    }
     for (n, s) in &p.funcs {
         if s.contains(&Func::Indicator) {
             if front(n) { p.ind_front = true } else { p.ind_rear = true }
@@ -496,6 +503,54 @@ pub fn prepare(car: &Car, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampP
     p.notes.push(format!("lights: {} lamp mesh(es) [{}], {} dash backlight(s)", p.funcs.len(),
         count.iter().map(|(k, v)| format!("{k} x{v}")).collect::<Vec<_>>().join(", "), p.backlights.len()));
     p
+}
+
+/// The transparent lenses over indicator bulbs. CSP lights a bulb mesh
+/// (simt_nissan_skyline_gtr_32: `[EMISSIVE_TURNSIGNAL_LEFT_0] NAME=8`, an
+/// 8 x 6 cm bulb at 40x its colour) and AC1 shows it through the lens in
+/// front of it (GEO_glass_turnsignals_front, 90 % opaque amber): the whole
+/// lens reads as lit. In EVO the bulb behind a lens shows a few pixels at
+/// most (the indicator lit 2..4 px of the car), so the lens carries the
+/// indicator function too, as the lens glass of stock lamps carries their
+/// function masks. A lens: an exterior mesh outside the lamp list, of an
+/// alpha-blended material, at most 0.6 m across, whose box holds the bulb's
+/// centre (2 cm slack); the smallest such mesh per bulb. Only bulbs that are
+/// indicators alone: a lens over a head / tail lamp would light the other
+/// lamp's part of the lens too.
+fn indicator_lenses(k: &Kn5, insts: &[Inst], f: &Frame, cen: &HashMap<String, ([f64; 3], bool)>,
+                    funcs: &BTreeMap<String, BTreeSet<Func>>) -> Vec<String> {
+    let bulbs: Vec<[f64; 3]> = funcs.iter().filter(|(_, s)| s.len() == 1 && s.contains(&Func::Indicator))
+        .filter_map(|(n, _)| cen.get(n).map(|c| c.0)).collect();
+    if bulbs.is_empty() {
+        return Vec::new();
+    }
+    // EVO-space box of every candidate lens node
+    let mut boxes: BTreeMap<String, ([f64; 3], [f64; 3])> = BTreeMap::new();
+    for i in insts {
+        let n = i.node.to_lowercase();
+        if i.cockpit || funcs.contains_key(&n) || k.materials.get(i.material).map_or(true, |m| m.blend_mode != 1) {
+            continue;
+        }
+        let e = boxes.entry(n).or_insert(([f64::MAX; 3], [f64::MIN; 3]));
+        for v in 0..i.mesh.vertex_count {
+            let p = i.mesh.position(v);
+            let q = f.evo(frame::xform(&i.world, [p[0] as f64, p[1] as f64, p[2] as f64]));
+            for c in 0..3 {
+                e.0[c] = e.0[c].min(q[c]);
+                e.1[c] = e.1[c].max(q[c]);
+            }
+        }
+    }
+    let diag = |b: &([f64; 3], [f64; 3])| ((0..3).map(|c| (b.1[c] - b.0[c]).powi(2)).sum::<f64>()).sqrt();
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for c in bulbs {
+        let best = boxes.iter().filter(|(_, b)| diag(b) <= 0.6 && (0..3).all(|j| c[j] >= b.0[j] - 0.02 && c[j] <= b.1[j] + 0.02))
+            .min_by(|a, b| diag(a.1).total_cmp(&diag(b.1)));
+        if let Some((n, _)) = best {
+            out.insert(n.clone());
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// (FunctionMask1, FunctionMask2) of a function set (see the module header).

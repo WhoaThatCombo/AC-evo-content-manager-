@@ -115,7 +115,7 @@ fmodstudiocl output is byte-identical across rebuilds and project paths. No time
   joined with 0x1002; a code with more than one term ends with 0x30 (the sheet range counts as a term).
 * MODB: {guid, guid target, u32 property, u32 type, u32 a, u32 b} + data. ADSR type 0 (a=1,b=0): initial, peak, sustain,
   attack, hold, decay, release, 3 shapes, final (f32); the four times default to 1000 ms (schema), not 0.
-  Randomizer type 1 (a=0 for pitch, b=0): f32 amount as in the XML. Seek type 4 (target GameParameter, property 2, a=0,b=1): u32
+  Randomizer type 1 (a=0 for pitch / start offset, a=1 for volume, b=0): f32 amount as in the XML. Seek type 4 (target GameParameter, property 2, a=0,b=1): u32
   asymmetric, f32 speedAscending, f32 speedDescending. MODU = MODB + empty PRPS.
 * WAV: guid AudioFile, {u32 0, u32 FSB sample index, u32 0}.
 * SNAB: guid, u32 priority (SnapshotList order, top = n-1), [u32 key, guid target, u32 property, f32 value] (XML order),
@@ -259,7 +259,13 @@ AC1's fmodstudio64.dll (1.08.12), which `tools/fmodrender.py --rt ac1` renders o
   attack, hold, decay, release (seconds; 2.03: ms), 3 shapes; volume levels in the fader-mapped domain (-42 = -80 dB).
   Randomizer: (-amount, +amount). On the event master (BUS pitch, PROP 1) it is the backfire's per-pop pitch spread
   (every backfire bank of the 12 test cars: +-3.1 st, MX-5 / R8 / Lotus also +-4.2..4.7 on an instrument); no
-  volume randomizer in those banks (one stock instance in the game: MODB type 1 on PROP 0, a = 1, amount 3.6).
+  volume randomizer in those banks (one stock instance in the game: MODB type 1 on PROP 0, a = 1, amount 3.6). Of 422
+  installed AC1 car banks 9 carry 21 volume randomizers (data (-amount, 0), 2..8 dB, on sounds, multi sounds and group
+  buses of engine / gearbox events); they go across as RandomizerModulator on volume.
+* 1.08 applies an instrument's volume twice: as the instrument's gain and as its volume property, which curves replace
+  (AC1's runtime against the same instruments in 2.03 with identical bus DSP, channel by channel: -7 dB without
+  curves sounds at -14 dB; -8.5 dB with a distance curve from -8.5 dB at -17 dB). 2.03's curves replace the volume and
+  nothing else applies it, so the reader adds the volume to the first volume curve, or doubles it without curves.
 * "FMOD Tremolo" (plugin) = the built-in tremolo DSP 22 with the same 8 parameters; values outside 2.03's ranges are
   held to them (the Hobson's 0.01 Hz -> 0.1 Hz).
 * WAV: guid, {u32 FSB index, u32 sample index, u32}. SNDH: one (offset, size) per FSB5; banks can mix codecs
@@ -336,7 +342,20 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
 * Left out, noted: AC1 effects the writer has no counterpart for (Pitch Shifter, Convolution Reverb,
   Highpass Simple, echo ...; FMOD Lowpass Simple / Gain / Distortion become the built-in effects), automation without a
   known Studio mapping (the effect keeps its set value), modulators other than ADSR on volume and randomizers on
-  pitch / start offset (an instrument's) or pitch (an event master's), automation along an event's timeline other than
-  the one-shot volume ramp above, tremolo automation, sounds an AC1 bank names but does not hold.
+  volume, pitch / start offset (an instrument's) or pitch (an event master's), automation along an event's timeline other than
+  the one-shot volume ramp above and a bus volume curve holding one value (the J8 GTO's turbo group: one point at
+  -8.4 dB, which goes onto the bus), tremolo automation, sounds an AC1 bank names but does not hold.
 * The level offset sits on the event's mixer input (never automated); the runtime caps a bus at +10 dB, so a boost
   beyond that goes onto the event master (very quiet mod banks can stay a few dB under the target).
+* AC1's mixer (content\sfx\common.bank) gives every car event a group bus: engine_ext -4 dB (with a compressor:
+  -6 dB, 2.5:1, 50 / 200 ms, pre-fader), engine_int -3, limiter -6.5, gear_int -9, gear_ext -10, turbo -10.5,
+  transmission -11.5, backfire_int -7.5, backfire_ext -4, horn -7.5, all into the master (0 dB). The role levels are
+  fitted to that routing; 5-10 % of the 422 installed car banks send an event straight to the master (the Hobson's
+  transmission, every event of the Hughes), and those roles move by the difference against engine_ext (noted). The
+  engine bus compressor is not carried over (at the sweep's 6 m it hardly acts: the Hobson's rpm sweep matches AC1
+  within 0.5 dB without it).
+* OURS: engine_ext / engine_int end in a peak catcher after the level offset (compressor at -8 / -2 dBFS, 50:1,
+  0.1 / 50 ms): AC1 engines levelled up to the target clipped where they peak far over their loudness (the 350Z's
+  held limiter: 2,468 samples); behind the exterior the game's engine bus and the stereo fold-down add up to 7 dB of
+  peak, the interior needs less (a lower interior ceiling took 2.7 dB at -4, 6.6 dB at -8 off the MGA's held
+  limiter). The backfire has none: its pops are all peak (a catcher at -1 dBFS took 5.6 dB off the 350Z's).

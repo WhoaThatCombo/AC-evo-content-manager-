@@ -36,10 +36,75 @@ pub struct Geo {
     pub timezone: u32,
     pub latitude: f64,
     pub longitude: f64,
-    /// false when the AC1 track gave no geotags (coordinates are then the
-    /// country's representative point, or without a country the time-zone
-    /// meridian at the equator)
+    /// false when the AC1 track gave no usable geotags (coordinates are
+    /// then the stock twin's, the country's representative point, or
+    /// without a country the time-zone meridian at the equator)
     pub located: bool,
+    /// where the coordinates come from
+    pub source: Source,
+}
+
+/// Where a track's coordinates come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// the AC1 ui_track.json geotags
+    Geotags,
+    /// the game's own row of the same circuit (stock tracks.table: name and
+    /// nation equal), for Kunos tracks whose geotags are placeholders
+    Twin(String),
+    /// the country's representative point (countries.tsv)
+    CountryPoint,
+    /// the time zone's meridian at the equator (no country either)
+    ZoneMeridian,
+}
+
+/// A stock track row's position (see [`twin`]).
+#[derive(Clone, Debug)]
+pub struct Twin {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// The stock row of the same circuit in a `system\tracks.table`: the same
+/// name (case-insensitive) and the same nation code (rows without a nation
+/// are mods, never twins), in another folder than `own_folder`.
+pub fn twin(table: &crate::io::pb::Msg, name: &str, nation: &str, own_folder: &str) -> Option<Twin> {
+    if name.trim().is_empty() || nation.is_empty() {
+        return None;
+    }
+    table.sub(2)?.subs(3).iter().filter_map(|l| l.sub(2)).find_map(|d| {
+        let ok = d.str(1).is_some_and(|n| n.trim().eq_ignore_ascii_case(name.trim()))
+            && d.str(5).is_some_and(|n| n == nation)
+            && d.str(3).is_some_and(|f| !f.eq_ignore_ascii_case(own_folder));
+        if !ok {
+            return None;
+        }
+        let c = d.sub(6)?;
+        let f = |k: u32| match c.get(k)? {
+            crate::io::pb::Val::F64(b) => Some(f64::from_le_bytes(*b)),
+            _ => None,
+        };
+        let (lon, lat) = (f(1)?, f(2)?);
+        (lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0).then(|| Twin { name: d.str(1).unwrap_or_default(), latitude: lat, longitude: lon })
+    })
+}
+
+/// Great-circle distance in km.
+pub fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (la1, lo1, la2, lo2) = (a.0.to_radians(), a.1.to_radians(), b.0.to_radians(), b.1.to_radians());
+    let h = ((la2 - la1) / 2.0).sin().powi(2) + la1.cos() * la2.cos() * ((lo2 - lo1) / 2.0).sin().powi(2);
+    2.0 * 6371.0 * h.sqrt().min(1.0).asin()
+}
+
+/// Geotags farther than this from the country's point are not in it (ours:
+/// mainland Europe's largest countries span ~1500 km from their point; the
+/// listed ones span continents or own far territories).
+pub fn country_reach_km(alpha2: &str) -> f64 {
+    match alpha2 {
+        "US" | "CA" | "RU" | "CN" | "BR" | "AU" | "FR" | "DK" | "NO" | "CL" | "AR" | "ID" | "IN" | "KZ" | "MX" => 7500.0,
+        _ => 3000.0,
+    }
 }
 
 const ALIASES: [(&str, &str); 22] = [
@@ -117,22 +182,39 @@ pub fn continent_word(c: &str) -> String {
 
 /// Geography from the AC1 ui fields.
 pub fn of(country_text: &str, geo: Option<(f64, f64)>) -> Geo {
+    of_with(country_text, geo, None).0
+}
+
+/// Geography from the AC1 ui fields and the stock twin's row, with a note
+/// when the geotags were not used. Geotags lying outside the named country
+/// (farther from its point than [`country_reach_km`]: ebisu_touge_course,
+/// "Japan" at 46.15 N 6.29 E) count as none.
+pub fn of_with(country_text: &str, geo: Option<(f64, f64)>, twin: Option<&Twin>) -> (Geo, Option<String>) {
     let c = find_country(country_text);
-    let (lat, lon, located) = match geo {
-        Some((la, lo)) => (la, lo, true),
-        // no geotags (Kunos ui_track.json files carry the placeholder
-        // ["lat", "lon"]): the country's representative point, so the sun
-        // stands as high as it does there (at the equator it stood ~24 deg
-        // higher at Brands Hatch's 13:00); else the zone meridian at the
-        // equator
-        None if c.as_ref().and_then(|c| c.point).is_some() => {
-            let (la, lo) = c.as_ref().and_then(|c| c.point).unwrap();
-            (la, lo, false)
+    let mut note = None;
+    let geo = match (geo, c.as_ref().and_then(|c| c.point.map(|p| (c, p)))) {
+        (Some(g), Some((c, p))) if distance_km(g, p) > country_reach_km(&c.alpha2) => {
+            note = Some(format!("geotags {:.4}, {:.4} lie {:.0} km from {} (not in the country): ignored", g.0, g.1, distance_km(g, p), c.name));
+            None
         }
-        None => {
+        (g, _) => g,
+    };
+    let (lat, lon, located, source) = match (geo, twin) {
+        (Some((la, lo)), _) => (la, lo, true, Source::Geotags),
+        // no geotags (Kunos ui_track.json files carry the placeholder
+        // ["lat", "lon"]): the game's own row of the same circuit
+        (None, Some(t)) => (t.latitude, t.longitude, false, Source::Twin(t.name.clone())),
+        // else the country's representative point, so the sun stands as
+        // high as it does there (at the equator it stood ~24 deg higher at
+        // Brands Hatch's 13:00); else the zone meridian at the equator
+        (None, None) if c.as_ref().and_then(|c| c.point).is_some() => {
+            let (la, lo) = c.as_ref().and_then(|c| c.point).unwrap();
+            (la, lo, false, Source::CountryPoint)
+        }
+        (None, None) => {
             let tz = c.as_ref().map(|c| timezone(&c.alpha2, 0.0, 0.0)).unwrap_or(0);
             let off = TIME_ZONES[tz as usize].2;
-            (0.0, if off.is_finite() { off as f64 * 15.0 } else { 0.0 }, false)
+            (0.0, if off.is_finite() { off as f64 * 15.0 } else { 0.0 }, false, Source::ZoneMeridian)
         }
     };
     let nation = c.as_ref().map(|c| if c.alpha2 == "ZA" { "RSA".to_string() } else { c.alpha3.clone() }).unwrap_or_default();
@@ -141,43 +223,19 @@ pub fn of(country_text: &str, geo: Option<(f64, f64)>) -> Geo {
         Some(c) => timezone(&c.alpha2, lon, lat),
         None => nearest_offset(lon),
     };
-    Geo { country: c, nation, continent, timezone, latitude: lat, longitude: lon, located }
+    (Geo { country: c, nation, continent, timezone, latitude: lat, longitude: lon, located, source }, note)
 }
 
-/// The latitude the vegetation's climate is read at: the geotags', else
-/// a typical one for the country's UN M49 sub-region (Kunos tracks carry
-/// placeholder geotags; Red Bull Ring's verge bushes became desert cotton
-/// under the neutral mix). None when the country is unknown too.
+/// The game's nation code for an AC1 country text (empty when unknown).
+pub fn nation_of(country_text: &str) -> String {
+    find_country(country_text).map(|c| if c.alpha2 == "ZA" { "RSA".to_string() } else { c.alpha3 }).unwrap_or_default()
+}
+
+/// The latitude the vegetation's climate is read at: the track's
+/// position (geotags, stock twin or the country's point - the same one the
+/// sun and the time zone use); None without a country or geotags.
 pub fn climate_latitude(g: &Geo) -> Option<f64> {
-    if g.located {
-        return Some(g.latitude);
-    }
-    let lat = match g.country.as_ref()?.subregion.as_str() {
-        "154" => 57.0, // Northern Europe
-        "155" => 49.0, // Western Europe
-        "151" => 50.0, // Eastern Europe
-        "039" => 42.0, // Southern Europe
-        "021" => 38.0, // Northern America
-        "013" => 17.0, // Central America
-        "029" => 18.0, // Caribbean
-        "005" => -20.0, // South America
-        "030" => 35.0, // Eastern Asia
-        "035" => 8.0, // South-eastern Asia
-        "034" => 22.0, // Southern Asia
-        "145" => 32.0, // Western Asia
-        "143" => 43.0, // Central Asia
-        "015" => 30.0, // Northern Africa
-        "011" => 10.0, // Western Africa
-        "017" => 0.0, // Middle Africa
-        "014" => -2.0, // Eastern Africa
-        "018" => -27.0, // Southern Africa
-        "053" => -33.0, // Australia and New Zealand
-        "054" => -8.0, // Melanesia
-        "057" => 8.0, // Micronesia
-        "061" => -15.0, // Polynesia
-        _ => return None,
-    };
-    Some(lat)
+    (g.source != Source::ZoneMeridian).then_some(g.latitude)
 }
 
 #[cfg(test)]
@@ -209,8 +267,54 @@ mod tests {
 
     #[test]
     fn climate_without_geotags() {
-        assert_eq!(climate_latitude(&of("Austria", None)), Some(49.0));
+        // the country's point, as the sun's position
+        let a = of("Austria", None);
+        assert_eq!(climate_latitude(&a), Some(a.latitude));
+        assert!((a.latitude - 47.589).abs() < 1e-6);
         assert_eq!(climate_latitude(&of("Italy", Some((44.34, 11.71)))), Some(44.34));
         assert_eq!(climate_latitude(&of("Nowhere", None)), None);
+    }
+
+    #[test]
+    fn geotags_outside_the_country() {
+        // ebisu_touge_course: "Japan" with Geneva's coordinates
+        let (g, note) = of_with("Japan", Some((46.1508, 6.2943)), None);
+        assert!(note.is_some() && !g.located && g.source == Source::CountryPoint && g.longitude > 130.0);
+        // real ones stay: Suzuka, Laguna Seca (far from the US point)
+        assert_eq!(of_with("Japan", Some((34.84, 136.54)), None).0.source, Source::Geotags);
+        assert_eq!(of_with("USA", Some((36.58, -121.75)), None).0.source, Source::Geotags);
+    }
+
+    #[test]
+    fn stock_twin() {
+        use crate::io::pb::{Msg, Val};
+        let row = |name: &str, nation: &str, folder: &str, lat: f64, lon: f64| {
+            let mut d = Msg::default();
+            d.set_str(1, name);
+            d.set_str(3, folder);
+            if !nation.is_empty() {
+                d.set_str(5, nation);
+            }
+            let mut c = Msg::default();
+            c.push(1, Val::F64(lon.to_le_bytes()));
+            c.push(2, Val::F64(lat.to_le_bytes()));
+            d.push(6, Val::Msg(c));
+            let mut l = Msg::default();
+            l.push(2, Val::Msg(d));
+            l
+        };
+        let mut td = Msg::default();
+        td.push(3, Val::Msg(row("Ks Brands", "", "content\\tracks\\ks_brands_bobr", 51.0, 0.0)));
+        td.push(3, Val::Msg(row("Brands Hatch", "GBR", "content\\tracks\\brands_hatch", 51.36, 0.26)));
+        let mut t = Msg::default();
+        t.push(2, Val::Msg(td));
+        let tw = twin(&t, "brands hatch", "GBR", "content\\tracks\\ks_brands_bobr").unwrap();
+        assert_eq!((tw.latitude, tw.longitude), (51.36, 0.26));
+        assert!(twin(&t, "Brands Hatch", "ITA", "x").is_none());
+        assert!(twin(&t, "Ks Brands", "", "x").is_none());
+        // used only without geotags; the time zone stays the country's
+        let (g, _) = of_with("Great Britain", None, Some(&tw));
+        assert_eq!((g.latitude, g.source.clone(), g.timezone), (51.36, Source::Twin("Brands Hatch".into()), 9));
+        assert_eq!(of_with("Great Britain", Some((52.07, -1.02)), Some(&tw)).0.latitude, 52.07);
     }
 }

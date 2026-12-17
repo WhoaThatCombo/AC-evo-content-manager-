@@ -538,8 +538,76 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
             i.fmt = 6;
         }
     }
+    fold_base_volume(&mut bk);
     let _ = Prop::default();
     Ok(Ac1Bank { bank: bk, curve_param, seek, codec, event_insts, sheet: placed, cond })
+}
+
+/// FMOD 1.08 applies an instrument's volume twice: once as the instrument's own gain and once as its
+/// volume property, which automation curves replace (AC1's runtime, channel by channel against the
+/// same instruments in 2.03 with identical bus DSP: an instrument at -7 dB without curves sounds at
+/// -14 dB; one at -8.5 dB whose distance curve starts at -8.5 dB sounds at -17 dB). In 2.03 the
+/// curves replace the volume and nothing else applies it: the volume goes onto the first volume
+/// curve, or doubles where nothing automates it.
+fn fold_base_volume(bk: &mut Bank) {
+    let mut edits: Vec<(Guid, Guid, f32)> = Vec::new();
+    for ins in bk.instruments.values_mut() {
+        let i = match ins {
+            Instrument::Wave { inst, .. } | Instrument::Multi { inst, .. } | Instrument::Scatter { inst, .. } => inst,
+        };
+        if i.volume == 0.0 {
+            continue;
+        }
+        match i.props.iter().find(|p| p.index == 0 && !p.curves.is_empty()) {
+            Some(p) => edits.push((p.curves[0], p.map, i.volume)),
+            None => i.volume = (2.0 * i.volume).max(-80.0),
+        }
+    }
+    let mut done = std::collections::HashSet::new();
+    for (c, map, v) in edits {
+        // (a curve shared by several instruments is folded once)
+        if !done.insert(c) {
+            continue;
+        }
+        let m = bk.maps.get(&map).cloned();
+        let Some(cv) = bk.curves.get_mut(&c) else { continue };
+        for p in cv.pts.iter_mut() {
+            p.1 = match &m {
+                Some(m) if m.len() >= 2 && m.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 > w[0].1) => {
+                    unmap_pts(m, (map_pts(m, p.1) + v).max(m[0].1))
+                }
+                _ => db_fader((fader_db(p.1) + v).max(-80.0)),
+            };
+        }
+    }
+}
+
+/// Mapping position -> value (piecewise linear over the MAP points, held at the ends below, extended above).
+fn map_pts(m: &[(f32, f32)], x: f32) -> f32 {
+    if x <= m[0].0 {
+        return m[0].1;
+    }
+    for w in m.windows(2) {
+        if x <= w[1].0 {
+            return w[0].1 + (x - w[0].0) / (w[1].0 - w[0].0) * (w[1].1 - w[0].1);
+        }
+    }
+    let (a, b) = (m[m.len() - 2], m[m.len() - 1]);
+    a.1 + (x - a.0) / (b.0 - a.0) * (b.1 - a.1)
+}
+
+/// Value -> mapping position (the inverse of `map_pts`).
+fn unmap_pts(m: &[(f32, f32)], y: f32) -> f32 {
+    if y <= m[0].1 {
+        return m[0].0;
+    }
+    for w in m.windows(2) {
+        if y <= w[1].1 {
+            return w[0].0 + (y - w[0].1) / (w[1].1 - w[0].1) * (w[1].0 - w[0].0);
+        }
+    }
+    let (a, b) = (m[m.len() - 2], m[m.len() - 1]);
+    a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)
 }
 
 /// Fader-mapped value -> dB (Studio's fader mapping: -42 = -80 dB, identity from -10 up).
@@ -590,6 +658,29 @@ pub fn guids_txt(text: &str) -> Vec<(Guid, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_volume_folds_or_doubles() {
+        let g = |n: u8| Guid([n; 16]);
+        let inst = |volume: f32, curves: Vec<Guid>| Inst {
+            timeline: Guid::ZERO, volume, pitch: 0.0, loops: -1, cutoff: 0, prob: 100.0, dmin: 0.0, dmax: 0.0, ap_param: Guid::ZERO,
+            ap_root: 0.0, ap_min: 0.0, max_voices: 0, bus: Guid::ZERO, fmt: 2, steal: 0, tl_off: 0, start_off: 0.0, code: Vec::new(),
+            props: vec![Prop { index: 0, curves, ..Prop::default() }],
+        };
+        let mut bk = Bank::default();
+        // two instruments share curve 9 (folded once); instrument 2 has no volume curve
+        bk.instruments.insert(g(1), Instrument::Wave { id: g(1), audio: Guid::ZERO, inst: inst(-8.5, vec![g(9)]) });
+        bk.instruments.insert(g(3), Instrument::Wave { id: g(3), audio: Guid::ZERO, inst: inst(-8.5, vec![g(9)]) });
+        bk.instruments.insert(g(2), Instrument::Wave { id: g(2), audio: Guid::ZERO, inst: inst(-7.0, Vec::new()) });
+        let y = db_fader(-8.5);
+        bk.curves.insert(g(9), Curve { id: g(9), g2: Guid::ZERO, pts: vec![(0f32.to_bits(), y, 0.0, 0), (300f32.to_bits(), db_fader(-80.0), 0.0, 0)] });
+        fold_base_volume(&mut bk);
+        let c = &bk.curves[&g(9)];
+        assert!((fader_db(c.pts[0].1) + 17.0).abs() < 1e-3, "{}", fader_db(c.pts[0].1));
+        assert_eq!(fader_db(c.pts[1].1), -80.0);
+        assert_eq!(bk.instruments[&g(1)].inst().volume, -8.5);
+        assert_eq!(bk.instruments[&g(2)].inst().volume, -14.0);
+    }
 
     #[test]
     fn fader_round_trip() {

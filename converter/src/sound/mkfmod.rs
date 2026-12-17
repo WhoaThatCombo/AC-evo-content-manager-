@@ -341,6 +341,14 @@ fn prop_name(class: &str, index: u32) -> Option<String> {
     })
 }
 
+/// A module fade's gain (linear amplitude) at `u` (0..1) along it: from `y0` to `y1`, bent by the start
+/// point's curve shape, y0 + (y1 - y0) u^p with p = 16^shape (OURS: the bend fitted to AC1 1.08 renders
+/// of timeline ramps, p = e^(2.77 shape)); Studio's default fade shapes (-0.25 in, +0.25 out) make an
+/// equal-power cross-fade, linear amplitude a 3 dB dip.
+fn fade_gain(y0: f32, y1: f32, shape: f32, u: f32) -> f32 {
+    y0 + (y1 - y0) * u.clamp(0.0, 1.0).powf(16f32.powf(shape))
+}
+
 /// Inverse of the writer's unmap (value -> stored curve domain), exact in f32.
 fn map_value(pts: &[(f32, f32)], y: f32) -> Option<f32> {
     let n = pts.len();
@@ -474,9 +482,6 @@ impl<'a> Gen<'a> {
                         o
                     }
                     1 => {
-                        if mo.a != 0 {
-                            self.notes.push(format!("randomizer {m} on {name}: a={} (volume randomizers are not handled by the writer)", mo.a));
-                        }
                         X::new("RandomizerModulator", *m).p("nameOfPropertyBeingModulated", name.clone()).p("amount", ff(f(&mut r)))
                     }
                     t => {
@@ -755,12 +760,14 @@ impl<'a> Gen<'a> {
                 let fade_in = cv.pts[0].1 < cv.pts[1].1;
                 if let Some(gp) = self.curve_param.get(c).copied().filter(|gp| Some(*gp) != sheet && !bk.timelines.contains_key(gp)) {
                     let (x0, x1) = (f32::from_bits(cv.pts[0].0), f32::from_bits(cv.pts[1].0));
-                    // the fade's gain (linear amplitude) in dB, sampled
-                    const K: usize = 6;
+                    // the fade's gain (linear amplitude) in dB, sampled; the curve bent by its start
+                    // point's shape (fade_gain)
+                    const K: usize = 8;
+                    let (y0, y1, shape) = (cv.pts[0].1, cv.pts[1].1, cv.pts[0].2);
                     let v = off.entry(gp).or_default();
                     for k in 0..=K {
                         let t = k as f32 / K as f32;
-                        let g = if fade_in { t } else { 1.0 - t };
+                        let g = fade_gain(y0, y1, shape, t);
                         v.push((x0 + (x1 - x0) * t, if g <= 0.0 { -80.0 } else { (20.0 * g.log10()).max(-80.0) }));
                     }
                     continue;
@@ -783,7 +790,16 @@ impl<'a> Gen<'a> {
             }
         }
         let (mut autos, mut mods) = self.automation(bk, class, id, &rest, objs);
+        // an automated volume drops the instrument's own volume (2.03): without volume curves of its
+        // own, the first fade curve carries it
+        let mut base = if rest.iter().any(|p| p.index == 0 && !p.curves.is_empty()) { 0.0 } else { ins.volume };
         for (gp, mut pts) in off {
+            if base != 0.0 {
+                for p in pts.iter_mut() {
+                    p.1 = (p.1 + base).max(-80.0);
+                }
+                base = 0.0;
+            }
             pts.sort_by(|a, b| a.0.total_cmp(&b.0));
             pts.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
             let cid = dg(&format!("fadeauto:{id}:{gp}"));
@@ -2087,6 +2103,16 @@ mod tests {
 
     fn g(n: u8) -> Guid {
         Guid([n; 16])
+    }
+
+    #[test]
+    fn fade_gain_bends_by_shape() {
+        // linear without a shape; Studio's default fade-in shape (-0.25) halves the exponent: u^0.5
+        assert!((fade_gain(0.0, 1.0, 0.0, 0.25) - 0.25).abs() < 1e-6);
+        assert!((fade_gain(0.0, 1.0, -0.25, 0.25) - 0.5).abs() < 1e-6);
+        // fade-out (+0.25): 1 - u^2, so the default in/out pair sums to more than 1 mid-way
+        assert!((fade_gain(1.0, 0.0, 0.25, 0.5) - 0.75).abs() < 1e-6);
+        assert_eq!(fade_gain(0.0, 1.0, -0.25, 2.0), 1.0);
     }
 
     #[test]

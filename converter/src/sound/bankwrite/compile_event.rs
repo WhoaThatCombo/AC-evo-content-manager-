@@ -749,14 +749,19 @@ fn event_bus_props(cx: &mut Ctx, b: &Obj) -> Result<Vec<Prop>> {
             None => by_prop.push((i, cs)),
         }
     }
-    // volume ADSR on an event bus (MODB type 0 on the bus, PROP 0); a pitch randomizer on the event
-    // master (MODB type 1, PROP 1)
+    // volume ADSR on an event bus (MODB type 0 on the bus, PROP 0); a volume randomizer on an event bus
+    // (MODB type 1, PROP 0: the game's ks_bmw_m2_coupe.bank has one on a group bus); a pitch
+    // randomizer on the event master (MODB type 1, PROP 1)
     let mut mods: Vec<(u32, Guid)> = Vec::new();
     for m in b.r("modulators") {
         let mo = cx.obj(m)?;
         match (mo.class.as_str(), mo.p("nameOfPropertyBeingModulated").unwrap_or("volume")) {
             ("ADSRModulator", "volume") => {
                 adsr(cx, mo, b.id, 0)?;
+                mods.push((0, mo.id));
+            }
+            ("RandomizerModulator", "volume") => {
+                randomizer(cx, mo, b.id, 0);
                 mods.push((0, mo.id));
             }
             ("RandomizerModulator", "pitch") if b.class == "EventMixerMaster" => {
@@ -825,8 +830,8 @@ fn instrument_x(cx: &mut Ctx, ev: &Ev, o: &Obj, audio: &mut HashSet<Guid>, membe
                 mods.push((prop, mo.id));
             }
             "RandomizerModulator" => {
-                // volume randomizers carry a=1 and a sign convention we have not confirmed
                 let prop = match mo.p("nameOfPropertyBeingModulated").unwrap_or("volume") {
+                    "volume" => 0,
                     "pitch" => 1,
                     "startOffset" => 11,
                     n => return unsupported(format!("Randomizer on {n}")),
@@ -951,13 +956,14 @@ fn instrument_x(cx: &mut Ctx, ev: &Ev, o: &Obj, audio: &mut HashSet<Guid>, membe
     Ok(())
 }
 
-/// RandomizerModulator -> MODB type 1: just the amount.
+/// RandomizerModulator -> MODB type 1: just the amount; a volume randomizer (PROP 0) carries a=1 (as the
+/// game's banks do), pitch and start offset a=0.
 fn randomizer(cx: &mut Ctx, mo: &Obj, target: Guid, prop: u32) {
     let mut w = W::new();
     w.list(b"MODU", |w| {
         w.chunk(b"MODB", |c| {
             c.sub(|s| {
-                s.guid(&mo.id).guid(&target).u32(prop).u32(1).u32(0).u32(0);
+                s.guid(&mo.id).guid(&target).u32(prop).u32(1).u32((prop == 0) as u32).u32(0);
             });
             c.f32(mo.f("amount", 0.0) as f32);
         });

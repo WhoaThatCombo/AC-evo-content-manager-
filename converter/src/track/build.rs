@@ -341,9 +341,15 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     let (display, layout_names) = names(&scan);
     // the name keys the container rows (f10): never one another track has
     // (an AC1 Kunos track is named like its EVO twin, "Brands Hatch")
+    let table: Option<Msg> = pkg.as_ref().and_then(|p| p.find("system\\tracks.table").and_then(|e| p.read(e).ok())).and_then(|b| Msg::parse(&b).ok());
+    // the coordinates: the geotags, else the game's own row of the same
+    // circuit (a Kunos AC1 track is named like its EVO twin), else the
+    // country's point - for the sun, the time zone, the vegetation climate
+    let country_text = scan.layouts.iter().map(|l| l.ui.country.clone()).find(|c| !c.is_empty()).unwrap_or_default();
+    let twin = table.as_ref().and_then(|t| geo::twin(t, &display, &geo::nation_of(&country_text), &format!("content\\tracks\\{id}")));
+    let (tgeo, geo_note) = geo::of_with(&country_text, scan.layouts.iter().find_map(|l| l.ui.geo), twin.as_ref());
     let display = {
-        let others: HashSet<String> = pkg.as_ref().and_then(|p| p.find("system\\tracks.table").and_then(|e| p.read(e).ok()))
-            .and_then(|b| Msg::parse(&b).ok()).map(|t| t.sub(2).map(|x| x.subs(3)).unwrap_or_default().iter().filter_map(|l| l.sub(2))
+        let others: HashSet<String> = table.as_ref().map(|t| t.sub(2).map(|x| x.subs(3)).unwrap_or_default().iter().filter_map(|l| l.sub(2))
                 .filter(|d| d.str(3).map(|f| !f.eq_ignore_ascii_case(&format!("content\\tracks\\{id}"))).unwrap_or(true))
                 .filter_map(|d| d.str(1)).map(|n| n.to_lowercase()).collect()).unwrap_or_default();
         let mut n = display.clone();
@@ -456,8 +462,6 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     // ---- vegetation: AC1 cards and CSP lists -> factory plants (the
     // replaced cards are not drawn), the grass carpet
     let vopt = super::vegetation::Options::from_env();
-    let geo0 = geo::of(&scan.layouts.iter().map(|l| l.ui.country.clone()).find(|c| !c.is_empty()).unwrap_or_default(),
-        scan.layouts.iter().find_map(|l| l.ui.geo));
     let lines: Vec<Vec<[f32; 3]>> = work.iter().map(|w| w.line.clone()).collect();
     let line_index = super::vegetation::LineIndex::new(&lines);
     let cat = match (&pkg, vopt.trees || vopt.grass) {
@@ -478,7 +482,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     let veg = match (&cat, &ground0, vopt.trees) {
         (Some(c), Some(g0), true) => {
             let v = super::vegetation::plan(&super::vegetation::Inputs {
-                scan: &scan, cat: c, ground: g0, kinds: &kinds, lines: &line_index, climate: super::geo::climate_latitude(&geo0).map_or_else(|| super::vegcat::climate_of(0.0, false), |l| super::vegcat::climate_of(l, true)),
+                scan: &scan, cat: c, ground: g0, kinds: &kinds, lines: &line_index, climate: super::geo::climate_latitude(&tgeo).map_or_else(|| super::vegcat::climate_of(0.0, false), |l| super::vegcat::climate_of(l, true)),
                 track_id: &id, grass_on: vopt.grass,
             });
             report.extend(v.report.iter().cloned());
@@ -551,14 +555,13 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     drop(ground0);
 
     // ---- main scene: track info, surfaces, graphics settings
-    let g = geo::of(&scan.layouts.iter().map(|l| l.ui.country.clone()).find(|c| !c.is_empty()).unwrap_or_default(),
-        scan.layouts.iter().find_map(|l| l.ui.geo));
-    if !g.located {
-        notes.push(if g.country.as_ref().and_then(|c| c.point).is_some() {
-            "no geotags in ui_track.json: coordinates are the country's representative point".into()
-        } else {
-            "no geotags in ui_track.json: coordinates are the time zone's meridian at the equator".into()
-        });
+    notes.extend(geo_note.iter().cloned());
+    let g = &tgeo;
+    match &g.source {
+        geo::Source::Geotags => {}
+        geo::Source::Twin(n) => notes.push(format!("no geotags in ui_track.json: coordinates are the game's own {n:?} (tracks.table)")),
+        geo::Source::CountryPoint => notes.push("no geotags in ui_track.json: coordinates are the country's representative point".into()),
+        geo::Source::ZoneMeridian => notes.push("no geotags in ui_track.json: coordinates are the time zone's meridian at the equator".into()),
     }
     if g.country.is_none() {
         notes.push("country not recognised: nation / continent left empty".into());

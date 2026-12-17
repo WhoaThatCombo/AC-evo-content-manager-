@@ -32,7 +32,12 @@
 //!   rows show; every tuft is checked on the ground index: grass under it,
 //!   slope under 57 degrees, no drivable ground within 0.45 m (cells near
 //!   the road), and no drawn opaque geometry 0.3..30 m above it (barriers,
-//!   buildings, stands);
+//!   buildings, stands), and the drawn ground at the tuft (the top-most
+//!   drawn opaque surface within 0.5 m of it) must not show bare ground:
+//!   no material of a road / kerb / sand / concrete / pit class, and where
+//!   it is an AC1 multilayer, not a spot whose mask gives over half its
+//!   weight to bare layers ([`bare_channels`]: paths, dirt and gravel are
+//!   often painted inside the grass material, Imola's service road);
 //! - tufts: the two catalogue grass meshes closest in colour to the AC1
 //!   grass (the one with the longer cull first); the second takes a third
 //!   of the tufts within 35 m; yaw from the hash, tilted to the ground
@@ -144,6 +149,150 @@ fn grass_material(scan: &Scan, g: usize, cls: &super::classes::MatClass) -> bool
                 && !["SAND", "GRAVEL", "GHIAIA", "SABBIA", "DIRT", "MUD", "ASPH", "ROAD"].iter().any(|w| t.contains(w))
         }
     }
+}
+
+/// Where an AC1 multilayer ground paints a bare layer (a path, dirt,
+/// gravel, tarmac) through its mask: per mask texel, the bare channels'
+/// share of the mask weight, 0..255.
+pub struct BareMask {
+    w: usize,
+    h: usize,
+    bare: Vec<u8>,
+}
+
+impl BareMask {
+    /// Bare share (0..1) at uv0 (wrapped, nearest texel).
+    pub fn at(&self, uv: [f32; 2]) -> f32 {
+        let u = uv[0] - uv[0].floor();
+        let v = uv[1] - uv[1].floor();
+        let x = ((u * self.w as f32) as usize).min(self.w - 1);
+        let y = ((v * self.h as f32) as usize).min(self.h - 1);
+        self.bare[y * self.w + x] as f32 / 255.0
+    }
+}
+
+/// Detail texture names that say grass: such a layer is never bare. Names
+/// never make a layer bare: Kunos grains grass with tarmac / soil details
+/// (Brands Hatch's verges: txDetailR tarmac-detail6 over a grass txDiffuse).
+const GRASS_WORDS: [&str; 7] = ["GRASS", "ERBA", "LAWN", "MEADOW", "TURF", "PRATO", "HAY"];
+
+/// How green a linear colour is: (G - max(R, B)) / (R + G + B).
+pub fn greenness(c: [f32; 3]) -> f32 {
+    (c[1] - c[0].max(c[2])) / (c[0] + c[1] + c[2]).max(1e-4)
+}
+
+/// Which of a multilayer's four mask channels are bare ground (ours), from
+/// each channel's colour as the AC1 shader builds it (txDiffuse where the
+/// channel weighs x the mean of its detail, see look.rs): with a clearly
+/// green channel (greenness over 0.04) in the material, a channel is bare
+/// when its greenness is under a quarter of the greenest one's, unless its
+/// detail is named grass. A material without a green channel (a desert's
+/// soil, a grass painted entirely by its txDiffuse) is not filtered.
+/// Channels covering under 1 % of the mask or without a detail texture
+/// are left as grass. `colours` and `cover` per channel; `names` the
+/// detail texture names.
+pub fn bare_channels(colours: [Option<[f32; 3]>; 4], cover: [f32; 4], names: [&str; 4]) -> [bool; 4] {
+    let live = |c: usize| colours[c].is_some() && cover[c] >= 0.01;
+    let best = (0..4).filter(|&c| live(c)).map(|c| greenness(colours[c].unwrap())).fold(f32::NEG_INFINITY, f32::max);
+    let mut out = [false; 4];
+    for c in 0..4 {
+        if !live(c) {
+            continue;
+        }
+        let n = names[c].to_uppercase();
+        out[c] = !GRASS_WORDS.iter().any(|w| n.contains(w)) && best > 0.04 && greenness(colours[c].unwrap()) < 0.25 * best;
+    }
+    // nothing left to grow on: no filter
+    if (0..4).all(|c| !live(c) || out[c]) {
+        return [false; 4];
+    }
+    out
+}
+
+/// The bare-ground mask of an AC1 multilayer material (None when it is no
+/// multilayer or paints no bare channel), with a report line.
+fn bare_mask(scan: &Scan, g: usize) -> Option<(BareMask, String)> {
+    let m = scan.material(g);
+    if !m.shader.to_ascii_lowercase().starts_with("ksmultilayer") {
+        return None;
+    }
+    let dec = |slot: &str| scan.material_texture(g, slot).and_then(|t| crate::io::texture::decode_any(&scan.texture_bytes(t)).ok());
+    let mask = dec("txMask")?;
+    let diffuse = dec("txDiffuse");
+    let (mw, mh) = (mask.w as usize, mask.h as usize);
+    if mw == 0 || mh == 0 || mask.px.len() < mw * mh * 4 {
+        return None;
+    }
+    const SLOTS: [&str; 4] = ["txDetailR", "txDetailG", "txDetailB", "txDetailA"];
+    let names: Vec<String> = SLOTS.iter().map(|s| m.texture(s).unwrap_or("").to_string()).collect();
+    let details: Vec<Option<[f32; 3]>> = SLOTS.iter().map(|s| dec(s).and_then(|i| super::pigment::mean_linear(&i))).collect();
+    // per channel: mask weight, and the diffuse under it weighted by it
+    let mut wsum = [0f64; 4];
+    let mut dsum = [[0f64; 3]; 4];
+    for y in 0..mh {
+        for x in 0..mw {
+            let o = (y * mw + x) * 4;
+            let d = diffuse.as_ref().filter(|d| d.w > 0 && d.h > 0 && d.px.len() >= (d.w * d.h * 4) as usize).map(|d| {
+                let (dx, dy) = (x * d.w as usize / mw, y * d.h as usize / mh);
+                let p = (dy * d.w as usize + dx) * 4;
+                [0, 1, 2].map(|c| crate::io::texture::srgb_to_lin(d.px[p + c]))
+            }).unwrap_or([1.0; 3]);
+            for c in 0..4 {
+                let wgt = mask.px[o + c] as f64 / 255.0;
+                wsum[c] += wgt;
+                for k in 0..3 {
+                    dsum[c][k] += wgt * d[k] as f64;
+                }
+            }
+        }
+    }
+    let total: f64 = wsum.iter().sum::<f64>().max(1e-9);
+    let cover = wsum.map(|w| (w / total) as f32);
+    let colours: [Option<[f32; 3]>; 4] = std::array::from_fn(|c| {
+        let det = details[c]?;
+        (wsum[c] > 0.0).then(|| [0, 1, 2].map(|k| (dsum[c][k] / wsum[c]) as f32 * det[k]))
+    });
+    let bare = bare_channels(colours, cover, [&names[0], &names[1], &names[2], &names[3]]);
+    if !bare.iter().any(|b| *b) {
+        return None;
+    }
+    // per texel bare share, box-reduced to at most 1024 a side
+    let f = mw.max(mh).div_ceil(1024).max(1);
+    let (w, h) = (mw.div_ceil(f), mh.div_ceil(f));
+    let mut acc = vec![[0f32; 2]; w * h];
+    for y in 0..mh {
+        for x in 0..mw {
+            let o = (y * mw + x) * 4;
+            let all: f32 = (0..4).map(|c| mask.px[o + c] as f32).sum();
+            let b: f32 = (0..4).filter(|&c| bare[c]).map(|c| mask.px[o + c] as f32).sum();
+            let a = &mut acc[(y / f) * w + x / f];
+            a[0] += if all > 0.0 { b / all } else { 0.0 };
+            a[1] += 1.0;
+        }
+    }
+    let mask_px: Vec<u8> = acc.iter().map(|a| (a[0] / a[1].max(1.0) * 255.0).round() as u8).collect();
+    let share = mask_px.iter().map(|&v| v as f64).sum::<f64>() / (mask_px.len() as f64 * 255.0);
+    let chans: Vec<String> = (0..4).filter(|&c| colours[c].is_some()).map(|c| format!("{}{} {} {:.0} % g {:.2}", ["R", "G", "B", "A"][c], if bare[c] { " BARE" } else { "" }, names[c], cover[c] * 100.0, greenness(colours[c].unwrap()))).collect();
+    let line = format!("  grass: {} keeps tufts off its bare layers ({:.0} % of the mask): {}", m.name, share * 100.0, chans.join(", "));
+    Some((BareMask { w, h, bare: mask_px }, line))
+}
+
+/// uv0 at (x, z) on a triangle (barycentric in xz).
+fn bary_uv(t: &Tri, uv: [[f32; 2]; 3], x: f32, z: f32) -> [f32; 2] {
+    let [a, b, c] = t.v;
+    let d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+    if d.abs() < 1e-12 {
+        return uv[0];
+    }
+    let l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d;
+    let l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d;
+    let l3 = 1.0 - l1 - l2;
+    [l1 * uv[0][0] + l2 * uv[1][0] + l3 * uv[2][0], l1 * uv[0][1] + l2 * uv[1][1] + l3 * uv[2][1]]
+}
+
+/// Ground kinds a drawn surface shows that grow no tufts.
+fn bare_kind(k: Option<Kind>) -> bool {
+    matches!(k, Some(Kind::Road | Kind::Kerb | Kind::FlatKerb | Kind::Sand | Kind::Concrete | Kind::Pit))
 }
 
 fn mean_colour(scan: &Scan, mats: &[usize]) -> Option<[f32; 3]> {
@@ -322,19 +471,40 @@ pub fn build(inp: &Inputs) -> Carpet {
         let (i, j) = (k % nx, k / nx);
         (((lo[0] + i as f32 * cell) / 16.0).floor() as i32, ((lo[1] + j as f32 * cell) / 16.0).floor() as i32)
     }).collect();
-    let cover_tris: Vec<Tri> = scan.meshes.par_iter().enumerate().filter(|(i, m)| {
-        matches!(m.role, Role::Visual) && !inp.dropped.get(*i).copied().unwrap_or(false) && !super::materials::transparent(scan, m.material) && scan.mesh(m).lod_in <= 0.0
+    // every drawn opaque triangle there, visual or drawn physics, with its
+    // material and uv0: what shows at ground level under a tuft; the
+    // visual ones are also the cover
+    let drawn_tris: Vec<(Tri, bool, u32, [[f32; 2]; 3])> = scan.meshes.par_iter().enumerate().filter(|(i, m)| {
+        matches!(m.role, Role::Visual | Role::Physics { drawn: true, .. }) && !inp.dropped.get(*i).copied().unwrap_or(false) && !super::materials::transparent(scan, m.material) && scan.mesh(m).lod_in <= 0.0
     }).flat_map_iter(|(_, m)| {
         let p = scan.positions(m);
+        let mesh = scan.mesh(m);
         let occ = &occ;
+        let (mat, visual) = (m.material as u32, matches!(m.role, Role::Visual));
         scan.triangles(m).into_iter().filter_map(move |t| {
             let v = [p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]];
+            if !v.iter().all(|q| q.iter().all(|c| c.is_finite())) {
+                return None;
+            }
             let cx = (v[0][0] + v[1][0] + v[2][0]) / 3.0;
             let cz = (v[0][2] + v[1][2] + v[2][2]) / 3.0;
-            occ.contains(&((cx / 16.0).floor() as i32, (cz / 16.0).floor() as i32)).then_some(Tri { v, surface: 0 })
+            occ.contains(&((cx / 16.0).floor() as i32, (cz / 16.0).floor() as i32))
+                .then(|| (Tri { v, surface: 0 }, visual, mat, [mesh.uv(t[0] as usize), mesh.uv(t[1] as usize), mesh.uv(t[2] as usize)]))
         }).collect::<Vec<_>>()
     }).collect();
-    let cover = Ground::from_triangles(cover_tris, vec![false]);
+    let cover = Ground::from_triangles(drawn_tris.iter().filter(|t| t.1).map(|t| t.0).collect(), vec![false]);
+    let (shown_tris, shown_info): (Vec<Tri>, Vec<(u32, [[f32; 2]; 3])>) = drawn_tris.into_iter().map(|(t, _, m, uv)| (t, (m, uv))).unzip();
+    let shown = Ground::from_triangles(shown_tris, vec![false]);
+    // the multilayer grounds' bare layers (paths, dirt painted in the grass)
+    let mut used: Vec<u32> = shown_info.iter().map(|c| c.0).collect();
+    used.sort();
+    used.dedup();
+    let masks: std::collections::HashMap<u32, BareMask> = used.par_iter().filter_map(|&g| bare_mask(scan, g as usize).map(|(m, l)| (g, m, l))).collect::<Vec<_>>()
+        .into_iter().map(|(g, m, l)| { out.report.push(l); (g, m) }).collect();
+    let bare_mat: Vec<bool> = (0..scan.materials.len()).map(|g| bare_kind(classes[g].kind)).collect();
+    let skipped = std::sync::atomic::AtomicUsize::new(0);
+    // per material: tufts kept off (bare class, bare mask layer)
+    let skip_by: std::sync::Mutex<std::collections::HashMap<u32, [usize; 2]>> = Default::default();
     // ---- seed
     let seed0 = fnv(inp.track_id);
     let rows: Vec<Vec<(usize, Inst, f32)>> = (0..nz).into_par_iter().map(|j| {
@@ -397,6 +567,19 @@ pub fn build(inp: &Inputs) -> Carpet {
                         continue;
                     }
                 }
+                // the drawn ground at the tuft: a bare-ground material, or
+                // a multilayer whose mask paints a bare layer here
+                if let Some((ti, c)) = shown.below_tri(x, h.y + 0.3, z) {
+                    if c.y > h.y - 0.5 {
+                        let (mat, uv) = shown_info[ti];
+                        let by_class = bare_mat[mat as usize];
+                        if by_class || masks.get(&mat).is_some_and(|bm| bm.at(bary_uv(shown.tri(ti), uv, x, z)) > 0.5) {
+                            skipped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            skip_by.lock().unwrap().entry(mat).or_default()[if by_class { 0 } else { 1 }] += 1;
+                            continue;
+                        }
+                    }
+                }
                 let n = h.normal;
                 let f = [yaw.sin(), 0.0, yaw.cos()];
                 let dot = f[0] * n[0] + f[1] * n[1] + f[2] * n[2];
@@ -424,8 +607,14 @@ pub fn build(inp: &Inputs) -> Carpet {
     let road_cells = cells.iter().filter(|c| c.0 == ROAD).count();
     let grass_cells = cells.iter().filter(|c| c.0 == GRASS).count();
     let vgrass_cells = cells.iter().filter(|c| c.0 == VGRASS).count();
-    out.report.push(format!("  grass: {} tufts in {} nodes ({} / {}), raster {}x{} of {:.1} m, {} road + {} grass + {} drawn-grass cells, reach {:.0} m, thinned x{:.2}; {:.1} s",
-        out.instances, out.entities.len(), inp.cat.species[a].name, b.map(|i| inp.cat.species[i].name.as_str()).unwrap_or("-"), nx, nz, cell, road_cells, grass_cells, vgrass_cells, reach, thin, t0.elapsed().as_secs_f64()));
+    out.report.push(format!("  grass: {} tufts in {} nodes ({} / {}), raster {}x{} of {:.1} m, {} road + {} grass + {} drawn-grass cells, reach {:.0} m, thinned x{:.2}, {} kept off bare drawn ground; {:.1} s",
+        out.instances, out.entities.len(), inp.cat.species[a].name, b.map(|i| inp.cat.species[i].name.as_str()).unwrap_or("-"), nx, nz, cell, road_cells, grass_cells, vgrass_cells, reach, thin,
+        skipped.load(std::sync::atomic::Ordering::Relaxed), t0.elapsed().as_secs_f64()));
+    let mut by: Vec<(u32, [usize; 2])> = skip_by.into_inner().unwrap().into_iter().collect();
+    by.sort_by_key(|(m, n)| (std::cmp::Reverse(n[0] + n[1]), *m));
+    if !by.is_empty() {
+        out.report.push(format!("  grass: kept off bare ground by material: {}", by.iter().take(8).map(|(m, n)| format!("{} {}", scan.material(*m as usize).name, if n[0] > 0 { format!("{} (class)", n[0]) } else { format!("{} (mask)", n[1]) })).collect::<Vec<_>>().join(", ")));
+    }
     let prof: Vec<String> = (0..9).filter(|&i| band_area[i] > 0.0).map(|i| format!("{}-{} m {:.2}", BANDS[i], BANDS[i + 1], per_band[i] as f64 / band_area[i])).collect();
     out.report.push(format!("  grass: tufts per m2 of grass by distance to the road: {}", prof.join(", ")));
     out
@@ -434,6 +623,18 @@ pub fn build(inp: &Inputs) -> Carpet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_layers_by_colour() {
+        let (green, grey, brown) = (Some([0.20, 0.35, 0.15]), Some([0.30, 0.30, 0.30]), Some([0.40, 0.30, 0.20]));
+        let cover = [0.25; 4];
+        // Imola's Grass: grass, grass, dirt, tarmac strip
+        assert_eq!(bare_channels([green, green, brown, grey], cover, ["grass9", "grass-detail18", "sbancamento_C", "tarmac-detail6"]), [false, false, true, true]);
+        // no green layer (Brands' verges, a desert): no filter, names or not
+        assert_eq!(bare_channels([grey, grey, brown, None], cover, ["tarmac-detail6", "soil_mid", "soil-stones", ""]), [false; 4]);
+        // a grass-named layer stays grass whatever its colour
+        assert_eq!(bare_channels([green, grey, None, None], cover, ["grass13C", "grass_worn", "", ""]), [false; 4]);
+    }
 
     #[test]
     fn density_falls_off() {

@@ -20,7 +20,7 @@
 //! MIRROR_0, SEATBELT_ON / OFF.
 
 use anyhow::Result;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ac1::kn5::Kn5;
 use crate::car::frame::{self, Frame, M4, CORNERS};
@@ -69,6 +69,29 @@ fn centroid(i: &Inst) -> [f64; 3] {
     [s[0] / n as f64, s[1] / n as f64, s[2] / n as f64]
 }
 
+/// The EVO-space centroids of an outside mirror mesh's two halves (car left
+/// +X, right -X) when its glass lies on both sides of the car: one mesh for
+/// both mirrors (hiroya_minowa_frs_public's ext_mirror_l, 1.9 m across).
+/// None for a mirror on one side.
+fn both_sides(i: &Inst, f: &Frame) -> Option<([f64; 3], [f64; 3])> {
+    let m = i.mesh;
+    let (mut l, mut r) = (([0f64; 3], 0f64), ([0f64; 3], 0f64));
+    for v in 0..m.vertex_count {
+        let p = m.position(v);
+        let q = f.evo(frame::xform(&i.world, [p[0] as f64, p[1] as f64, p[2] as f64]));
+        let h = if q[0] >= 0.0 { &mut l } else { &mut r };
+        for k in 0..3 {
+            h.0[k] += q[k];
+        }
+        h.1 += 1.0;
+    }
+    if l.1 < 3.0 || r.1 < 3.0 {
+        return None;
+    }
+    let (a, b) = (l.0.map(|x| x / l.1), r.0.map(|x| x / r.1));
+    (a[0] > 0.3 && b[0] < -0.3).then_some((a, b))
+}
+
 /// Area-weighted face normal of an instance in EVO axes (unnormalised).
 fn facing(i: &Inst, f: &Frame) -> [f64; 3] {
     let m = i.mesh;
@@ -99,7 +122,14 @@ fn sec_name(kind: Kind, interior: bool, mat: &str, used: &mut HashMap<String, us
         _ => {
             let s: String = materials::slug(mat).to_uppercase().chars().take(32).collect();
             let s = s.strip_prefix("EXT_").or_else(|| s.strip_prefix("INT_")).unwrap_or(&s).to_string();
-            format!("{side}_{s}")
+            // an AC1 material named like a stock role (ks_mclaren_p1's opaque
+            // "Windows") would take that role's name: the game and check-car
+            // read EXT_WINDOWS as the glass, and the real glass became
+            // EXT_WINDOWS_2
+            let n = format!("{side}_{s}");
+            const ROLES: [&str; 11] = ["EXT_SKIN", "INT_SKIN", "EXT_WINDOWS", "INT_WINDOWS", "INT_WINDSHIELD", "INT_GLASS",
+                "EXT_LIGHTS_GLASS", "EXT_LIGHTS", "EXT_DISC", "INT_LED", "EXT_GLASS"];
+            if ROLES.contains(&n.as_str()) { format!("{n}_MAT") } else { n }
         }
     };
     let n = used.entry(base.clone()).or_insert(0);
@@ -199,6 +229,11 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     let mut mirror_pos: BTreeMap<&str, [f64; 3]> = BTreeMap::new();
     for i in insts.iter() {
         if h.mirrors.contains(&i.node.to_lowercase()) {
+            if let Some((a, b)) = both_sides(i, f).filter(|_| !i.cockpit) {
+                mirror_pos.entry("MIRROR_1").or_insert(a);
+                mirror_pos.entry("MIRROR_2").or_insert(b);
+                continue;
+            }
             let c = f.evo(centroid(i));
             let which = if i.cockpit && c[0].abs() < 0.25 { "MIRROR_0" } else if c[0] >= 0.0 { "MIRROR_1" } else { "MIRROR_2" };
             mirror_pos.entry(which).or_insert(c);
@@ -239,6 +274,22 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     let mut wheel_parts = Vec::new();
     let mut bound: Vec<(String, bool)> = Vec::new();
     let named = disc_named(k, insts);
+    let cockpit_mats: HashSet<usize> = insts.iter().filter(|i| i.cockpit).map(|i| i.material).collect();
+    let world_box = |i: &crate::car::geometry::Inst| {
+        let mut b = ([f64::MAX; 3], [f64::MIN; 3]);
+        for v in 0..i.mesh.vertex_count {
+            let q = i.mesh.position(v);
+            let w = frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64]);
+            for c in 0..3 {
+                b.0[c] = b.0[c].min(w[c]);
+                b.1[c] = b.1[c].max(w[c]);
+            }
+        }
+        b
+    };
+    let cockpit_box = insts.iter().filter(|i| i.cockpit).map(|i| world_box(i))
+        .reduce(|a, b| ([0, 1, 2].map(|c| a.0[c].min(b.0[c])), [0, 1, 2].map(|c| a.1[c].max(b.1[c]))));
+    let mut cabin_parts: Vec<String> = Vec::new();
     for (ii, i) in insts.iter().enumerate() {
         // the seat belts are meshes of their own (car::belts)
         if crate::car::belts::belt_of(&i.path).is_some() || h.drop.contains(&i.node.to_lowercase()) {
@@ -249,7 +300,22 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             continue;
         };
         let forced_int = anim.as_ref().map(|a| a.force_interior(&i.path)).unwrap_or(false);
-        let interior = i.cockpit || forced_int;
+        // a part outside COCKPIT_HR on an interior material the cockpit uses
+        // (ks_toyota_ae86's gauge faces, GEO_DASH_OPAQUE at the kn5 root on
+        // INT_DETAILS_OPAQUE) is the cabin's: in the exterior mesh it was
+        // shaded as bodywork, near black under the roof
+        // - opaque, and inside the cockpit's bounds: not a door mirror or a
+        // side window on an INT material (bdc_streetspec_miata_v4)
+        let cabin = !i.cockpit && i.under == Under::Body && m.name.to_ascii_uppercase().starts_with("INT") && cockpit_mats.contains(&i.material)
+            && m.blend_mode == 0 && !m.alpha_tested && !m.shader.to_lowercase().contains("glass")
+            && cockpit_box.is_some_and(|(lo, hi)| {
+                let (a, b) = world_box(i);
+                (0..3).all(|c| a[c] >= lo[c] && b[c] <= hi[c])
+            });
+        let interior = i.cockpit || forced_int || cabin;
+        if cabin {
+            cabin_parts.push(i.node.clone());
+        }
         let kind = materials::kind_of(m, &i.node, i.under == Under::Wheel, i.blur, interior, h);
         // AC1's ksWindscreen is the cockpit side of the windscreen / windows
         // (shown from inside only): the interior's INT_WINDSHIELD / INT_WINDOWS
@@ -301,6 +367,16 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             sections.len() - 1
         });
         sections[si].parts.push((ii, bone_name));
+        // one mesh for both outside mirrors: its other half is the other
+        // mirror (`section_geo` keeps each side's triangles)
+        if kind == Kind::Mirror && !interior && both_sides(i, f).is_some() {
+            let other = if mirror_bone == "MIRROR_1" { "MIRROR_2" } else { "MIRROR_1" };
+            let si = *by_key.entry((kind, 0, false, other.to_string())).or_insert_with(|| {
+                sections.push(Sec { name: other.to_string(), kind, material: i.material, interior: false, parts: Vec::new() });
+                sections.len() - 1
+            });
+            sections[si].parts.push((ii, other.to_string()));
+        }
     }
     // stock cars carry the windows twice: EXT_WINDOWS outside and the cockpit's
     // INT_WINDSHIELD / INT_WINDOWS. An AC1 car without cockpit-side glass gets
@@ -330,6 +406,10 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         a.fix_steer_bones(&mut int);
     }
     let lamps = sections.iter().filter(|s| s.kind == Kind::Lamp).count();
+    if !cabin_parts.is_empty() {
+        cabin_parts.dedup();
+        notes.push(format!("geometry: {} part(s) outside COCKPIT_HR on cockpit materials go to the interior: {}", cabin_parts.len(), cabin_parts.join(" ")));
+    }
     notes.push(format!("geometry: {} sections ({} exterior, {} interior, {lamps} lamp), {} wheel parts",
         sections.len(), sections.iter().filter(|s| !s.interior).count(), sections.iter().filter(|s| s.interior).count(), wheel_parts.len()));
     Plan { ext_bones: ext, int_bones: int, sections, wheel_parts, notes }
@@ -338,15 +418,26 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
 /// Shift a section's UVs by whole tiles into 0..1 (kn5 v runs 0..-1; stock
 /// mirrors and discs run 0..1 with the same orientation, and a wrapped
 /// texture reads the same either way).
+///
+/// A span of at most one tile is shifted by the tile its middle falls in and
+/// the few thousandths past the tile edge clamped; the floor of the low end
+/// is thrown off by float noise at the edge: ks_ferrari_488_gt3's centre
+/// mirror runs v -1.0002..0 (shifted to 1..2) and ks_toyota_ts040's right
+/// mirror u -0.003..0.48 (shifted to 1..1.48; check-car: "MIRROR_2 UVs
+/// leave 0..1"). A longer span keeps the low end's tile.
 fn unit_uvs(g: &mut Geo) {
     for k in 0..2 {
         let lo = g.verts.iter().map(|v| v.uv[k]).fold(f32::INFINITY, f32::min);
+        let hi = g.verts.iter().map(|v| v.uv[k]).fold(f32::NEG_INFINITY, f32::max);
         if !lo.is_finite() {
             return;
         }
-        let d = (lo + 1e-4).floor();
+        let d = if hi - lo <= 1.006 { ((lo + hi) / 2.0).floor() } else { (lo + 2e-3).floor() };
         for v in g.verts.iter_mut() {
             v.uv[k] -= d;
+            if v.uv[k] > -6e-3 && v.uv[k] < 1.006 {
+                v.uv[k] = v.uv[k].clamp(0.0, 1.0);
+            }
         }
     }
 }
@@ -578,6 +669,17 @@ fn section_geo(s: &Sec, insts: &[Inst], f: &Frame, bones: &[Bone]) -> (Geo, usiz
         let bi = idx.get(b.as_str()).copied().unwrap_or(0);
         geometry::append(&mut g, i.mesh, &m, bi);
     }
+    // an outside mirror keeps the triangles on its side of the car (+X
+    // MIRROR_1, -X MIRROR_2; see `both_sides`)
+    if s.kind == Kind::Mirror && (s.name == "MIRROR_1" || s.name == "MIRROR_2") {
+        let left = s.name == "MIRROR_1";
+        let verts = &g.verts;
+        let idx: Vec<u32> = g.idx.chunks_exact(3).filter(|t| {
+            let x: f32 = t.iter().map(|&v| verts[v as usize].pos[0]).sum();
+            (x >= 0.0) == left
+        }).flatten().copied().collect();
+        g.idx = idx;
+    }
     let pairs = geometry::split_double_sided(&mut g, 0.0004);
     geometry::compact(&mut g);
     (g, pairs)
@@ -799,6 +901,24 @@ mod tests {
         // a side mirror: +X outward, +Y up; AC1 UVs on half of the target
         let pos = [[0.75, 0.80, 0.0], [0.90, 0.80, 0.0], [0.90, 0.92, 0.0], [0.75, 0.92, 0.0]];
         Geo { verts: (0..4).map(|i| Vert { pos: pos[i], uv: uv[i], ..Default::default() }).collect(), idx: vec![0, 1, 2, 0, 2, 3] }
+    }
+
+    #[test]
+    fn unit_uvs_edge_noise() {
+        // ks_toyota_ts040 right mirror (u just under 0) and ks_ferrari_488_gt3
+        // centre mirror (v just under -1): both land in 0..1
+        for uv in [[[-0.003, -0.92], [0.48, -0.92], [0.48, -0.09], [-0.003, -0.09]],
+                   [[0.34, -1.0002], [0.66, -1.0002], [0.66, 0.0], [0.34, 0.0]]] {
+            let mut g = quad(uv);
+            unit_uvs(&mut g);
+            for v in &g.verts {
+                assert!(v.uv.iter().all(|x| (0.0..=1.0).contains(x)), "{:?}", v.uv);
+            }
+        }
+        // a long strip keeps its low end's tile
+        let mut g = quad([[0.2, 0.0], [3.5, 0.0], [3.5, 1.0], [0.2, 1.0]]);
+        unit_uvs(&mut g);
+        assert!((g.verts[0].uv[0] - 0.2).abs() < 1e-6);
     }
 
     fn disc_bones() -> Vec<Bone> {

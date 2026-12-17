@@ -529,6 +529,7 @@ fn keep_mods(props: &[Prop], mods: &BTreeMap<Guid, Modu>, inst: bool, master: bo
         q.mods.retain(|m| {
             let ok = mods.get(m).map(|mo| match (mo.typ, p.index) {
                 (0, 0) => true,
+                (1, 0) => true,
                 (1, 1 | 11) => inst || (master && p.index == 1),
                 _ => false,
             }).unwrap_or(false);
@@ -644,6 +645,42 @@ fn horn_shot(e: &str) -> super::render::Shot<'_> {
     super::render::Shot { event: e, distance: 6.0, secs: 2.0, ramps: vec![("horn_sound", 1.0, 1.0)] }
 }
 
+/// AC1's mixer (content\sfx\common.bank, FMOD 1.08): the group bus each car event's mixer input
+/// feeds on almost every car (event leaf, bus, volume in dB; all of them feed the master bus at
+/// 0 dB), and the master itself. Of 422 installed car banks, 5-10 % route an event straight to the
+/// master instead (the Hobson's transmission: 11.5 dB over the usual), so the role levels (fitted to
+/// the usual routing) move by the difference.
+const AC1_BUSES: [(&str, &str, f32); 11] = [
+    ("engine_ext", "5206e42b-ae8f-49f6-b059-d613b2947b49", -4.0),
+    ("engine_int", "db9dca15-49f5-4c00-93ca-e76ccaf1160e", -3.0),
+    ("limiter", "37b936f8-165c-484d-a2f5-d06ae99a0822", -6.5),
+    ("gear_int", "f09ce222-1e68-42a9-9e16-fcb45004fcb3", -9.0),
+    ("gear_ext", "c9a0a35d-dcc0-4002-ae01-5487466de9f8", -10.0),
+    ("turbo", "35927822-c7cf-43ab-b6a2-447a4386450e", -10.5),
+    ("transmission", "dba03e3d-9c12-43da-a5b9-9c79b7673c7f", -11.5),
+    ("backfire_int", "477be05a-5cbd-468a-b1d8-637af58bba28", -7.5),
+    ("backfire_ext", "9e2b6406-bcd0-4f61-92a5-b3e5d68d4b97", -4.0),
+    ("horn", "c89669bc-901a-4b52-91b7-46a85014ee0d", -7.5),
+    ("", "08f6ba78-f576-4f9f-a232-47657d5fec19", 0.0),
+];
+
+/// How much louder AC1 plays the event (leaf name) through `out` than through its usual bus
+/// (None: a bus outside AC1's mixer, or an event without a usual bus).
+fn ac1_bus_offset(leaf: &str, out: Guid) -> Option<f32> {
+    let vol = |g: Guid| AC1_BUSES.iter().find(|b| Guid::parse(b.1) == Some(g)).map(|b| b.2);
+    let usual = AC1_BUSES.iter().find(|b| !b.0.is_empty() && b.0 == leaf)?.2;
+    Some(vol(out)? - usual)
+}
+
+/// OURS: the converted engines' peak catcher: an FMOD compressor at these thresholds (dBFS; exterior,
+/// interior), ratio 50:1, 0.1 ms attack, 50 ms release, after the event's level offset; `PEAK_CATCHER`
+/// seeds its id. Behind the exterior the game's engine bus and the stereo fold-down add up to 7 dB of
+/// peak (the 350Z's held limiter still clipped 2,279 samples at -4 dBFS, 4 at -8 dBFS, 1.8 dB of
+/// loudness off); the interior needs less (the M3 G80 clips 27 samples at -2, none at -4; the MGA's
+/// held limiter loses 0.8 dB at -2, 2.7 dB at -4, 6.6 dB at -8).
+const PEAK_CEILING: (f32, f32) = (-8.0, -2.0);
+const PEAK_CATCHER: &str = "{6a1f4c2e-8d3b-4e57-9c1a-2b7f0e5d9a43}";
+
 /// OURS: how far a held limiter may sit over the sweep target (LU). Stock limiters sit a median
 /// 1.9 dB over their sweep and 7.7 dB at most; an AC1 limiter louder than this would clip the mix.
 const LIMITER_HEADROOM: f32 = 6.0;
@@ -751,6 +788,14 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     for (p, g) in &src_bank.paths {
         by_leaf.entry(p.rsplit('/').next().unwrap_or("").to_lowercase()).or_insert(*g);
     }
+    // the AC1 mixer bus an event leaf plays through, against its usual one (dB)
+    let bus_off = |leaf: &str| -> f32 {
+        let Some(e) = by_leaf.get(leaf).and_then(|g| a.bank.events.get(g)) else { return 0.0 };
+        let out = a.bank.buses.get(&e.mixer_input).map(|b| b.output).unwrap_or(Guid::ZERO);
+        ac1_bus_offset(leaf, out).unwrap_or(0.0)
+    };
+    // roles levelled with engine_ext keep their offset from it
+    let ext_off = if by_leaf.contains_key("engine_ext") { bus_off("engine_ext") } else { bus_off("engine_int") };
     // AC1 parameter -> game parameter
     let mut pmap: HashMap<Guid, Guid> = HashMap::new();
     for p in a.bank.params.values() {
@@ -798,7 +843,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     let mut built: Vec<(Role, String)> = Vec::new();
     let keep: BTreeSet<Guid> = gm.params.params.keys().copied().chain(gm.bus.values().copied()).collect();
     for role in Role::ALL {
-        let Some(ev) = role.sources().iter().find_map(|n| by_leaf.get(*n).copied()) else { continue };
+        let Some((leaf, ev)) = role.sources().iter().find_map(|n| by_leaf.get(*n).map(|g| (*n, *g))) else { continue };
         let s = collect(a, ev)?;
         let e = &a.bank.events[&ev];
         let master_vol = a.bank.buses.get(&e.master_bus).map(|b| b.volume).unwrap_or(0.0);
@@ -903,6 +948,15 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         // the level offset sits on the event's mixer input (never automated; the runtime caps a bus
         // at +10 dB), any boost beyond that on the master
         let mut g = gains.get(&role).copied().unwrap_or(role.gain());
+        // AC1's own mixer bus, where the car routes the event elsewhere than usual (engines and the
+        // horn are levelled on their own)
+        if !matches!(role, Role::EngineExt | Role::EngineInt | Role::Horn) {
+            let d = bus_off(leaf) - ext_off;
+            if d != 0.0 {
+                notes.push(format!("sound: {}: AC1 mixes it {d:+.1} dB against engine_ext from the usual routing", role.name()));
+                g += d;
+            }
+        }
         // AC1 sounds.ini [BACKFIRE] VOLUME_OUT: the volume AC1 plays its exterior backfire at
         if let (Role::Backfire, Some((_, _, _, v))) = (role, cd.backfire) {
             g += 20.0 * v.log10();
@@ -936,10 +990,30 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         for c in w.curves.values() {
             out.curves.insert(f(&c.id), Curve { id: f(&c.id), g2: f(&c.g2), pts: c.pts.clone() });
         }
+        // a bus volume curve along the timeline that holds one value is a fixed level (the J8 GTO's
+        // turbo: one point at -8.4 dB): it goes onto the bus
+        let mut consts: Vec<(Guid, Guid, f32)> = Vec::new();
+        for bus in w.buses.values() {
+            for c in bus.props.iter().filter(|p| p.index == 0).flat_map(|p| p.curves.iter()) {
+                let Some(cv) = w.curves.get(c) else { continue };
+                let tl = w.curve_param.get(c).map(|p| a.bank.timelines.contains_key(p)).unwrap_or(false);
+                if let Some(v0) = cv.pts.first().map(|p| p.1).filter(|v0| tl && cv.pts.iter().all(|p| p.1 == *v0)) {
+                    consts.push((bus.id, *c, super::ac1bank::fader_db(v0)));
+                }
+            }
+        }
+        for (b, c, db) in &consts {
+            if let Some(bus) = w.buses.get_mut(b) {
+                for p in bus.props.iter_mut() {
+                    p.curves.retain(|x| x != c);
+                }
+            }
+            w.gain(*b, *db);
+        }
         // automation along the event's timeline (AC1 start-up sequences) has no counterpart in the
         // writer: those curves are left out
         let on_timeline = |c: &Guid| w.curve_param.get(c).map(|p| a.bank.timelines.contains_key(p)).unwrap_or(false);
-        let n_tl = w.curves.keys().filter(|c| on_timeline(c)).count();
+        let n_tl = w.curves.keys().filter(|c| on_timeline(c)).count() - consts.len();
         // AC1 starts a backfire / gear event per pop or shift, so a volume curve along its timeline is a
         // fade from each start; the game's event is persistent and its instruments trigger on sheets:
         // the fade becomes a volume AHDSR on the instruments under that bus (decay = the curve's span).
@@ -1016,6 +1090,21 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
             nb.post = b.post.iter().filter(|x| kept.contains(x)).map(&f).collect();
             nb.props = fp(&keep_mods(&b.props, &a.bank.mods, false, &b.list == b"MBSS", &mut notes, rn));
             out.buses.insert(nb.id, nb);
+        }
+        // OURS: on the engines a peak catcher after the level offset (the mixer input's fader): AC1 engines
+        // levelled up to the game's loudness clipped where their samples peak far over their loudness
+        // (the 350Z's held limiter); below the ceiling it passes the sound untouched. Not on the
+        // backfire: its pops are all peak (a catcher took 5.6 dB off the 350Z's at -1 dBFS)
+        let ceiling = match role {
+            Role::EngineExt => Some(PEAK_CEILING.0),
+            Role::EngineInt => Some(PEAK_CEILING.1),
+            _ => None,
+        };
+        if let (Some(mi), Some(ceiling)) = (out.buses.get_mut(&f(&e.mixer_input)), ceiling) {
+            let cid = seeded(&o.car_id, rn, &Guid::parse(PEAK_CATCHER).unwrap_or(Guid::ZERO));
+            mi.post.push(cid);
+            out.effects.insert(cid, Effect::Builtin { id: cid, dsp: 18, params: vec![br::PVal::F(ceiling), br::PVal::F(50.0), br::PVal::F(0.1),
+                br::PVal::F(50.0), br::PVal::F(0.0), br::PVal::D(vec![0; 4]), br::PVal::B(true)], props: Vec::new() });
         }
         for m in &w.s.mods {
             if let Some(mo) = a.bank.mods.get(m) {
@@ -1407,6 +1496,17 @@ mod tests {
         let r = remap_code(&c, &|g: &Guid| if *g == a { b } else { *g });
         assert_eq!(code_params(&r), vec![b, b]);
         assert_eq!(r.len(), c.len());
+    }
+
+    #[test]
+    fn ac1_bus_offsets() {
+        let g = |s: &str| Guid::parse(s).unwrap();
+        // the Hobson's transmission straight onto the master: 11.5 dB over the transmission bus
+        assert_eq!(ac1_bus_offset("transmission", g("08f6ba78-f576-4f9f-a232-47657d5fec19")), Some(11.5));
+        assert_eq!(ac1_bus_offset("engine_ext", g("5206e42b-ae8f-49f6-b059-d613b2947b49")), Some(0.0));
+        // a bus outside AC1's mixer, an event without a usual bus
+        assert_eq!(ac1_bus_offset("turbo", Guid([7; 16])), None);
+        assert_eq!(ac1_bus_offset("wind", g("08f6ba78-f576-4f9f-a232-47657d5fec19")), None);
     }
 
     #[test]

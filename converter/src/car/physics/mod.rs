@@ -26,6 +26,7 @@ pub mod ctrl;
 pub mod drivetrain;
 pub mod dtcheck;
 pub mod engine;
+pub mod ers;
 pub mod fitreport;
 pub mod handling;
 pub mod pbx;
@@ -114,6 +115,13 @@ pub struct Derived {
     pub turbo: bool,
     pub turbo_adjustable: bool,
     pub engine_maps: usize,
+    /// ERS crank torque at full deployment (engine rpm, N m); empty = no ERS
+    pub ers: Vec<(f64, f64)>,
+    /// ERS front motors' torque at full deployment (front wheel rpm, N m)
+    pub ers_front: Vec<(f64, f64)>,
+    pub ers_info: Option<ers::ErsInfo>,
+    /// the stock setup's turbo level (0..1) of adjustable turbos (stats.rs)
+    pub turbo_level: f64,
 }
 
 pub struct Ctx<'a> {
@@ -273,6 +281,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, car: &Car, frame: &Frame, 
     drivetrain::write(&mut c)?;
     chassis::brakes_steering(&mut c)?;
     chassis::electronics(&mut c)?;
+    ers::write(&mut c)?;
     tyres::write(&mut c)?;
     suspension::write(&mut c)?;
     aero::write(&mut c)?;
@@ -289,6 +298,10 @@ pub fn write(files: &mut Files, id: &str, stem: &str, car: &Car, frame: &Frame, 
         "physics: {:.0} kg, {:.0} % front, {:.0} kW peak at {:.0} rpm, limiter {:.0}, {} gears, final {:.2}, PI {:.1}",
         d.mass, d.cg_front * 100.0, check::peak_power(&d).0 / 1000.0, check::peak_power(&d).1, d.limiter, d.gears.len(), d.final_drive, perf
     ));
+    if !d.ers.is_empty() {
+        let (p, r) = check::peak_power_ers(&d);
+        notes.push(format!("physics: with the ERS at full deployment {:.0} kW at {r:.0} rpm, {:.0} N m peak", p / 1000.0, check::peak_torque_ers(&d).0));
+    }
     for p in check::gearing(&d).problems {
         notes.push(format!("physics check: {p}"));
     }

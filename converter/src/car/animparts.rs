@@ -25,7 +25,6 @@
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::ac1::ini::{self, Ini};
 use crate::ac1::kn5::{Kn5, Node, NodeKind};
 use crate::ac1::ksanim::{read as ksanim, Track};
 use crate::car::anim::encode_clip;
@@ -397,8 +396,7 @@ pub fn plan(inp: &Input) -> Plan {
         }
     }
     // ---- needles
-    let ai = ini::parse(inp.data.get("analog_instruments.ini").map(|s| s.as_str()).unwrap_or(""));
-    let needles = needle_specs(&ai, inp.data, &mut p.notes);
+    let needles = crate::car::needles::car_specs(inp.ac1_dir, inp.data, &mut p.notes);
     let mut needle_nodes: Vec<(usize, Option<usize>, NeedleSpec)> = Vec::new();
     for spec in needles {
         // the node: a transform (rotates about its own frame) or a mesh node
@@ -520,10 +518,6 @@ pub fn plan(inp: &Input) -> Plan {
 // `car::needles` (requirements car-animations-needles.md).
 
 pub use crate::car::needles::NeedleSpec;
-
-fn needle_specs(ai: &Ini, data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> Vec<NeedleSpec> {
-    crate::car::needles::specs(ai, data, notes)
-}
 
 fn analogic_bytes(needles: &[Needle]) -> Vec<u8> {
     crate::car::needles::analogic(needles)

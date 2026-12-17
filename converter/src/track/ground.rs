@@ -191,6 +191,27 @@ impl Ground {
         best
     }
 
+    /// As [`Ground::below`], with the index of the triangle hit (its index
+    /// in the soup given to `from_triangles` when every vertex was finite).
+    pub fn below_tri(&self, x: f32, y_from: f32, z: f32) -> Option<(usize, Hit)> {
+        let c = self.cell_of(x, z)?;
+        let mut best: Option<(usize, Hit)> = None;
+        for &i in &self.ids[self.start[c] as usize..self.start[c + 1] as usize] {
+            let t = &self.tris[i as usize];
+            if let Some((y, n)) = Ground::height(t, x, z) {
+                if y <= y_from + 0.001 && best.map(|b| y > b.1.y).unwrap_or(true) {
+                    best = Some((i as usize, self.hit_of(t, y, n)));
+                }
+            }
+        }
+        best
+    }
+
+    /// Triangle `i` (see [`Ground::below_tri`]).
+    pub fn tri(&self, i: usize) -> &Tri {
+        &self.tris[i]
+    }
+
     /// The surface at (x, z) closest in height to `y` (above or below).
     pub fn nearest(&self, x: f32, y: f32, z: f32) -> Option<Hit> {
         let Some(c) = self.cell_of(x, z) else { return None };

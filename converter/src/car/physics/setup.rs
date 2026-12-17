@@ -112,7 +112,11 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let camber = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "STATIC_CAMBER").unwrap_or(0.0);
     let toe_lin = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "TOE_OUT").unwrap_or(0.0);
     let bump_rate = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "BUMP_STOP_RATE").unwrap_or(50000.0) * 0.01;
-    let turbo_default = c.ini("engine.ini").num("ENGINE_DATA", "DEFAULT_TURBO_ADJUSTMENT").unwrap_or(100.0);
+    // AC1 DEFAULT_TURBO_ADJUSTMENT is a fraction (Lotus 98T 0.6, 935 0.9, 962C 0.8);
+    // the game's turbo_boost_lv is percent (the level is lv / 100, which
+    // caps the wastegate; stock F40 LM 80, Giulia GTAm 100)
+    let turbo_default = c.ini("engine.ini").num("ENGINE_DATA", "DEFAULT_TURBO_ADJUSTMENT").filter(|v| *v > 0.0)
+        .map(|v| if v <= 1.0 { v * 100.0 } else { v }).unwrap_or(100.0).min(100.0);
     // ---- values
     let mut set = Msg::default();
     set.push(1, mv(msg(vec![
@@ -151,6 +155,17 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     el.push(3, fv(if d.abs_on { 1.0 } else { 0.0 }));
     if d.turbo_adjustable {
         el.push(7, fv(turbo_default));
+    }
+    // ERS (ers.rs): the default map, full recharge (stock road hybrids: 100),
+    // MGU-H charging on (the SF-25's 1)
+    if let Some(e) = &d.ers_info {
+        if e.default_map > 0 {
+            el.push(8, fv(e.default_map as f64));
+        }
+        el.push(9, fv(100.0));
+        if e.heat {
+            el.push(10, fv(1.0));
+        }
     }
     set.push(5, mv(el));
     let mut aero = Msg::default();
@@ -227,8 +242,14 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     el.push(4, mv(lim("engine_map", 0.0, None)));
     el.push(5, mv(msg(vec![(1, fv(1.0)), (3, fv(99.0)), (4, Val::Varint(1))])));
     el.push(6, mv(lim("esc", 0.0, None)));
-    let tl = s.with_prefix("TURBO_").next().and_then(|(sec, _)| ac1_range(&s, sec, 1.0));
+    let tl = s.with_prefix("TURBO_").next().and_then(|(sec, _)| ac1_range(&s, sec, 1.0))
+        .map(|(lo, hi, st)| if hi <= 1.0 { (lo * 100.0, hi * 100.0, st * 100.0) } else { (lo, hi, st) });
     el.push(7, mv(lim("turbo", if d.turbo_adjustable { turbo_default } else { 0.0 }, if d.turbo_adjustable { tl.or(Some((0.0, 100.0, 1.0))) } else { None })));
+    if let Some(e) = &d.ers_info {
+        el.push(8, mv(lim("ers_map", e.default_map as f64, (e.maps > 1).then_some((0.0, e.maps as f64 - 1.0, 1.0)))));
+        el.push(9, mv(lim("ers_recharge", 100.0, None)));
+        el.push(10, mv(lim("ers_heat", if e.heat { 1.0 } else { 0.0 }, e.heat.then_some((0.0, 1.0, 1.0)))));
+    }
     li.push(5, mv(el));
     let mut aero = Msg::default();
     for k in 0..4 {

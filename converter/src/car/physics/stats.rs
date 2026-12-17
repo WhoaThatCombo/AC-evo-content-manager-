@@ -36,6 +36,11 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
         turbos = strs(&e, 29).iter().filter_map(|p| get(p)).filter_map(|b| Msg::parse(&b).ok()).collect();
     }
     let ctrls = e.subs(25);
+    // an adjustable turbo is capped at wastegate x the stock setup's
+    // turbo_boost_lv / 100 (an absent level is 0: the record is whole)
+    let level = cd.str(19).and_then(|p| get(&p)).and_then(|b| Msg::parse(&b).ok())
+        .map(|s| s.sub(5).and_then(|e| rf(&e, 7)).unwrap_or(0.0) / 100.0).unwrap_or(1.0);
+    d.turbo_level = level;
     let mut boost = Vec::new();
     let mut r = 0.0;
     while r <= d.limiter + 1000.0 {
@@ -47,19 +52,30 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
             let target = if stages.is_empty() {
                 mb
             } else {
-                stages.iter().map(|st| {
+                // the stages in order: Add (1) or Mult (2), each clamped to
+                // its limits (a Gear stage of the SF70H multiplies by 0.75 ..
+                // 1; summing it overstated the boost)
+                stages.iter().fold(0.0f64, |v, st| {
                     let l = st.str(3).and_then(|p| get(&p)).map(|b| read_curve(&b)).unwrap_or_default();
-                    match st.varint(1).unwrap_or(0) {
+                    let x = match st.varint(1).unwrap_or(0) {
                         18 => check::lut(&l, r),
                         2 => check::lut(&l, 1.0),
                         17 => rf(st, 8).or_else(|| l.first().map(|p| p.1)).unwrap_or(0.0),
                         _ => l.iter().fold(0.0f64, |a, p| a.max(p.1)),
+                    };
+                    let mut v = if st.varint(2) == Some(2) { v * x } else { v + x };
+                    if let Some(u) = rf(st, 5) {
+                        v = v.min(u);
                     }
-                }).sum::<f64>()
+                    if let Some(d) = rf(st, 6) {
+                        v = v.max(d);
+                    }
+                    v
+                })
             };
             let mut x = target.max(0.0) * spool;
             if wg > 0.0 {
-                x = x.min(wg);
+                x = x.min(if t.varint(8) == Some(1) { wg * level } else { wg });
             }
             b += x;
         }
@@ -116,6 +132,11 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
         d.sag[a] = (load - hub * G).max(load * 0.5) / d.spring[a].max(1000.0);
         d.rest_x[a] = d.sag[a] - d.collar[a];
     }
+    // ERS: the crank motor's torque at full deployment, the front motors'
+    if let Some(e) = cd.sub(15) {
+        d.ers = e.str(2).and_then(|p| get(&p)).map(|b| read_curve(&b)).unwrap_or_default();
+        d.ers_front = e.sub(17).and_then(|m| m.str(1)).and_then(|p| get(&p)).map(|b| read_curve(&b)).unwrap_or_default();
+    }
     let k = cd.sub(8).unwrap_or_default();
     d.steer_lock = rf(&k, 2).unwrap_or(450.0);
     d.steer_ratio = rf(&k, 3).unwrap_or(14.0);
@@ -141,6 +162,10 @@ pub fn metrics(d: &Derived) -> BTreeMap<String, f64> {
     put("power_rpm", pr);
     put("torque_nm", tq);
     put("kw_per_tonne", pw / d.mass);
+    if !d.ers.is_empty() {
+        put("power_kw_ers", check::peak_power_ers(d).0 / 1000.0);
+        put("torque_nm_ers", check::peak_torque_ers(d).0);
+    }
     put("idle", d.idle);
     put("limiter", d.limiter);
     put("gears", d.gears.len() as f64);
@@ -240,7 +265,36 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>, game: Option<&crate::io::kspk
             }
         }
     }
+    // ERS: every curve it names is there, a rear map exists for the default index
+    if let Some(e) = cd.sub(15) {
+        let mut paths: Vec<String> = [2u32, 3].iter().filter_map(|n| e.str(*n)).collect();
+        paths.extend(e.sub(17).and_then(|m| m.str(1)));
+        for n in [11u32, 12] {
+            for dc in e.subs(n) {
+                paths.extend(dc.subs(2).iter().filter(|st| st.varint(1) != Some(17)).filter_map(|st| st.str(3)));
+            }
+        }
+        for p in paths {
+            if get(&p).map(|b| read_curve(&b).is_empty()).unwrap_or(true) {
+                err.push(format!("physics: ERS curve {p} is missing or empty"));
+            }
+        }
+        let rear = e.subs(12).len();
+        let ix = e.varint(9).unwrap_or(0) as usize;
+        if rear == 0 {
+            err.push("physics: ERS without a rear power controller".into());
+        } else if ix >= rear {
+            err.push(format!("physics: ERS default controller {ix} of {rear}"));
+        }
+        if rf(&e, 4).unwrap_or(0.0) <= 0.0 {
+            err.push("physics: ERS battery of 0 kJ".into());
+        }
+    }
     let d = derive(&cd, &get);
+    let adjustable = cd.sub(4).map(|e| e.subs(24)).unwrap_or_default().iter().any(|t| t.varint(8) == Some(1) && rf(t, 7).unwrap_or(0.0) > 0.0);
+    if adjustable && d.turbo_level < 0.1 {
+        err.push(format!("physics: the stock setup's turbo level is {:.1} % (turbo_boost_lv is percent): the adjustable turbo gives almost no boost", d.turbo_level * 100.0));
+    }
     if d.torque.len() < 2 {
         err.push("physics: no torque curve".into());
         return (err, warn);
