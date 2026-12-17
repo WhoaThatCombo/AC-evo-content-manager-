@@ -4,7 +4,7 @@
 
 Per render and segment: RMS (dBFS), loudness (BS.1770 K-weighted, ungated, LUFS), peak (dBFS) and
 clipped samples, dropouts (50 ms windows more than 20 dB under the segment median, or under -70 dBFS,
-where the source has sound), spectral centroid. Converted vs AC1 on the engine scenes: pitch offset
+where the source has sound), spectral centroid. Converted vs AC1 on the engine and transmission scenes: pitch offset
 per frame = the lag (semitones) that best aligns the log-frequency spectra (1/8 semitone bins,
 40 Hz .. 4 kHz), median and the share of frames off by more than 0.5 semitone. Sheets: one PNG per
 car (engine spectrograms with the rpm trace, envelopes of every scene and source)."""
@@ -20,9 +20,10 @@ RATE = 48000
 SEGS = {
     'engine_ext': [('idle', 0.5, 3.0), ('on_lo', 3.0, 5.67), ('on_mid', 5.67, 8.33), ('on_hi', 8.33, 11.0), ('limiter', 11.0, 13.0),
                    ('off_hi', 13.0, 15.67), ('off_mid', 15.67, 18.33), ('off_lo', 18.33, 21.0)],
-    'gearbox': [('up', 0.9, 3.0), ('down', 3.4, 5.8)],
+    'gearbox': [('up', 0.9, 7.0), ('down', 7.9, 14.5)],
     'turbo': [('spool', 0.0, 4.0), ('blowoff', 4.0, 5.0), ('after', 5.0, 8.0)],
-    'backfire': [('lift1', 1.0, 2.0), ('lift2', 3.0, 4.0), ('gas', 0.0, 1.0)],
+    # (a lift's pop can sound some 40 ms before its scripted time: the windows open 0.3 s early)
+    'backfire': [('lift%d' % (k + 1), 2.0 * k + 0.7, 2.0 * k + 2) for k in range(12)] + [('gas', 0.0, 0.6)],
     'transmission': [('on', 0.5, 6.0), ('coast', 6.0, 8.0)],
     'horn': [('held', 0.6, 2.0), ('after', 2.3, 3.0)],
 }
@@ -127,13 +128,13 @@ def analyse(d, cid):
                 if s:
                     rows.append(dict(car=cid, src=src, scene=sc, seg=name, status='ok', **s))
     # pitch: converted (and other EVO sources) vs AC1, engine scenes, sweeps only
-    for sc in ('engine_ext', 'engine_int'):
+    for sc in ('engine_ext', 'engine_int', 'transmission'):
         if ('ac1', sc) not in wavs:
             continue
         for src in srcs:
             if src == 'ac1' or src.startswith('stock') or (src, sc) not in wavs:
                 continue
-            for seg, t0, t1 in (('on', 3.3, 10.8), ('off', 13.3, 20.8), ('idle', 0.5, 3.0)):
+            for seg, t0, t1 in ((('on', 1.0, 6.0),) if sc == 'transmission' else (('on', 3.3, 10.8), ('off', 13.3, 20.8), ('idle', 0.5, 3.0))):
                 lg = pitch_lag(wavs[('ac1', sc)], wavs[(src, sc)], t0, t1)
                 if len(lg):
                     rows.append({'car': cid, 'src': src, 'scene': sc, 'seg': 'pitch_' + seg, 'status': 'ok', 'lag_med': float(np.median(lg)),

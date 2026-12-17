@@ -64,6 +64,10 @@ pub fn mapping(class: &str, prop: u32) -> Option<(u16, u16, &'static str, &'stat
         // mapping id is ours, not Studio's
         ("HighpassEffect", 1000) => (0, 0, "{5d0c7f3e-2b9a-4c61-8e47-a1f3d6b29c80}", FREQ22K),
         ("LowpassSimpleEffect", 1000) => (1, 0, "{55132a92-d55d-4b98-857b-f57c52272edf}", FREQ22K),
+        // OURS: the tremolo's frequency on 1.08's tremolo plugin scale (Hz at -6 .. 4; Assetto Corsa's banks carry
+        // it), cut at 2.03's 0.1 Hz minimum; the mapping id is ours, not Studio's
+        ("TremoloEffect", 1000) => (3, 0, "{3e9d5b21-7c4a-4f0e-b6d8-52a1c9e07f14}", &[(-3.0, 0.1), (-2.0, 0.2), (-1.0, 0.5), (0.0, 1.0), (1.0, 2.0),
+            (2.0, 5.0), (3.0, 10.0), (4.0, 20.0)]),
         ("SpatialiserEffect", 1016) => (1, 0, "{c478cc5f-1a76-4553-b46e-384c5e9ce557}", &[(0.0, 0.0), (1.0, 360.0)]),
         ("ChannelMixEffect", 1001) => (2, 1, "{781c2456-510b-4a1d-8e10-77b10e673519}", FADER),
         ("ChannelMixEffect", 1002) => (2, 1, "{3805c21e-1854-431e-832f-36bff000acdf}", FADER),

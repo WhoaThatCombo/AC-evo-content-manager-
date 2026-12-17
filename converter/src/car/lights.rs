@@ -110,6 +110,9 @@ pub struct LampPlan {
     /// halving of AC1's COLOR / OFF_COLOR from the car's brightest brake /
     /// tail lamp (see `levels`)
     pub levels: BTreeMap<String, (u8, u8)>,
+    /// lower-case front lamp node (low / high / DRL only) -> the hue of a
+    /// clearly coloured AC1 COLOR (see `tint_of`)
+    pub tints: BTreeMap<String, [f32; 3]>,
     pub notes: Vec<String>,
 }
 
@@ -341,6 +344,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
     let li = car.ini("lights.ini");
     let mut declared_high = false;
     let mut raw_levels: BTreeMap<String, (f32, f32)> = BTreeMap::new();
+    let mut raw_colour: BTreeMap<String, [f32; 3]> = BTreeMap::new();
     for (sec, kv) in li.sections.iter() {
         let brake = sec.starts_with("BRAKE_");
         if !(brake || sec.starts_with("LIGHT_")) {
@@ -388,6 +392,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
                     fs.push(Func::Tail);
                 }
             } else {
+                raw_colour.insert(n.clone(), col);
                 match name_func(&n) {
                     Some(Func::Indicator) => fs.push(Func::Indicator),
                     Some(Func::Reverse) => fs.push(Func::Reverse),
@@ -489,10 +494,24 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
     hints.lamps = p.funcs.keys().cloned().collect();
     p.levels = levels(&raw_levels);
     for (n, s) in &p.funcs {
-        let tag = match p.levels.get(n) {
+        let white = s.iter().all(|f| matches!(f, Func::Low | Func::High | Func::Drl));
+        if let Some(t) = raw_colour.get(n).and_then(|c| tint_of(*c)).filter(|_| white && front(n)) {
+            p.tints.insert(n.clone(), t);
+        }
+    }
+    if !p.tints.is_empty() {
+        p.notes.push(format!("lights: {} front lamp mesh(es) keep their AC1 colour: {}", p.tints.len(),
+            p.tints.iter().map(|(n, t)| format!("{n} ({:.2}, {:.2}, {:.2})", t[0], t[1], t[2])).collect::<Vec<_>>().join(", ")));
+    }
+    for (n, s) in &p.funcs {
+        let mut tag = match p.levels.get(n) {
             Some((b, t)) => format!("{}_l{b}{t}", group_tag(s)),
             None => group_tag(s),
         };
+        // a coloured lamp is a section (material) of its own
+        if let Some(t) = p.tints.get(n) {
+            tag.push_str(&format!("_c{:02x}{:02x}{:02x}", (t[0] * 255.0) as u8, (t[1] * 255.0) as u8, (t[2] * 255.0) as u8));
+        }
         hints.groups.insert(n.clone(), tag);
     }
     hints.backlights = p.backlights.keys().cloned().collect();
@@ -607,8 +626,20 @@ const WARM: [f32; 3] = [0.888, 0.707, 0.434];
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
 const AMBER: [f32; 3] = [1.0, 0.246, 0.0];
 
-fn colour_props(m: &mut Msg) {
-    for (n, c) in [("DaylightColor", WARM), ("LowBeamColor", WARM), ("HighBeamColor", WARM), ("ReverseLightColor", WARM),
+/// The colour a front lamp keeps from AC1: its COLOR's hue when that is
+/// clearly coloured, saturation (1 - min / max) at least 0.6. The stock
+/// headlamp WARM is 0.51, and AC1 white / warm headlamps sit at 0 .. 0.4
+/// (ks_ferrari_250_gto 5, 4, 3; bmw_m3_e30 3, 2.3, 1.8). Selective-yellow
+/// spot lamps are past it: avrp_falcon_xa_72's 300, 350, 0 drew white.
+fn tint_of(c: [f32; 3]) -> Option<[f32; 3]> {
+    let h = fx::hue(c);
+    let hi = h[0].max(h[1]).max(h[2]);
+    (hi > 0.0 && 1.0 - h[0].min(h[1]).min(h[2]) >= 0.6).then_some(h)
+}
+
+fn colour_props(m: &mut Msg, tint: Option<[f32; 3]>) {
+    let w = tint.unwrap_or(WARM);
+    for (n, c) in [("DaylightColor", w), ("LowBeamColor", w), ("HighBeamColor", w), ("ReverseLightColor", WARM),
                    ("RearLightColor", RED), ("BrakeLightColor", RED), ("RainFogLightColor", RED),
                    ("FrontIndicatorColor", AMBER), ("RearIndicatorColor", AMBER)] {
         set_prop(m, n, &[c[0], c[1], c[2], 0.0]);
@@ -625,10 +656,15 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
     // section name -> its function set (from any of its parts' nodes)
     let mut sec_funcs: BTreeMap<String, BTreeSet<Func>> = BTreeMap::new();
     let mut sec_level: BTreeMap<String, (u8, u8)> = BTreeMap::new();
+    let mut sec_tint: BTreeMap<String, [f32; 3]> = BTreeMap::new();
     for s in plan.sections.iter().filter(|s| s.kind == Kind::Lamp) {
         let mut set = BTreeSet::new();
         for (ii, _) in &s.parts {
             let n = insts[*ii].node.to_lowercase();
+            // a section holds one colour (its group tag carries it)
+            if let Some(t) = lp.tints.get(&n) {
+                sec_tint.insert(s.name.clone(), *t);
+            }
             if let Some(fs) = lp.funcs.get(&n) {
                 set.extend(fs.iter().copied());
             }
@@ -696,7 +732,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
         let pb = tex_for(files, b, true, glow);
         set_slot(&mut m, "FunctionMask1", &pa);
         set_slot(&mut m, "FunctionMask2", &pb);
-        colour_props(&mut m);
+        colour_props(&mut m, sec_tint.get(name).copied());
         files.put(mat, m.encode());
         lamp_secs += 1;
     }
@@ -800,11 +836,16 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
         l
     };
     let head = |p: &[f32; 3], fs: &BTreeSet<Func>| fs.contains(&Func::Low) && p[2] > 0.0;
+    // the beam takes the headlamps' AC1 colour only when every low-beam
+    // mesh has the same one
+    let low: Vec<&String> = lp.funcs.iter().filter(|(_, s)| s.contains(&Func::Low)).map(|x| x.0).collect();
+    let front_tint = low.first().and_then(|n| lp.tints.get(*n)).copied()
+        .filter(|t| low.iter().all(|n| lp.tints.get(*n) == Some(t)));
     let tail = |p: &[f32; 3], fs: &BTreeSet<Func>| (fs.contains(&Func::Tail) || fs.contains(&Func::Brake)) && p[2] < 0.0;
     for (name, loc, left) in [("front left", 0u64, true), ("front right", 1, false)] {
         if let Some(c) = mean(&|p, fs| head(p, fs) && (p[0] > 0.0) == left) {
             let fun: Vec<u64> = [(Func::Low, 1u64), (Func::High, 2), (Func::Drl, 0)].iter().filter(|(f, _)| lp.has(*f)).map(|x| x.1).collect();
-            lights.push(mk(name, loc, c, rot_front, &fun, Some(WARM)));
+            lights.push(mk(name, loc, c, rot_front, &fun, Some(front_tint.unwrap_or(WARM))));
         }
     }
     for (name, loc, left) in [("rear left", 2u64, true), ("rear right", 3, false)] {

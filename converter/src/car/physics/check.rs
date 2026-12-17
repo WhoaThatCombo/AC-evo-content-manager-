@@ -53,6 +53,26 @@ pub fn peak_torque_ers(d: &Derived) -> (f64, f64) {
     best_of(d, |r| torque_ers(d, r))
 }
 
+/// The ERS front motors at full deployment: peak power (W) and peak torque
+/// (N m) over their curve, which runs on front wheel rpm (AC1 [FRONT_MOTORS]
+/// TORQUE_CURVE, EVO frontMotors torqueLut). (0, 0) without front motors.
+/// They drive the front wheels, not the crank, so they are not in
+/// `torque_ers`: a hybrid whose kinetic motor is all on the front axle
+/// (ks_porsche_919_hybrid_2016, ks_audi_r18_etron_quattro) reads as its
+/// engine alone there.
+pub fn front_motor_peak(d: &Derived) -> (f64, f64) {
+    let Some(&(x_max, _)) = d.ers_front.last() else { return (0.0, 0.0) };
+    let (mut p, mut t) = (0.0f64, 0.0f64);
+    let mut x = 0.0;
+    while x <= x_max {
+        let v = lut(&d.ers_front, x).max(0.0);
+        p = p.max(v * x * std::f64::consts::TAU / 60.0);
+        t = t.max(v);
+        x += 5.0;
+    }
+    (p, t)
+}
+
 fn best_of(d: &Derived, f: impl Fn(f64) -> f64) -> (f64, f64) {
     let mut best = (0.0, 0.0);
     let mut r = d.idle.max(500.0);

@@ -241,7 +241,7 @@ mod tests {
     use super::*;
 
     fn s(key: &str, wav: &str, friction: f32) -> Surface {
-        Surface { key: key.into(), wav: wav.into(), friction, ..Default::default() }
+        Surface { key: key.into(), wav: wav.into(), friction, valid_track: true, ..Default::default() }
     }
 
     #[test]

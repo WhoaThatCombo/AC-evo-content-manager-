@@ -10,10 +10,13 @@ events in EVO's fmodstudio.dll with the game's parameters. Scenes (all sources, 
   engine_ext / engine_int (21 s; ext 6 m behind, int 1 m): idle 0-3 s, full-throttle sweep idle ->
       limiter 3-11 s, limiter hold 11-13 s (AC1: its limiter event runs; EVO: limiter = 1), lift and
       coast limiter -> idle 13-21 s
-  gearbox (6 s, 1 m): up-shifts at 1.0 / 2.0 s, down-shifts at 3.5 / 4.5 s
+  gearbox (15 s, 1 m): up-shifts at 1 .. 6 s, down-shifts at 8 .. 13 s (one a second: AC1 banks pick a
+      random sound per shift, so a role level needs several)
   turbo (8 s, 6 m): spool 3000 rpm -> limiter 0-4 s at full throttle, lift at 4 s (blow-off)
-  backfire (6 s, 6 m): lifts from full throttle at 80 % of the limiter at 1 s and 3 s
-  transmission (8 s, 1 m): drivetrain 0 -> 300 km/h on throttle 0-6 s, coast 6-8 s
+  backfire (25 s, 6 m): 12 lifts from full throttle at 80 % of the limiter, at 1, 3 .. 23 s (gas 1 s, lift 1 s;
+      backfire multi sounds are random: two lifts read the J8 GTO's 9 dB apart)
+  transmission (8 s, 1 m): drivetrain 0 -> 300 km/h on throttle 0-6 s, coast 6-8 s (EVO: the driven wheels' rad/s
+      at their tyres.ini radius); the engine scenes drive the same way (150 rad/s at the limiter)
   horn (3 s, 6 m): pressed 0.5-2.0 s
 
 Writes <out>/<id>/<source>_<scene>.wav, <out>/<id>/meta.json (car data, the events used) for
@@ -29,6 +32,7 @@ RENDER = os.path.join(HERE, 'fmodrender.py')
 AC1 = os.environ.get('ACECONV_AC1_DIR', r'C:\Program Files (x86)\Steam\steamapps\common\assettocorsa')
 
 ROLE_SLOT = {'turbo': 8, 'backfire': 9, 'gearbox': 12, 'transmission': 13, 'horn': 14}
+LIFTS = 12
 PART_BANK = {'turbos': 'turbo', 'backfires': 'backfire', 'gearboxes': 'gearbox', 'transmissions': 'transmission', 'horns': 'horn'}
 
 
@@ -61,7 +65,23 @@ def engine_data(aceconv, car):
         wg = ini_get(t, 'TURBO_%d' % n, 'WASTEGATE') or 0.0
         caps.append(min(mb, wg) if wg > 0 else mb)
     si = subprocess.run([aceconv, 'acd', car, 'sounds.ini'], capture_output=True, text=True, errors='replace').stdout
-    return {'idle': max(idle, 600.0), 'limiter': lim, 'boost_cap': max(caps) if caps else 0.0, 'turbos': len(caps),
+    # the driven wheels' radius (the game's drivetrain_speed is their spin in rad/s, AC1's km/h)
+    ty = subprocess.run([aceconv, 'acd', car, 'tyres.ini'], capture_output=True, text=True, errors='replace').stdout
+    dt = subprocess.run([aceconv, 'acd', car, 'drivetrain.ini'], capture_output=True, text=True, errors='replace').stdout
+    idx = int(ini_get(ty, 'COMPOUND_DEFAULT', 'INDEX') or 0)
+
+    def rad(axle):
+        v = (ini_get(ty, '%s_%d' % (axle, idx), 'RADIUS') if idx > 0 else None) or ini_get(ty, axle, 'RADIUS')
+        return v if v and 0.1 < v < 1.0 else None
+    trac = ''
+    for line in dt.splitlines():
+        q = line.split(';')[0].strip()
+        if q.upper().startswith('TYPE') and '=' in q:
+            trac = q.split('=', 1)[1].strip().upper()
+            break
+    rs = {'FWD': [rad('FRONT')], 'RWD': [rad('REAR')], '': [rad('REAR')]}.get(trac, [rad('FRONT'), rad('REAR')])
+    rs = [x for x in rs if x] or [x for x in (rad('REAR'),) if x] or [0.32]
+    return {'drive_kmh': 3.6 * sum(rs) / len(rs),'idle': max(idle, 600.0), 'limiter': lim, 'boost_cap': max(caps) if caps else 0.0, 'turbos': len(caps),
             'boost_sum': sum(caps), 'backfire_vol_out': ini_get(si, 'BACKFIRE', 'VOLUME_OUT') or 1.0,
             'backfire_minrpm': ini_get(si, 'BACKFIRE', 'MINRPM') or 0.0}
 
@@ -126,6 +146,10 @@ def scenes(d, evo):
                     'speed': keys((0, 0), (3, 0), (11, 180), (13, 180), (21, 0))})
     else:
         eng['throttle'] = thr
+        # the same drive in AC1's units (km/h)
+        kmh = d.get('drive_kmh', 1.152)
+        eng['drivetrain_speed'] = keys((0, 0), (3, 0), (11, 150 * kmh), (13, 150 * kmh), (21, 0))
+        eng['speed'] = keys((0, 0), (3, 0), (11, 180), (13, 180), (21, 0))
     sc = {}
     for side, dist in (('ext', 6.0), ('int', 1.0)):
         inst = {'engine_' + side: [(0, 21, eng)]}
@@ -133,14 +157,14 @@ def scenes(d, evo):
             inst['limiter'] = [(11, 13, {'decay': [[0, 0]]})]
         sc['engine_' + side] = (21.0, dist, inst)
     mid = lim * 0.6
-    shifts = ((1.0, 1), (2.0, 1), (3.5, 0), (4.5, 0))
+    shifts = tuple((1.0 + k, 1) for k in range(6)) + tuple((8.0 + k, 0) for k in range(6))
     if evo:
         # the game starts the gearbox event per shift with gear_up / gear_dn pulsed for 0.1 s (a stock
         # gearbox event is not persistent: it stops once its one-shot has played)
-        sc['gearbox'] = (6.0, 1.0, {'gearbox': [(t, t + 1.2, {'gear_up': step((0, s), (t + 0.1, 0)), 'gear_dn': step((0, 1 - s), (t + 0.1, 0)),
+        sc['gearbox'] = (15.0, 1.0, {'gearbox': [(t, t + 1.2, {'gear_up': step((0, s), (t + 0.1, 0)), 'gear_dn': step((0, 1 - s), (t + 0.1, 0)),
                                                          'throttle_position': [[0, 0]], 'rpms': [[0, mid]], 'gear': [[0, 4]]}) for t, s in shifts]})
     else:
-        sc['gearbox'] = (6.0, 1.0, {'gear_int': [(t, t + 1.2, {'state': [[0, s]]}) for t, s in shifts]})
+        sc['gearbox'] = (15.0, 1.0, {'gear_int': [(t, t + 1.2, {'state': [[0, s]]}) for t, s in shifts]})
     trpm = keys((0, 3000), (4, top), (4.5, lim * 0.7), (8, idle))
     tthr = step((0, 1), (4, 0))
     if evo:
@@ -156,16 +180,18 @@ def scenes(d, evo):
     # (above sounds.ini's MINRPM: AC1 pops only there)
     brpm = [[0, min(max(lim * 0.8, d.get('backfire_minrpm', 0.0) + 200), lim)]]
     if evo:
-        b = {'rpms': brpm, 'throttle_position': step((0, 1), (1, 0), (2, 1), (3, 0), (4, 1)), 'backfire_type': step((0, 0), (1, 1), (2, 0), (3, 1), (4, 0)),
+        b = {'rpms': brpm, 'throttle_position': step(*[(k, 1 - k % 2) for k in range(2 * LIFTS + 1)]),
+             'backfire_type': step(*[(k, k % 2) for k in range(2 * LIFTS + 1)]),
              'ignition': [[0, 2]], 'starter': [[0, 2]]}
-        sc['backfire'] = (6.0, 6.0, {'backfire': [(0, 6, b)]})
+        sc['backfire'] = (2.0 * LIFTS + 1, 6.0, {'backfire': [(0, 2.0 * LIFTS + 1, b)]})
     else:
         # AC1 plays its exterior backfire at sounds.ini VOLUME_OUT
         bv = d.get('backfire_vol_out', 1.0)
-        sc['backfire'] = (6.0, 6.0, {'backfire_ext': [(1, 2, {'throttle': [[0, 0]], 'rpms': brpm, '@volume': bv}), (3, 4, {'throttle': [[0, 0]], 'rpms': brpm, '@volume': bv})]})
-    # drivetrain: AC1 km/h (0 .. 350 on Kunos' events), EVO the driven wheels' rad/s (r 0.32 m)
+        sc['backfire'] = (2.0 * LIFTS + 1, 6.0, {'backfire_ext': [(2 * k + 1, 2 * k + 2, {'throttle': [[0, 0]], 'rpms': brpm, '@volume': bv}) for k in range(LIFTS)]})
+    # drivetrain: AC1 km/h (0 .. 350 on Kunos' events), EVO the driven wheels' rad/s (their radius from tyres.ini)
     if evo:
-        tr = {'drivetrain_speed': keys((0, 0), (6, 260), (8, 200)), 'throttle_position': step((0, 1), (6, 0)), 'rpms': keys((0, idle), (6, top), (8, lim * 0.75)),
+        kmh = d.get('drive_kmh', 1.152)
+        tr = {'drivetrain_speed': keys((0, 0), (6, 300 / kmh), (8, 230 / kmh)), 'throttle_position': step((0, 1), (6, 0)), 'rpms': keys((0, idle), (6, top), (8, lim * 0.75)),
               'torque': step((0, 200), (6, -60)), 'gear': [[0, 5]], 'ignition': [[0, 2]], 'starter': [[0, 2]]}
     else:
         tr = {'drivetrain_speed': keys((0, 0), (6, 300), (8, 230)), 'throttle': step((0, 1), (6, 0))}

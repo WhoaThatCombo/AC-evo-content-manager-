@@ -15,7 +15,7 @@
 //! | `sand.wav` without damping | Verge (loose, road-like) when FRICTION >= 0.75, else Grass |
 //! | `grass.wav`, or key GRASS / ERBA / GREEN-with-low-grip / DIRT / MUD | Grass |
 //! | key CONCRETE / CONCR / CEMENT / CEMENTO | Concrete |
-//! | not a valid track surface and FRICTION < 0.97 | Verge |
+//! | not a valid track surface (IS_VALID_TRACK = 0) | Verge |
 //! | anything else | Road |
 //!
 //! Only real traps become Sand: a loose verge with a sand sound but no
@@ -96,7 +96,11 @@ pub fn surface_kind(s: &Surface) -> Kind {
     if has(&k, &["CONCRETE", "CONCR", "CEMENT", "CEMENTO", "CONC"]) {
         return Kind::Concrete;
     }
-    if !s.valid_track && s.friction < 0.97 {
+    // paved run-off outside the track limits (ks_silverstone1967 OUT,
+    // Kunos TRM-CUT / PEN-ASPH, OFFTRACK, RUNOFF; friction 0.97..1.0) is
+    // no road: the white lines (AI sides, limit splines) stop where it
+    // starts, as AC1's lap cut does
+    if !s.valid_track {
         return Kind::Verge;
     }
     Kind::Road
@@ -246,6 +250,9 @@ mod tests {
         p.pitlane = true;
         assert_eq!(surface_kind(&p), Kind::Pit);
         assert_eq!(surface_kind(&s("OUTLAY", "", 0.9, 0.0, false)), Kind::Verge);
+        // paved run-off as grippy as the road is still outside the limits
+        assert_eq!(surface_kind(&s("OUT", "", 0.98, 0.0, false)), Kind::Verge);
+        assert_eq!(surface_kind(&s("TRM-CUT-A", "", 0.99, 0.0, false)), Kind::Verge);
         assert_eq!(surface_kind(&s("WALL", "", 1.0, 0.0, false)), Kind::Wall);
         assert_eq!(surface_kind(&s("CONCR", "", 0.95, 0.0, true)), Kind::Concrete);
         assert_eq!(surface_kind(&s("ERBA", "grass.wav", 0.85, 0.0, false)), Kind::Grass);

@@ -62,7 +62,15 @@ const AC1_GLOBAL_SURFACES: &str = "[SURFACE_0]\nKEY=ROAD\nFRICTION=1\nDAMPING=0\
 [SURFACE_3]\nKEY=SAND\nFRICTION=0.8\nDAMPING=0.1\nWAV=sand.wav\nIS_VALID_TRACK=0\nSIN_HEIGHT=0.04\nSIN_LENGTH=0.5\nIS_PITLANE=0\nDIRT_ADDITIVE=1\n";
 
 /// Node-name prefixes of AC1 dummies (never drawn; their subtree neither).
-pub const DUMMY_PREFIXES: [&str; 7] = ["AC_START_", "AC_PIT_", "AC_HOTLAP_START_", "AC_TIME_", "AC_AUDIO_", "AC_CREW_", "AC_SPAWN"];
+pub const DUMMY_PREFIXES: [&str; 8] = ["AC_START_", "AC_PIT_", "AC_HOTLAP_START_", "AC_TIME_", "AC_AUDIO_", "AC_CREW_", "AC_SPAWN", "AC_REVERB"];
+
+/// An `audio_sources.ini` reverb NODE that is a mesh (a box, miami_f1's
+/// `AC_REVERB_BRIDGE.002` 0.75 m tall across the road under the bridge):
+/// AC1 neither draws it (a marker) nor collides with it (no digit prefix);
+/// kept only as a dummy at its box centre for the audio zones.
+fn is_reverb_box(name: &str) -> bool {
+    name.to_uppercase().starts_with("AC_REVERB")
+}
 
 pub fn is_dummy(name: &str) -> bool {
     let u = name.to_uppercase();
@@ -233,7 +241,9 @@ fn surfaces_of(ini: &Ini, global: bool) -> Vec<Surface> {
                 wav: s.get("WAV").cloned().unwrap_or_default().to_lowercase(),
                 wav_pitch: f(s, "WAV_PITCH"),
                 dirt_additive: f(s, "DIRT_ADDITIVE"),
-                valid_track: f(s, "IS_VALID_TRACK") != 0.0,
+                // a surface that does not say counts as track (only an explicit
+                // 0 makes run-off, `classes::surface_kind`)
+                valid_track: s.get("IS_VALID_TRACK").and_then(|v| ini::num_of(v)).map_or(true, |v| v != 0.0),
                 pitlane: f(s, "IS_PITLANE") != 0.0,
                 black_flag_time: f(s, "BLACK_FLAG_TIME"),
                 sin_height: f(s, "SIN_HEIGHT"),
@@ -607,6 +617,23 @@ impl<'s> Scan<'s> {
                 for n in &models[mi].nodes {
                     if n.name.to_uppercase().starts_with("AC_") && n.mesh.is_none() {
                         layouts[li].dummies.push(Dummy { name: n.name.clone(), world: kn5::mul(&n.world, &place) });
+                    } else if let (true, Some(m)) = (is_reverb_box(&n.name), &n.mesh) {
+                        let w = kn5::mul(&n.world, &place);
+                        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                        for v in 0..m.vertex_count {
+                            let q = kn5::xform(&w, m.position(v));
+                            for k in 0..3 {
+                                lo[k] = lo[k].min(q[k]);
+                                hi[k] = hi[k].max(q[k]);
+                            }
+                        }
+                        if lo[0] <= hi[0] {
+                            let mut t = kn5::IDENTITY;
+                            t[12] = (lo[0] + hi[0]) / 2.0;
+                            t[13] = (lo[1] + hi[1]) / 2.0;
+                            t[14] = (lo[2] + hi[2]) / 2.0;
+                            layouts[li].dummies.push(Dummy { name: n.name.clone(), world: t });
+                        }
                     }
                 }
                 if let Some(ids) = placed.get(&key) {
@@ -618,11 +645,11 @@ impl<'s> Scan<'s> {
                 let mut ids = Vec::new();
                 for (ni, n) in models[mi].nodes.iter().enumerate() {
                     let Some(m) = &n.mesh else { continue };
-                    if !n.shown || m.vertex_count == 0 || m.index_count() < 3 {
+                    if m.vertex_count == 0 || m.index_count() < 3 {
                         continue;
                     }
                     let material = models[mi].mat_global.get(m.material_id.max(0) as usize).copied().unwrap_or(0);
-                    let drawn = m.visible && m.renderable;
+                    let drawn = n.shown && m.visible && m.renderable;
                     let role = match physics_key(&n.name, &surfaces, &globals) {
                         Some(Ok(k)) => {
                             let si = match surfaces.iter().position(|s| s.key == k) {
@@ -654,6 +681,13 @@ impl<'s> Scan<'s> {
                         }
                         None => Role::Visual,
                     };
+                    // the active flag hides a mesh, it never turns its
+                    // collision off: AC1 collides with physics meshes that
+                    // are inactive or under inactive parents (monaco's
+                    // 3DSimED export puts every nnTARMACnn / nnWALL under an
+                    // inactive dummy; ks_nordschleife's 19.kn5, the GP
+                    // section of the endurance layouts, has all 363 physics
+                    // meshes inactive themselves - 22ASPH-NURB is its road)
                     if role == Role::Visual && !drawn {
                         continue;
                     }
@@ -840,5 +874,6 @@ mod tests {
     #[test]
     fn dummies() {
         assert!(is_dummy("AC_START_0") && is_dummy("ac_time_1_L") && !is_dummy("AC_POBJECT_cone"));
+        assert!(is_dummy("AC_REVERB_BRIDGE.002") && is_reverb_box("ac_reverb_tunnel"));
     }
 }

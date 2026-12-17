@@ -497,6 +497,7 @@ pub fn build(points: &[[f32; 3]], closed: bool, step: f32, g: &Ground, kinds: &[
     // a projection onto the notch puts a car on the line outside it)
     bridge_off_road(&mut samples, closed);
     despike(&mut samples, closed);
+    taper(&mut samples, closed, length);
     for i in 0..n {
         let a = idx(i as isize - 1, n, closed);
         let b = idx(i as isize + 1, n, closed);
@@ -577,6 +578,58 @@ fn despike(s: &mut [Sample], closed: bool) {
         let curbs = [med(&|q| q.curbs[0], i).max(sides[0]), med(&|q| q.curbs[1], i).max(sides[1])];
         out.push((sides, curbs));
     }
+    for (q, (sides, curbs)) in s.iter_mut().zip(out) {
+        q.sides = sides;
+        q.curbs = curbs;
+    }
+}
+
+/// How fast a white line may move sideways (m per m along the line).
+const TAPER: f32 = 1.0;
+
+/// Sides and kerb sides as the lower envelope of cones of slope TAPER
+/// round every sample: a step (a run-off or a pit mouth starting, the
+/// probe's 15 m cap) becomes a 45-degree ramp on the narrow side's
+/// terms, so a limit line never claims more than a probe measured and
+/// never runs straight across the track (a car abeam such a cross
+/// segment projects outside it: aa_talladega's 8.7 -> 15 m step at the
+/// pit exit). Kerbs stay at least the sides.
+fn taper(s: &mut [Sample], closed: bool, length: f32) {
+    let n = s.len();
+    if n < 3 {
+        return;
+    }
+    // a cone farther than the widest side (30 m: the AC1 side fallback)
+    // cannot lower anything
+    let reach = 30.0 / TAPER;
+    let gap = |i: usize, j: usize| -> f32 {
+        let d = (s[j].dist - s[i].dist).abs();
+        if closed { d.min((length - d).abs()) } else { d }
+    };
+    let env = |i: usize, get: &dyn Fn(&Sample) -> f32| -> f32 {
+        let mut v = get(&s[i]);
+        for step in [-1isize, 1] {
+            let mut k = i as isize;
+            for _ in 1..n {
+                k += step;
+                if !closed && (k < 0 || k >= n as isize) {
+                    break;
+                }
+                let j = idx(k, n, closed);
+                let d = gap(i, j);
+                if d > reach {
+                    break;
+                }
+                v = v.min(get(&s[j]) + d * TAPER);
+            }
+        }
+        v
+    };
+    let out: Vec<([f32; 2], [f32; 2])> = (0..n).map(|i| {
+        let sides = [env(i, &|q| q.sides[0]), env(i, &|q| q.sides[1])];
+        let curbs = [env(i, &|q| q.curbs[0]).max(sides[0]), env(i, &|q| q.curbs[1]).max(sides[1])];
+        (sides, curbs)
+    }).collect();
     for (q, (sides, curbs)) in s.iter_mut().zip(out) {
         q.sides = sides;
         q.curbs = curbs;
@@ -1266,6 +1319,20 @@ mod tests {
         assert_eq!(v[30].sides[1], 4.0);
         assert_eq!(v[24].sides[1], 15.0);
         assert!(v.iter().all(|q| q.curbs[1] >= q.sides[1]));
+    }
+
+    #[test]
+    fn a_side_step_becomes_a_ramp() {
+        // left side 8.7 m, then 15 m from sample 20 on (1.7 m apart)
+        let mut v: Vec<Sample> = (0..40).map(|i| Sample { dist: i as f32 * 1.7, sides: [if i < 20 { 8.7 } else { 15.0 }, 4.0], curbs: [15.0, 4.0], ..Default::default() }).collect();
+        let raw: Vec<[f32; 2]> = v.iter().map(|q| q.sides).collect();
+        taper(&mut v, false, 39.0 * 1.7);
+        // never wider than measured, never steeper than TAPER
+        assert!(v.iter().zip(&raw).all(|(q, r)| q.sides[0] <= r[0] + 1e-5 && q.sides[1] == 4.0));
+        assert!(v.windows(2).all(|w| (w[1].sides[0] - w[0].sides[0]).abs() <= 1.7 * TAPER + 1e-4));
+        assert!((v[20].sides[0] - (8.7 + 1.7)).abs() < 1e-4);
+        assert_eq!(v[39].sides[0], 15.0);
+        assert!(v.iter().all(|q| q.curbs[0] >= q.sides[0]));
     }
 
     #[test]

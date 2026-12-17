@@ -302,6 +302,11 @@ pub fn write(files: &mut Files, id: &str, stem: &str, car: &Car, frame: &Frame, 
         let (p, r) = check::peak_power_ers(&d);
         notes.push(format!("physics: with the ERS at full deployment {:.0} kW at {r:.0} rpm, {:.0} N m peak", p / 1000.0, check::peak_torque_ers(&d).0));
     }
+    if !d.ers_front.is_empty() {
+        let (fp, ft) = check::front_motor_peak(&d);
+        notes.push(format!("physics: ERS front motors {:.0} kW / {ft:.0} N m peak (front wheels), {:.0} kW with the crank at its peak", fp / 1000.0,
+            (fp + if d.ers.is_empty() { check::peak_power(&d).0 } else { check::peak_power_ers(&d).0 }) / 1000.0));
+    }
     for p in check::gearing(&d).problems {
         notes.push(format!("physics check: {p}"));
     }

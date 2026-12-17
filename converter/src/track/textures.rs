@@ -78,6 +78,9 @@ pub enum Src {
     Splat { mask: usize, chans: Vec<usize> },
     /// a 2-frame flipbook: [lit | dark] side by side
     Flipbook { tex: usize },
+    /// `color`'s RGB with `alpha`'s alpha (AC1 MultiMap alpha-test: the
+    /// cutout is in txNormal, `look::cutout_slot`)
+    AlphaOf { color: usize, alpha: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +335,14 @@ impl Textures {
                         p[k] = chans.get(k).map(|&c| src[c]).unwrap_or(0);
                     }
                     p[3] = 255;
+                }
+                img
+            }
+            Src::AlphaOf { color, alpha } => {
+                let mut img = sized(decode(*color)?, cap);
+                let a = resample(&decode(*alpha)?, img.w, img.h);
+                for (p, q) in img.px.chunks_exact_mut(4).zip(a.px.chunks_exact(4)) {
+                    p[3] = q[3];
                 }
                 img
             }

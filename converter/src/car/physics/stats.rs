@@ -41,45 +41,56 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
     let level = cd.str(19).and_then(|p| get(&p)).and_then(|b| Msg::parse(&b).ok())
         .map(|s| s.sub(5).and_then(|e| rf(&e, 7)).unwrap_or(0.0) / 100.0).unwrap_or(1.0);
     d.turbo_level = level;
+    // A Gear (7) stage is evaluated per gear: ks_ferrari_488_gtb has one
+    // turbo per gear (each Mult 0.5 in its gear, 0 elsewhere); taking every
+    // stage's LUT maximum ran all 8 at once (1105 kW for a 492 kW car). The
+    // boost per rpm is the best gear's.
+    let by_gear = turbos.iter().enumerate().any(|(k, _)| ctrls.get(k).map_or(false, |c| c.subs(2).iter().any(|st| st.varint(1) == Some(7))));
+    let gear_values: Vec<Option<f64>> = if by_gear { (0..10).map(|g| Some(g as f64)).collect() } else { vec![None] };
     let mut boost = Vec::new();
     let mut r = 0.0;
     while r <= d.limiter + 1000.0 {
-        let mut b = 0.0;
-        for (k, t) in turbos.iter().enumerate() {
-            let (mb, refr, gam, wg) = (rf(t, 1).unwrap_or(0.0), rf(t, 4).unwrap_or(0.0), rf(t, 5).unwrap_or(1.0), rf(t, 7).unwrap_or(0.0));
-            let spool = if refr > 0.0 { (r / refr).powf(gam.max(0.1)).min(1.0) } else { 1.0 };
-            let stages = ctrls.get(k).map(|c| c.subs(2)).unwrap_or_default();
-            let target = if stages.is_empty() {
-                mb
-            } else {
-                // the stages in order: Add (1) or Mult (2), each clamped to
-                // its limits (a Gear stage of the SF70H multiplies by 0.75 ..
-                // 1; summing it overstated the boost)
-                stages.iter().fold(0.0f64, |v, st| {
-                    let l = st.str(3).and_then(|p| get(&p)).map(|b| read_curve(&b)).unwrap_or_default();
-                    let x = match st.varint(1).unwrap_or(0) {
-                        18 => check::lut(&l, r),
-                        2 => check::lut(&l, 1.0),
-                        17 => rf(st, 8).or_else(|| l.first().map(|p| p.1)).unwrap_or(0.0),
-                        _ => l.iter().fold(0.0f64, |a, p| a.max(p.1)),
-                    };
-                    let mut v = if st.varint(2) == Some(2) { v * x } else { v + x };
-                    if let Some(u) = rf(st, 5) {
-                        v = v.min(u);
-                    }
-                    if let Some(d) = rf(st, 6) {
-                        v = v.max(d);
-                    }
-                    v
-                })
-            };
-            let mut x = target.max(0.0) * spool;
-            if wg > 0.0 {
-                x = x.min(if t.varint(8) == Some(1) { wg * level } else { wg });
+        let mut best_b = 0.0f64;
+        for gv in &gear_values {
+            let mut b = 0.0;
+            for (k, t) in turbos.iter().enumerate() {
+                let (mb, refr, gam, wg) = (rf(t, 1).unwrap_or(0.0), rf(t, 4).unwrap_or(0.0), rf(t, 5).unwrap_or(1.0), rf(t, 7).unwrap_or(0.0));
+                let spool = if refr > 0.0 { (r / refr).powf(gam.max(0.1)).min(1.0) } else { 1.0 };
+                let stages = ctrls.get(k).map(|c| c.subs(2)).unwrap_or_default();
+                let target = if stages.is_empty() {
+                    mb
+                } else {
+                    // the stages in order: Add (1) or Mult (2), each clamped to
+                    // its limits (a Gear stage of the SF70H multiplies by 0.75 ..
+                    // 1; summing it overstated the boost)
+                    stages.iter().fold(0.0f64, |v, st| {
+                        let l = st.str(3).and_then(|p| get(&p)).map(|b| read_curve(&b)).unwrap_or_default();
+                        let x = match st.varint(1).unwrap_or(0) {
+                            18 => check::lut(&l, r),
+                            2 => check::lut(&l, 1.0),
+                            7 if gv.is_some() => check::lut(&l, gv.unwrap()),
+                            17 => rf(st, 8).or_else(|| l.first().map(|p| p.1)).unwrap_or(0.0),
+                            _ => l.iter().fold(0.0f64, |a, p| a.max(p.1)),
+                        };
+                        let mut v = if st.varint(2) == Some(2) { v * x } else { v + x };
+                        if let Some(u) = rf(st, 5) {
+                            v = v.min(u);
+                        }
+                        if let Some(d) = rf(st, 6) {
+                            v = v.max(d);
+                        }
+                        v
+                    })
+                };
+                let mut x = target.max(0.0) * spool;
+                if wg > 0.0 {
+                    x = x.min(if t.varint(8) == Some(1) { wg * level } else { wg });
+                }
+                b += x;
             }
-            b += x;
+            best_b = best_b.max(b);
         }
-        boost.push((r, b));
+        boost.push((r, best_b));
         r += 250.0;
     }
     d.boost = boost;
@@ -165,6 +176,15 @@ pub fn metrics(d: &Derived) -> BTreeMap<String, f64> {
     if !d.ers.is_empty() {
         put("power_kw_ers", check::peak_power_ers(d).0 / 1000.0);
         put("torque_nm_ers", check::peak_torque_ers(d).0);
+    }
+    if !d.ers_front.is_empty() {
+        // front-axle motors: their own peak, and the sum of the peaks (they
+        // run on wheel rpm, so the system figure is an upper bound)
+        let (fp, ft) = check::front_motor_peak(d);
+        put("power_kw_front", fp / 1000.0);
+        put("torque_nm_front", ft);
+        let crank = if d.ers.is_empty() { pw } else { check::peak_power_ers(d).0 };
+        put("power_kw_total", (crank + fp) / 1000.0);
     }
     put("idle", d.idle);
     put("limiter", d.limiter);

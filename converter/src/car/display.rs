@@ -81,6 +81,8 @@ pub struct Item {
     pub rpm_min: f64,
     pub rpm_max: f64,
     pub textures: [Option<String>; 2],
+    /// GEAR_TX: the gear its texture shows (TRIGGER: 0 = R, 1 = N, 2 = 1st)
+    pub trigger: i32,
 }
 
 pub struct Screen {
@@ -99,6 +101,9 @@ pub struct Screen {
     /// the whole screen (u0, v0, u1, v1, the null's page metres) a joined
     /// cluster covers at least (the CSP fallback's screen mesh)
     pub area: Option<[f64; 4]>,
+    /// rpm / fuel bar segments on it (page rect, depth): a cluster
+    /// beside one takes it in, the page draws it (see `backdrop`)
+    pub extra: Vec<([f64; 4], f64)>,
 }
 
 pub struct DisplayPlan {
@@ -110,6 +115,8 @@ pub struct DisplayPlan {
     pub fonts: Vec<(String, Option<BitmapFont>)>,
     /// cluster backgrounds: (screen, page rect in the null's u / v metres) -> RGBA
     pub backdrops: Vec<Backdrop>,
+    /// rpm / fuel bar segments the page draws (lower-case nodes)
+    pub series_used: std::collections::HashSet<String>,
 }
 
 pub struct Backdrop {
@@ -126,6 +133,8 @@ pub struct Backdrop {
     /// driver) when something live sits between the screen and the text
     /// plane: just behind it, with only what is behind baked
     pub quad_z: Option<f64>,
+    /// the rpm / fuel bar segments it draws as steps
+    pub series: Vec<String>,
     /// a needle turning behind the quad (ks_lamborghini_aventador_sv's
     /// rpm bar arc, masked by the dial in front): the backdrop is baked at
     /// the needle's lowest value and each step is the patch that changes
@@ -174,7 +183,7 @@ fn lut_at(lut: &[(f64, f64)], v: f64) -> f64 {
 /// Item types the page shows (others are left out with a note).
 const SUPPORTED: &[&str] = &["GEAR", "GEAR_COLOR", "SPEED", "RPM", "RPM_GRAPH", "CLOCK", "WATER_TEMP", "OIL_TEMP", "AMBIENT_TEMP", "FUEL", "FUEL_PERC",
     "TURBO_BOOST", "TURBO", "PLACE_HOLDER", "LAPTIME", "LAST_LAP", "BEST_LAP", "CURRENT_LAP", "TC_LEVEL", "ABS_LEVEL", "PRESSURE", "PERF", "GFORCES",
-    "FUEL_CONS", "KERS_CHARGE", "EST_LAPS"];
+    "FUEL_CONS", "KERS_CHARGE", "EST_LAPS", "MAX_RPM", "GEAR_TX"];
 
 /// Page pixels per metre to start the atlas at (an 8 mm text is 64 px, the
 /// height of the AC1 font strips).
@@ -186,8 +195,12 @@ const MAX_H: u32 = 1024;
 /// `live`: lower-case node names of LEDs; needle objects are added here.
 /// Live parts between the screen and the text plane set the page quad's
 /// depth; only what lies behind the quad is baked.
+///
+/// `series`: AC1 rpm-series / fuel-bar segments (lower-case node ->
+/// (binding, value); shown from their value up): the ones beside a
+/// cluster are drawn by the page (`DisplayPlan::series_used`).
 pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::car::geometry::Inst], files: &Files, id: &str,
-               live: &std::collections::HashSet<String>) -> DisplayPlan {
+               live: &std::collections::HashSet<String>, series: &std::collections::HashMap<String, (&'static str, f32)>) -> DisplayPlan {
     let mut p = DisplayPlan {
         screens: Vec::new(),
         template: files.get(&format!("content\\cars\\{id}\\materials\\INT_DISPLAY.material")).and_then(|b| Msg::parse(b).ok()),
@@ -195,6 +208,7 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
         notes: Vec::new(),
         fonts: Vec::new(),
         backdrops: Vec::new(),
+        series_used: Default::default(),
     };
     let steer_nodes = steer_subtree(k);
     let mut live = live.clone();
@@ -226,6 +240,10 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
             p.notes.push(format!("display: {sec} parent {parent} is not in the kn5"));
             continue;
         };
+        // a scaled null (aw_nissan_silvia_specr_sp_alt's DISPLAY_DATA is
+        // 0.01: POSITION -0.6, -0.75, 0.5 and SIZE 1 are centimetres): the
+        // scale goes into the item, so the screen's frame is in metres
+        let (aw, sc) = unscaled(&aw);
         let v = kv.get("POSITION").map(|s| crate::ac1::ini::nums_of(s)).unwrap_or_default();
         let num = |k: &str, d: f64| kv.get(k).and_then(|s| crate::ac1::ini::num_of(s)).unwrap_or(d);
         let colour = |ck: &str, ik: &str| {
@@ -248,8 +266,8 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
         }
         let item = Item {
             kind: if kind == "TURBO" { "TURBO_BOOST".into() } else { kind.clone() },
-            pos: [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0)],
-            size: num("SIZE", 0.01).abs().max(0.002),
+            pos: [v.first().copied().unwrap_or(0.0) * sc[0], v.get(1).copied().unwrap_or(0.0) * sc[1], v.get(2).copied().unwrap_or(0.0) * sc[2]],
+            size: (num("SIZE", 0.01).abs() * sc[1]).max(0.002),
             colour: col,
             font,
             align: s("ALIGN").to_uppercase(),
@@ -263,19 +281,21 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
             axis: s("DIRECTION").to_uppercase(),
             addsign: num("ADDSIGN", 0.0) != 0.0,
             colour2: if kind == "GEAR_COLOR" && kv.get("COLOR_2").is_some() { Some((colour("COLOR_2", "INTENSITY_2"), num("RPM_TRIGGER", p.limiter))) } else { None },
-            wh: [num("WIDTH", 0.1).abs(), num("HEIGHT", 0.02).abs()],
+            wh: [num("WIDTH", 0.1).abs() * sc[0], num("HEIGHT", 0.02).abs() * sc[1]],
             rpm_min: num("RPM_MIN", 0.0),
             rpm_max: num("RPM_MAX", p.limiter),
             textures: [tex("TEXTURE_BASE"), tex("TEXTURE_TOP")],
+            trigger: num("TRIGGER", -9.0) as i32,
         };
         match p.screens.iter_mut().find(|s| s.parent.eq_ignore_ascii_case(&parent)) {
             Some(s) => s.items.push(item),
             None => p.screens.push(Screen {
                 steer: steer_nodes.iter().any(|n| n.eq_ignore_ascii_case(&parent)),
-                parent, world: f.evo_m(&aw), ac1_world: aw, items: vec![item], join: false, area: None,
+                parent, world: f.evo_m(&aw), ac1_world: aw, items: vec![item], join: false, area: None, extra: Vec::new(),
             }),
         }
     }
+    merge_coplanar(&mut p.screens, &p.fonts, &mut p.notes);
     // a CSP scriptable display (Lua, not convertible) and no AC1 items: a
     // fallback page with gear / speed / rpm on its screen
     if p.screens.is_empty() {
@@ -284,11 +304,34 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
             p.screens.push(s);
         }
     }
+    // rpm / fuel bar segments facing the screen at its depth: a cluster
+    // beside them takes them in (bmw_m3_gt2's 61 LCD_STEP_ bar segments
+    // beside its gear / speed, ks_nissan_gtr_gt3's TAG_ arc): AC1 shows a
+    // dark segment from its rpm up, which an EVO LED (light only) cannot
+    for s in p.screens.iter_mut() {
+        let Some(inv) = frame::inv(&s.ac1_world) else { continue };
+        for i in insts.iter().filter(|i| series.contains_key(&i.node.to_lowercase())) {
+            let m = frame::mul(&i.world, &inv);
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for v in 0..i.mesh.vertex_count {
+                let q = i.mesh.position(v);
+                let w = frame::xform(&m, [q[0] as f64, q[1] as f64, q[2] as f64]);
+                for c in 0..3 {
+                    lo[c] = lo[c].min(w[c]);
+                    hi[c] = hi[c].max(w[c]);
+                }
+            }
+            // a small flat part facing the screen's way
+            if lo[0] <= hi[0] && hi[2] - lo[2] < 0.01 && hi[0] - lo[0] < 0.06 && hi[1] - lo[1] < 0.06 {
+                s.extra.push(([-hi[0], -hi[1], -lo[0], -lo[1]], (lo[2] + hi[2]) / 2.0));
+            }
+        }
+    }
     // the screen surfaces under every cluster
     let mut tex_cache: Vec<(String, Option<crate::io::texture::Image>)> = Vec::new();
     for si in 0..p.screens.len() {
         let cs = clusters(&p.screens[si], &p.fonts);
-        let singles: Vec<Option<Backdrop>> = cs.iter().map(|c| backdrop(k, insts, &live, &sweeps, &p.screens[si], c.rect, c.z, &mut tex_cache)).collect();
+        let singles: Vec<Option<Backdrop>> = cs.iter().map(|c| backdrop(k, insts, &live, series, &sweeps, &p.screens[si], c.rect, c.z, &mut tex_cache)).collect();
         // one quad when the whole span between the clusters is covered by
         // the surfaces under the clusters themselves (an LCD and its printed
         // boxes; not the dash plastic between separate screens)
@@ -296,7 +339,7 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
             let seen: Vec<usize> = singles.iter().flatten().flat_map(|b| b.texs.iter().copied()).collect();
             p.screens[si].join = true;
             let j = clusters(&p.screens[si], &p.fonts);
-            match backdrop(k, insts, &live, &sweeps, &p.screens[si], j[0].rect, j[0].z, &mut tex_cache) {
+            match backdrop(k, insts, &live, series, &sweeps, &p.screens[si], j[0].rect, j[0].z, &mut tex_cache) {
                 Some(b) if b.cover > 0.97 && b.texs.iter().all(|t| seen.contains(t)) => {
                     p.backdrops.push(Backdrop { screen: si, ..b });
                     continue;
@@ -310,11 +353,91 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
             p.backdrops.push(Backdrop { screen: si, ..b });
         }
     }
+    p.series_used = p.backdrops.iter().flat_map(|b| b.series.iter().cloned()).collect();
+    if !p.series_used.is_empty() {
+        p.notes.push(format!("display: {} rpm / fuel bar segment(s) drawn by the page ({} step(s))", p.series_used.len(),
+            p.backdrops.iter().map(|b| b.steps.len()).sum::<usize>()));
+    }
     skipped.sort();
     p.notes.push(format!("display: {} screen(s), {} item(s){}{}", p.screens.len(), p.screens.iter().map(|s| s.items.len()).sum::<usize>(),
         if p.screens.iter().any(|s| s.steer) { ", on the steering wheel too" } else { "" },
         if skipped.is_empty() { String::new() } else { format!(", types left out: {}", skipped.join(" ")) }));
     p
+}
+
+/// Screens on one plane whose cluster quads would overlap become one
+/// screen in the first null's frame, so the overlapping cells share a
+/// cluster: as two quads the front one's opaque backdrop hid the other's
+/// text (bmw_m4_gt3: DISPLAY_GEAR2's gear cell runs down over
+/// DISPLAY_SPEED's speed; AC1 draws text without a backdrop).
+fn merge_coplanar(screens: &mut Vec<Screen>, fonts: &[(String, Option<BitmapFont>)], notes: &mut Vec<String>) {
+    let mut a = 0;
+    while a < screens.len() {
+        let mut merged = false;
+        let mut b = a + 1;
+        while b < screens.len() {
+            match coplanar_items(&screens[a], &screens[b], fonts) {
+                Some(items) => {
+                    notes.push(format!("display: screen {} joins {} (one plane, overlapping cells)", screens[b].parent, screens[a].parent));
+                    screens[a].items.extend(items);
+                    screens.remove(b);
+                    merged = true;
+                }
+                None => b += 1,
+            }
+        }
+        if !merged {
+            a += 1;
+        }
+    }
+}
+
+/// `b`'s items in `a`'s frame when the two nulls face within 20 deg of one
+/// another and one of `b`'s cluster quads overlaps one of `a`'s within
+/// 1 cm of depth. `b`'s text is then drawn on `a`'s plane
+/// (bmw_m4_gt3_acc's GEAR / SPEED / RPM frames on one display are tilted
+/// 5 / 10 / 17.5 deg).
+fn coplanar_items(a: &Screen, b: &Screen, fonts: &[(String, Option<BitmapFont>)]) -> Option<Vec<Item>> {
+    if a.steer != b.steer || a.join || b.join || a.area.is_some() || b.area.is_some() {
+        return None;
+    }
+    for r in 0..3 {
+        let d: f64 = (0..3).map(|c| a.ac1_world[r * 4 + c] * b.ac1_world[r * 4 + c]).sum();
+        if d < 0.94 {
+            return None;
+        }
+    }
+    let m = frame::mul(&b.ac1_world, &frame::inv(&a.ac1_world)?);
+    let items: Vec<Item> = b.items.iter().map(|it| {
+        let mut it = it.clone();
+        it.pos = frame::xform(&m, it.pos);
+        it
+    }).collect();
+    items.iter().any(|x| a.items.iter().any(|y| quads_overlap(x, y, fonts))).then_some(items)
+}
+
+/// Two items' cluster quads (their cells plus the 0.3-size margin) overlap,
+/// within 1 cm of depth.
+fn quads_overlap(x: &Item, y: &Item, fonts: &[(String, Option<BitmapFont>)]) -> bool {
+    let (ex, ey) = (extent(x, fonts), extent(y, fonts));
+    let g = 0.3 * (x.size + y.size);
+    (x.pos[2] - y.pos[2]).abs() < 0.01 && ex.0 - g < ey.1 && ey.0 - g < ex.1 && ex.2 - g < ey.3 && ey.2 - g < ex.3
+}
+
+/// A node's world without its scale, and the scale per local axis.
+fn unscaled(m: &M4) -> (M4, [f64; 3]) {
+    let mut o = *m;
+    let mut sc = [1.0; 3];
+    for r in 0..3 {
+        let l = (m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2]).sqrt();
+        if l > 1e-9 && (l - 1.0).abs() > 1e-3 {
+            sc[r] = l;
+            for c in 0..3 {
+                o[r * 4 + c] = m[r * 4 + c] / l;
+            }
+        }
+    }
+    (o, sc)
 }
 
 /// A CSP `MESHES` pattern (`?` one character, `*` any run), case-insensitive.
@@ -439,7 +562,7 @@ fn csp_fallback(car: &Car, insts: &[crate::car::geometry::Inst], notes: &mut Vec
     let item = |kind: &str, size: f64, y: f64| Item {
         kind: kind.into(), pos: [cx, y, zf], size, colour: [1.0; 3], font: String::new(), align: "CENTER".into(),
         text: String::new(), prefix: String::new(), postfix: String::new(), decimals: None, units: String::new(), tyre: 0,
-        axis: String::new(), addsign: false, colour2: None, wh: [0.0; 2], rpm_min: 0.0, rpm_max: 0.0, textures: [None, None],
+        axis: String::new(), addsign: false, colour2: None, wh: [0.0; 2], rpm_min: 0.0, rpm_max: 0.0, textures: [None, None], trigger: 0,
     };
     // the stand-in font's digits run past their cell: room between rows
     let g = (0.36 * h).min(0.9 * w);
@@ -454,7 +577,7 @@ fn csp_fallback(car: &Car, insts: &[crate::car::geometry::Inst], notes: &mut Vec
     // a CSP screen is on the wheel when its mesh is
     let steer = hit.iter().any(|&n| insts[n].steer);
     Some(Screen { parent: format!("csp:{}", names.first().copied().unwrap_or("")), world: ac1_world, ac1_world, steer, items, join: false,
-        area: Some([-hi[0], -hi[1], -lo[0], -lo[1]]) })
+        area: Some([-hi[0], -hi[1], -lo[0], -lo[1]]), extra: Vec::new() })
 }
 
 fn mesh_area(i: &crate::car::geometry::Inst) -> f64 {
@@ -513,7 +636,7 @@ fn sample(it: &Item) -> String {
     let body = match it.kind.as_str() {
         "GEAR" | "GEAR_COLOR" => "N".to_string(),
         "SPEED" => format!("888{}", d(it.decimals.unwrap_or(0))),
-        "RPM" => "88888".into(),
+        "RPM" | "MAX_RPM" => "88888".into(),
         "CLOCK" => "88:88".into(),
         "LAPTIME" | "LAST_LAP" | "BEST_LAP" => "8:88.888".into(),
         "WATER_TEMP" | "OIL_TEMP" | "AMBIENT_TEMP" => format!("188{}", d(it.decimals.unwrap_or(0))),
@@ -550,7 +673,7 @@ fn unquote(s: String) -> String {
 /// the text cell sits on POSITION (its bottom edge).
 fn extent(it: &Item, fonts: &[(String, Option<BitmapFont>)]) -> (f64, f64, f64, f64) {
     let (u, v) = (-it.pos[0], -it.pos[1]);
-    if it.kind == "RPM_GRAPH" {
+    if it.kind == "RPM_GRAPH" || it.kind == "GEAR_TX" {
         return (u, u + it.wh[0], v - it.wh[1], v);
     }
     let w = text_width(it, &sample(it), fonts);
@@ -588,7 +711,9 @@ fn clusters(s: &Screen, fonts: &[(String, Option<BitmapFont>)]) -> Vec<Cluster> 
             let gap = s.items[a].size.max(s.items[b].size) * 0.8;
             let (ea, eb) = (ext[a], ext[b]);
             let near = ea.0 - gap < eb.1 && eb.0 - gap < ea.1 && ea.2 - gap < eb.3 && eb.2 - gap < ea.3;
-            if near && (s.items[a].pos[2] - s.items[b].pos[2]).abs() < 0.001 {
+            // (quads that would overlap share one whatever the depth: the
+            // front one's backdrop would hide the other's text)
+            if near && ((s.items[a].pos[2] - s.items[b].pos[2]).abs() < 0.001 || quads_overlap(&s.items[a], &s.items[b], fonts)) {
                 let (ra, rb) = (root(&mut group, a), root(&mut group, b));
                 group[ra] = rb;
             }
@@ -627,6 +752,22 @@ fn clusters(s: &Screen, fonts: &[(String, Option<BitmapFont>)]) -> Vec<Cluster> 
             c.rect = [c.rect[0].min(a[0]), c.rect[1].min(a[1]), c.rect[2].max(a[2]), c.rect[3].max(a[3])];
         }
         c.z = c.items.iter().map(|&k| s.items[k].pos[2]).sum::<f64>() / c.items.len() as f64;
+        // rpm-series segments within 3 cm (a bar beside the text), chained
+        let mut taken = vec![false; s.extra.len()];
+        loop {
+            let mut grew = false;
+            for (e, (r, z)) in s.extra.iter().enumerate() {
+                let g = 0.03;
+                if !taken[e] && (z - c.z).abs() < REACH && r[0] < c.rect[2] + g && r[2] > c.rect[0] - g && r[1] < c.rect[3] + g && r[3] > c.rect[1] - g {
+                    c.rect = [c.rect[0].min(r[0]), c.rect[1].min(r[1]), c.rect[2].max(r[2]), c.rect[3].max(r[3])];
+                    taken[e] = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
     }
     out
 }
@@ -650,16 +791,23 @@ struct Tri {
     detail: Option<[f32; 3]>,
     /// under a sweeping needle: (sweep, corners in AC1 world)
     sweep: Option<(usize, [[f64; 3]; 3])>,
+    /// a bar segment: (its value, node index in `snames`)
+    ser: Option<(f64, usize)>,
+    /// left out of this raster
+    hide: bool,
 }
 
 /// The AC1 screen surface under a cluster: the front-most surface facing
 /// the driver within REACH of the cluster's depth (and what lies within
 /// 8 mm of it), its diffuse texture
 /// resampled over the cluster rectangle (`rect`, the null's u / v metres).
-fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live: &std::collections::HashSet<String>, sweeps: &[Sweep], s: &Screen, rect: [f64; 4], z: f64,
+#[allow(clippy::too_many_arguments)]
+fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live: &std::collections::HashSet<String>,
+            series: &std::collections::HashMap<String, (&'static str, f32)>, sweeps: &[Sweep], s: &Screen, rect: [f64; 4], z: f64,
             cache: &mut Vec<(String, Option<crate::io::texture::Image>)>) -> Option<Backdrop> {
     let Some(inv) = frame::inv(&s.ac1_world) else { return None };
     let mut tris: Vec<Tri> = Vec::new();
+    let mut snames: Vec<(String, &'static str)> = Vec::new();
     let (x0, x1, y0, y1) = (-rect[2], -rect[0], -rect[3], -rect[1]);
     for i in insts {
         let Some(mat) = k.materials.get(i.material) else { continue };
@@ -669,8 +817,14 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
         if sh.contains("glass") || sh.contains("windscreen") || mat.name.to_lowercase().contains("glass") {
             continue;
         }
-        let decal = mat.blend_mode != 0 || mat.alpha_tested;
-        let is_live = i.path.to_lowercase().split('/').any(|c| live.contains(c));
+        let node = i.node.to_lowercase();
+        let ser = series.get(&node).map(|(ch, v)| {
+            if !snames.iter().any(|n| n.0 == node) {
+                snames.push((node.clone(), *ch));
+            }
+            (*v as f64, snames.iter().position(|n| n.0 == node).unwrap_or(0))
+        });
+        let is_live = ser.is_none() && i.path.to_lowercase().split('/').any(|c| live.contains(c));
         let sw = sweeps.iter().position(|w| i.path.to_lowercase().split('/').any(|c| c == w.obj));
         let gain = surface_gain(mat);
         let m = frame::mul(&i.world, &inv);
@@ -691,9 +845,14 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
                 cache.len() - 1
             }
         };
-        if cache[ti].1.is_none() {
-            continue;
-        }
+        let Some(img) = cache[ti].1.as_ref() else { continue };
+        // a blended material over an opaque texture is an opaque surface, as
+        // the material stage makes it (aw_nissan_silvia_specr_sp_alt's gauge
+        // faces: blend mode 1, alpha 1 all over, around its LCDs); so is a
+        // multimap, whose alpha is its detail mask (bmw_m3_gt2's LCD panel:
+        // blend mode 1, alpha 0 all over)
+        let multimap = mat.texture("txDetail").is_some() && crate::car::materials::uses_detail(mat);
+        let decal = !multimap && (mat.alpha_tested || (mat.blend_mode != 0 && crate::car::materials::mean(img)[3] < 0.98));
         // AC1 multimap: colour = diffuse x lerp(detail, 1, diffuse alpha)
         // (materials::albedo); a tiled detail averages out at screen scale.
         // ks_ferrari_sf70h's wheel housing is a light grey atlas texel over a
@@ -737,14 +896,14 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
                 let q = i.mesh.position(v);
                 frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64])
             })));
-            tris.push(Tri { p: p.map(|q| [q[0], q[1]]), z: p.map(|q| q[2]), uv: ix.map(|v| i.mesh.uv(v)), tex: ti, gain, decal, live: is_live, detail, sweep });
+            tris.push(Tri { p: p.map(|q| [q[0], q[1]]), z: p.map(|q| q[2]), uv: ix.map(|v| i.mesh.uv(v)), tex: ti, gain, decal, live: is_live, detail, sweep, ser, hide: ser.is_some() });
         }
     }
     // the screen: the front-most opaque surface under the rect's centre
     // (ks_ferrari_488_gt3's LCD is 1-2 cm behind its DISPLAY_DATA null),
     // and what lies within 8 mm of its depth
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-    let zs = tris.iter().filter(|t| !t.decal && !t.live).filter_map(|t| {
+    let zs = tris.iter().filter(|t| !t.decal && !t.live && t.ser.is_none()).filter_map(|t| {
         let [a, b, c] = t.p;
         let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
         if d.abs() < 1e-14 {
@@ -756,7 +915,10 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
         (l0 >= -1e-6 && l1 >= -1e-6 && l2 >= -1e-6).then(|| l0 * t.z[0] + l1 * t.z[1] + l2 * t.z[2])
     }).fold(f64::MAX, f64::min);
     let zs = if zs == f64::MAX { z } else { zs };
-    tris.retain(|t| t.z.iter().all(|q| (q - zs).abs() < 0.008));
+    // (by the depth under each texel: a tilted gauge face around an LCD,
+    // aw_nissan_silvia_specr_sp_alt's, has corners 2 cm off the screen)
+    let mut win = (zs - 0.008, zs + 0.008);
+    tris.retain(|t| t.z.iter().any(|q| *q > win.0) && t.z.iter().any(|q| *q < win.1));
     // live parts between the screen and the text plane (ks_ferrari_488_gt3's
     // shift lights, ks_lamborghini_aventador_sv's rpm needle and bar arc):
     // the quad goes just behind one of them and only what lies behind the
@@ -769,7 +931,7 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
         for gy in 0..16 {
             for gx in 0..16 {
                 let (x, y) = (x0 + (gx as f64 + 0.5) / 16.0 * (x1 - x0), y0 + (gy as f64 + 0.5) / 16.0 * (y1 - y0));
-                if tris.iter().any(|t| !t.live && t.z.iter().any(|q| *q <= qz) && inside(t.p, x, y)) {
+                if tris.iter().any(|t| !t.live && t.ser.is_none() && t.z.iter().any(|q| *q <= qz) && inside(t.p, x, y)) {
                     hit += 1;
                 }
             }
@@ -785,7 +947,8 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
     // live or not (ks_ferrari_sf70h's shift lights reach into its screen
     // rect; left out, the bake showed the grey housing behind them)
     if let Some(qz) = quad_z {
-        tris.retain(|t| t.z.iter().all(|q| *q > qz));
+        win.0 = win.0.max(qz);
+        tris.retain(|t| t.z.iter().any(|q| *q > qz));
     }
     if tris.is_empty() {
         return None;
@@ -816,7 +979,7 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
     let lows: Vec<(usize, f64)> = active.iter().map(|&wi| (wi, sweeps[wi].lut[0].0)).collect();
     pose(&mut tris, &lows);
     let mut per_tex: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    let (rgba, hit) = raster(&tris, cache, rect, w, h, Some(&mut per_tex));
+    let (rgba, hit) = raster(&tris, cache, rect, w, h, win, Some(&mut per_tex));
     if hit * 2 < (w * h) as usize {
         return None;
     }
@@ -832,48 +995,92 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
         for k in 1..=SWEEP_STEPS {
             let v = lo + (hi - lo) * k as f64 / SWEEP_STEPS as f64;
             pose(&mut tris, &[(wi, v)]);
-            let (mut cur, _) = raster(&tris, cache, rect, w, h, None);
+            let (mut cur, _) = raster(&tris, cache, rect, w, h, win, None);
             fill_holes(&mut cur, w, h);
-            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
-            for y in 0..h {
-                for x in 0..w {
-                    let o = ((y * w + x) * 4) as usize;
-                    if (0..3).any(|j| (cur[o + j] as i32 - prev[o + j] as i32).abs() > 2) {
-                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-                    }
-                }
-            }
-            if x0 <= x1 {
-                // at least 4 x 4 texels (a block-compressed texture)
-                let (x0, y0) = (x0.min(w.saturating_sub(4)), y0.min(h.saturating_sub(4)));
-                let (x1, y1) = ((x1 + 1).max(x0 + 4).min(w), (y1 + 1).max(y0 + 4).min(h));
-                let mut px = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
-                for y in y0..y1 {
-                    let o = ((y * w + x0) * 4) as usize;
-                    px.extend_from_slice(&cur[o..o + ((x1 - x0) * 4) as usize]);
-                }
-                steps.push(Step { channel: sw.channel, value: v, x: x0, y: y0, w: x1 - x0, h: y1 - y0, rgba: px });
+            if let Some(st) = changed(&prev, &cur, w, h, sw.channel, v) {
+                steps.push(st);
             }
             prev = cur;
         }
         pose(&mut tris, &[(wi, lo)]);
     }
+    // bar segments (hidden in the rest bake): shown from their
+    // value up, per binding at most SWEEP_STEPS steps (neighbours share one)
+    let mut ser_used: Vec<String> = Vec::new();
+    for t in &tris {
+        if let Some((_, n)) = t.ser {
+            if !ser_used.contains(&snames[n].0) {
+                ser_used.push(snames[n].0.clone());
+            }
+        }
+    }
+    let mut chans: Vec<&'static str> = snames.iter().map(|n| n.1).collect();
+    chans.sort();
+    chans.dedup();
+    for ch in chans {
+        let mut vals: Vec<f64> = tris.iter().filter_map(|t| t.ser.filter(|s| snames[s.1].1 == ch).map(|s| s.0)).collect();
+        vals.sort_by(f64::total_cmp);
+        vals.dedup();
+        if vals.is_empty() {
+            continue;
+        }
+        let mut prev = rgba.clone();
+        for g in vals.chunks(vals.len().div_ceil(SWEEP_STEPS)) {
+            let last = g[g.len() - 1];
+            for t in tris.iter_mut() {
+                if let Some((v, n)) = t.ser {
+                    t.hide = snames[n].1 != ch || v > last;
+                }
+            }
+            let (mut cur, _) = raster(&tris, cache, rect, w, h, win, None);
+            fill_holes(&mut cur, w, h);
+            if let Some(st) = changed(&prev, &cur, w, h, ch, g[0]) {
+                steps.push(st);
+            }
+            prev = cur;
+        }
+    }
     Some(Backdrop { screen: 0, rect, w, h, rgba, cover: hit as f32 / (w * h) as f32,
-        texs: per_tex.keys().copied().collect(), quad_z, steps })
+        texs: per_tex.keys().copied().collect(), quad_z, series: ser_used, steps })
+}
+
+/// The patch of `cur` that differs from `prev`, as a step shown from `value`.
+fn changed(prev: &[u8], cur: &[u8], w: u32, h: u32, channel: &'static str, value: f64) -> Option<Step> {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            let o = ((y * w + x) * 4) as usize;
+            if (0..3).any(|j| (cur[o + j] as i32 - prev[o + j] as i32).abs() > 2) {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+    }
+    if x0 > x1 {
+        return None;
+    }
+    // at least 4 x 4 texels (a block-compressed texture)
+    let (x0, y0) = (x0.min(w.saturating_sub(4)), y0.min(h.saturating_sub(4)));
+    let (x1, y1) = ((x1 + 1).max(x0 + 4).min(w), (y1 + 1).max(y0 + 4).min(h));
+    let mut px = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+    for y in y0..y1 {
+        let o = ((y * w + x0) * 4) as usize;
+        px.extend_from_slice(&cur[o..o + ((x1 - x0) * 4) as usize]);
+    }
+    Some(Step { channel, value, x: x0, y: y0, w: x1 - x0, h: y1 - y0, rgba: px })
 }
 
 /// Shade the backdrop texels: per texel the front-most opaque triangle
 /// (smallest z, towards the driver) is the picture, decals in front blend
 /// over. Returns the RGBA (alpha 0 where nothing covers) and the covered
 /// count.
-fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], rect: [f64; 4], w: u32, h: u32,
+fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], rect: [f64; 4], w: u32, h: u32, win: (f64, f64),
                       mut per_tex: Option<&mut std::collections::HashMap<usize, usize>>) -> (Vec<u8>, usize) {
     // the triangles binned into 8 x 8 texel cells
     const CELL: u32 = 8;
     let (gw, gh) = ((w + CELL - 1) / CELL, (h + CELL - 1) / CELL);
     let mut grid: Vec<Vec<usize>> = vec![Vec::new(); (gw * gh) as usize];
     let to_px = |x: f64, y: f64| ((-x - rect[0]) / (rect[2] - rect[0]) * w as f64 - 0.5, (-y - rect[1]) / (rect[3] - rect[1]) * h as f64 - 0.5);
-    for (k, t) in tris.iter().enumerate() {
+    for (k, t) in tris.iter().enumerate().filter(|(_, t)| !t.hide) {
         let c = t.p.map(|p| to_px(p[0], p[1]));
         let fx0 = c.iter().map(|p| p.0).fold(f64::MAX, f64::min).floor().max(0.0);
         let fx1 = c.iter().map(|p| p.0).fold(f64::MIN, f64::max).ceil().min(w as f64 - 1.0);
@@ -911,6 +1118,9 @@ fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], r
                 }
                 let (z, uv) = (t.z, t.uv);
                 let tz = l0 * z[0] + l1 * z[1] + l2 * z[2];
+                if tz <= win.0 || tz >= win.1 {
+                    continue;
+                }
                 let uv = [
                     (l0 as f32) * uv[0][0] + (l1 as f32) * uv[1][0] + (l2 as f32) * uv[2][0],
                     (l0 as f32) * uv[0][1] + (l1 as f32) * uv[1][1] + (l2 as f32) * uv[2][1],
@@ -971,10 +1181,11 @@ const REACH: f64 = 0.03;
 
 /// OURS: the share of an AC1 surface's ksEmissive the baked page carries.
 /// The page is shown at the display gain, the same surface as a backlit
-/// interior mesh at the interior emissive gain (evoview: 0.6 / 1.4); at
-/// the full ksEmissive the ks_lamborghini_aventador_sv screen (2.2) baked
-/// clipped and came out a lighter yellow than the converted meshes around it.
-const PAGE_EMISSIVE: f32 = 0.43;
+/// interior mesh at the interior emissive gain (evoview: 0.6 / 1.4) and
+/// the mesh's ksEmissive scale (materials::EMISSIVE_SCALE); at the full
+/// ksEmissive the ks_lamborghini_aventador_sv screen (2.2) baked clipped and
+/// came out a lighter yellow than the converted meshes around it.
+const PAGE_EMISSIVE: f32 = 0.43 * crate::car::materials::EMISSIVE_SCALE;
 
 /// How bright an AC1 screen surface looks, per channel, as a linear factor
 /// on its texture: its own emission plus ambient + diffuse under a
@@ -1055,6 +1266,8 @@ fn binding(it: &Item) -> (String, String) {
             if it.units == "MPH" { (format!("({m}.display_speed_kmh / 1.609344).toFixed({d})"), zero(d)) } else { (fixed("display_speed_kmh", d), zero(d)) }
         }
         "RPM" => (fixed("rpm", 0), "0".into()),
+        // the highest rpm this session (ks_mazda_787b's left LCD)
+        "MAX_RPM" => (format!("CarDisplay.ac1MaxRpm({m}.rpm)"), "0".into()),
         "WATER_TEMP" => (fixed("water_temperature_c", dec(0)), zero(dec(0))),
         "OIL_TEMP" => (fixed("oil_temperature", dec(0)), zero(dec(0))),
         "AMBIENT_TEMP" => (fixed("air_temperature_c", dec(0)), zero(dec(0))),
@@ -1225,6 +1438,21 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
             let (x, y) = ((e.0 - r[0]) * ppm, (e.2 - r[1]) * ppm);
             let id = format!("i{n}");
             n += 1;
+            if it.kind == "GEAR_TX" {
+                // one picture per gear, shown while gear_int (R = 0, N = 1,
+                // 1st = 2: AC1's TRIGGER) is its own: a bound width, as the
+                // bars (ks_lamborghini_huracan_performante's gear)
+                let (w, h) = (it.wh[0] * ppm, it.wh[1] * ppm);
+                let img = it.textures[0].as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::io::texture::decode_any(&b).ok());
+                if let Some(b) = img {
+                    let name = format!("images/ac1_{id}_gear.texture");
+                    css.push_str(&format!("#{id} {{ position: absolute; left: {x:.0}px; top: {y:.0}px; width: 0px; height: {h:.0}px; overflow: hidden; background-image: url('{name}'); background-size: {w:.0}px {h:.0}px; background-repeat: no-repeat; }}\n"));
+                    images.push((name, b));
+                    let g = "{{ModelCurrentCar}}.gear_int";
+                    html.push_str(&format!("        <div id=\"{id}\" data-bind-style-width=\"ksUI.clamp(1 - ({g} - {t}) * ({g} - {t}), 0, 1) * {w:.0}\"></div>\n", t = it.trigger));
+                }
+                continue;
+            }
             if it.kind == "RPM_GRAPH" {
                 let (w, h) = (it.wh[0] * ppm, it.wh[1] * ppm);
                 let mut st = format!("left: {x:.0}px; top: {y:.0}px; width: {w:.0}px; height: {h:.0}px;");
@@ -1235,7 +1463,15 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
                     images.push((name, b));
                 }
                 let top = match img(&it.textures[1]) {
-                    Some(t) => {
+                    Some(mut t) => {
+                        // AC1 tints the fill by COLOR x INTENSITY (the base
+                        // is drawn as it is): hd_viper_tt_drift's white
+                        // display.png at 10,10,10 x 3 is a dark bar
+                        for px in t.px.chunks_exact_mut(4) {
+                            for (j, c) in px.iter_mut().take(3).enumerate() {
+                                *c = (*c as f32 * it.colour[j].clamp(0.0, 1.0)).round() as u8;
+                            }
+                        }
                         let name = format!("images/ac1_{id}_top.texture");
                         images.push((name.clone(), t));
                         format!("background-image: url('{name}'); background-size: {w:.0}px {h:.0}px;")
@@ -1275,6 +1511,7 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
     js.push_str("    ac1Pad: (x) => (x < 10 ? \"0\" : \"\") + x,\n\n");
     js.push_str("    ac1Time: (ms) => {\n        if (!(ms > 0)) {\n            return \"-:--.---\";\n        }\n        const t = Math.floor(ms);\n        const s = Math.floor(t / 1000) % 60;\n        const f = t % 1000;\n        return Math.floor(t / 60000) + \":\" + CarDisplay.ac1Pad(s) + \".\" + (f < 100 ? \"0\" : \"\") + CarDisplay.ac1Pad(f);\n    },\n\n");
     js.push_str("    ac1Clock: (c) => CarDisplay.ac1Pad(c.time_of_day_hours) + \":\" + CarDisplay.ac1Pad(c.time_of_day_minutes),\n\n");
+    js.push_str("    ac1Max: 0,\n\n    ac1MaxRpm: (r) => {\n        CarDisplay.ac1Max = Math.max(CarDisplay.ac1Max, Number.isFinite(r) ? r : 0);\n        return CarDisplay.ac1Max.toFixed(0);\n    },\n\n");
     js.push_str("    ac1Signed: (v, d, sign) => {\n        const x = Number.isFinite(v) ? v : 0;\n        return (sign && x >= 0 ? \"+\" : \"\") + x.toFixed(d);\n    },\n\n");
     js.push_str("    process: (cardata) => {\n        if (!COMMON.process(cardata)) {\n            return;\n        }\n");
     js.push_str("        document.body.classList.toggle(\"ac1-gear-hi\", cardata.rpm >= AC1_GEAR_HI);\n    }\n}\n");
@@ -1454,7 +1691,7 @@ mod tests {
     fn item(k: &str, x: f64, colour: [f32; 3]) -> Item {
         Item { kind: k.into(), pos: [x, 0.0, 0.0], size: 0.01, colour, font: "digital_big".into(), align: "CENTER".into(), text: String::new(),
             prefix: String::new(), postfix: String::new(), decimals: None, units: String::new(), tyre: 0, axis: String::new(), addsign: false,
-            colour2: None, wh: [0.1, 0.02], rpm_min: 0.0, rpm_max: 8000.0, textures: [None, None] }
+            colour2: None, wh: [0.1, 0.02], rpm_min: 0.0, rpm_max: 8000.0, textures: [None, None], trigger: 0 }
     }
 
     #[test]
@@ -1465,9 +1702,22 @@ mod tests {
     }
 
     #[test]
+    fn a_cluster_takes_in_a_bar_beside_it() {
+        let mut s = Screen { parent: "D".into(), world: frame::I4, ac1_world: frame::I4, steer: false,
+            items: vec![item("GEAR", 0.0, [1.0; 3])], join: false, area: None, extra: Vec::new() };
+        let r0 = clusters(&s, &[])[0].rect;
+        // a segment 2 cm left of the text, a second 1.5 cm past it (chained),
+        // one 20 cm away and one far behind the screen
+        s.extra = vec![([r0[0] - 0.025, r0[1], r0[0] - 0.02, r0[3]], 0.0), ([r0[0] - 0.045, r0[1], r0[0] - 0.04, r0[3]], 0.0),
+            ([r0[2] + 0.2, r0[1], r0[2] + 0.21, r0[3]], 0.0), ([r0[2] + 0.01, r0[1], r0[2] + 0.02, r0[3]], 0.2)];
+        let r = clusters(&s, &[])[0].rect;
+        assert!((r[0] - (r0[0] - 0.045)).abs() < 1e-9 && r[2] == r0[2] && r[1] == r0[1] && r[3] == r0[3], "{r0:?} -> {r:?}");
+    }
+
+    #[test]
     fn a_joined_screen_is_one_cluster() {
         let mut s = Screen { parent: "D".into(), world: frame::I4, ac1_world: frame::I4, steer: false,
-            items: vec![item("GEAR", 0.0, [1.0; 3]), item("SPEED", 0.2, [1.0; 3])], join: false, area: None };
+            items: vec![item("GEAR", 0.0, [1.0; 3]), item("SPEED", 0.2, [1.0; 3])], join: false, area: None, extra: Vec::new() };
         assert_eq!(clusters(&s, &[]).len(), 2);
         s.join = true;
         let c = clusters(&s, &[]);
@@ -1478,8 +1728,8 @@ mod tests {
     #[test]
     fn page_binds_speed_gear_rpm() {
         let s = Screen { parent: "DISPLAY_DATA".into(), world: frame::I4, ac1_world: frame::I4, steer: false,
-            items: vec![item("GEAR", 0.0, [1.0; 3]), item("SPEED", 0.03, [1.0; 3]), item("RPM", -0.03, [0.04, 0.04, 0.04])], join: false, area: None };
-        let p = DisplayPlan { screens: vec![s], template: None, limiter: 7000.0, notes: vec![], fonts: vec![], backdrops: vec![] };
+            items: vec![item("GEAR", 0.0, [1.0; 3]), item("SPEED", 0.03, [1.0; 3]), item("RPM", -0.03, [0.04, 0.04, 0.04])], join: false, area: None, extra: Vec::new() };
+        let p = DisplayPlan { screens: vec![s], template: None, limiter: 7000.0, notes: vec![], fonts: vec![], backdrops: vec![], series_used: Default::default() };
         let pg = page(&p).unwrap();
         assert!(pg.html.contains(".gear") && pg.html.contains("display_speed_kmh") && pg.html.contains(".rpm"));
         // dark text stays dark (an LCD's)

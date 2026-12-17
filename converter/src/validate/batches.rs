@@ -201,8 +201,14 @@ pub fn check(id: &str, own: &[String], get: &dyn Fn(&str) -> Option<Vec<u8>>, r:
                 // them; ks_alfa_romeo_75_turbo_evo 79 %, its rear drums on the body)
                 let total: usize = b.bones.values().sum();
                 let on_disc: usize = b.bones.iter().filter(|(n, _)| n.to_ascii_uppercase().starts_with("DISC_")).map(|(_, c)| c).sum();
-                if total > 0 && on_disc * 2 < total {
-                    r.err(format!("exterior: EXT_DISC has {on_disc} of {total} vertices on DISC_xx bones ({:?}) - the discs do not turn or steer with the wheels (stock: on DISC_xx)", b.bones));
+                // Inboard brakes (ks_ferrari_312_67's rears sit on the
+                // gearbox, under TRANSMISSION_x in the AC1 model, not under
+                // HUB_xx) belong on the body: an error only when no disc rides
+                // a DISC_xx bone at all.
+                if total > 0 && on_disc == 0 {
+                    r.err(format!("exterior: EXT_DISC has none of its {total} vertices on DISC_xx bones ({:?}) - the discs do not turn or steer with the wheels (stock: on DISC_xx)", b.bones));
+                } else if total > 0 && on_disc * 2 < total {
+                    r.warn(format!("exterior: EXT_DISC has {on_disc} of {total} vertices on DISC_xx bones ({:?}) - the rest stay on the body (inboard brakes?)", b.bones));
                 }
                 if let Some(uv) = b.uv {
                     if uv[0] < -0.02 || uv[1] < -0.02 || uv[2] > 1.02 || uv[3] > 1.02 {

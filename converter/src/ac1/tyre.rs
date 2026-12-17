@@ -59,10 +59,13 @@ pub struct Ac1Tyre {
     pub shape: Shape,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Law {
     Power { d: f64, ls: f64, fz0: f64 },
     Linear { d0: f64, d1: f64 },
+    /// CSP's DY_CURVE / DX_CURVE: peak mu against load (N), for files whose
+    /// DY_REF / DX_REF are zero (ma_t180_augury, ohyeah2389_t180_mach6)
+    Curve(Vec<(f64, f64)>),
 }
 
 impl Law {
@@ -70,6 +73,7 @@ impl Law {
         match *self {
             Law::Power { d, ls, fz0 } => d * (fz.max(1.0) / fz0).powf(ls - 1.0),
             Law::Linear { d0, d1 } => (d0 + d1 * fz / 1000.0).max(0.05),
+            Law::Curve(ref l) => crate::ac1::ini::lut_at(l, fz.max(1.0)).unwrap_or(1.0).max(0.05),
         }
     }
 }
@@ -110,6 +114,20 @@ impl Ac1Tyre {
             keys: t.section(sec).map(|s| s.keys().cloned().collect()).unwrap_or_default(),
             shape: Shape::default(),
         })
+    }
+
+    /// A DY_CURVE / DX_CURVE (CSP: peak mu by load) stands in for a power
+    /// law whose DY_REF / DX_REF is zero: with D = 0 the fit divided by a
+    /// zero force and wrote NaN into the .tyre (game-check "phys-nan").
+    pub fn with_curves(mut self, dy: Vec<(f64, f64)>, dx: Vec<(f64, f64)>) -> Ac1Tyre {
+        let flat = |l: &Law, fz0: f64| l.mu(fz0) <= 0.05 + 1e-9;
+        if dy.len() >= 2 && flat(&self.dy, self.fz0) {
+            self.dy = Law::Curve(dy);
+        }
+        if dx.len() >= 2 && flat(&self.dx, self.fz0) {
+            self.dx = Law::Curve(dx);
+        }
+        self
     }
 
     /// Peak slip angle (deg) at load.
@@ -197,5 +215,18 @@ mod tests {
         let t = miata();
         let peak = |s: f64| (1..400).map(|i| t.force(1761.0, 0.0, s * i as f64 * 0.001, 20.0).1.abs()).fold(0.0, f64::max);
         assert!((peak(-1.0) / peak(1.0) - 1.02).abs() < 1e-3);
+    }
+
+    #[test]
+    fn zero_dy_ref_takes_the_mu_curve() {
+        // CSP-era file: DY_REF / DX_REF 0 with FZ0, the grip in DY_CURVE
+        let ini = crate::ac1::ini::parse("[FRONT]\nRADIUS=0.395\nWIDTH=0.45\nFZ0=3000\nDY_REF=0\nDX_REF=0\nLS_EXPY=0\nLS_EXPX=0\nFRICTION_LIMIT_ANGLE=9.5\n");
+        let c = vec![(1000.0, 2.0), (3000.0, 1.835)];
+        let t = Ac1Tyre::read(&ini, "FRONT", 3000.0).unwrap().with_curves(c.clone(), c);
+        let (fy, fx) = t.force(3000.0, 9.5f64.to_radians(), 0.0, 20.0);
+        assert!(fy.is_finite() && (fy / 3000.0 - 1.835).abs() < 1e-3, "{fy}");
+        assert!(fx.is_finite());
+        // a real DY_REF keeps its power law
+        assert!(matches!(miata().with_curves(vec![(0.0, 9.0), (1.0, 9.0)], vec![]).dy, Law::Power { .. }));
     }
 }

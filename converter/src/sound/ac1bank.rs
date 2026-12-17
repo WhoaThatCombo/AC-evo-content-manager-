@@ -550,7 +550,8 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
 /// curves replace the volume and nothing else applies it: the volume goes onto the first volume
 /// curve, or doubles where nothing automates it.
 fn fold_base_volume(bk: &mut Bank) {
-    let mut edits: Vec<(Guid, Guid, f32)> = Vec::new();
+    let mut edits: Vec<(Guid, Guid, f32, Guid)> = Vec::new();
+    let mut over: Vec<(Guid, f32)> = Vec::new();
     for ins in bk.instruments.values_mut() {
         let i = match ins {
             Instrument::Wave { inst, .. } | Instrument::Multi { inst, .. } | Instrument::Scatter { inst, .. } => inst,
@@ -559,27 +560,76 @@ fn fold_base_volume(bk: &mut Bank) {
             continue;
         }
         match i.props.iter().find(|p| p.index == 0 && !p.curves.is_empty()) {
-            Some(p) => edits.push((p.curves[0], p.map, i.volume)),
-            None => i.volume = (2.0 * i.volume).max(-80.0),
+            Some(p) => edits.push((p.curves[0], p.map, i.volume, i.bus)),
+            None => {
+                let v = (2.0 * i.volume).max(-80.0);
+                i.volume = v.min(VOLUME_MAX);
+                if v > VOLUME_MAX {
+                    over.push((i.bus, v - VOLUME_MAX));
+                }
+            }
         }
     }
     let mut done = std::collections::HashSet::new();
-    for (c, map, v) in edits {
+    for (c, map, v, bus) in edits {
         // (a curve shared by several instruments is folded once)
         if !done.insert(c) {
             continue;
         }
-        let m = bk.maps.get(&map).cloned();
-        let Some(cv) = bk.curves.get_mut(&c) else { continue };
-        for p in cv.pts.iter_mut() {
-            p.1 = match &m {
-                Some(m) if m.len() >= 2 && m.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 > w[0].1) => {
-                    unmap_pts(m, (map_pts(m, p.1) + v).max(m[0].1))
-                }
-                _ => db_fader((fader_db(p.1) + v).max(-80.0)),
-            };
+        let top = shift_curve(bk, c, map, v);
+        if top > VOLUME_MAX {
+            shift_curve(bk, c, map, VOLUME_MAX - top);
+            over.push((bus, top - VOLUME_MAX));
         }
     }
+    // The 2.03 runtime caps an instrument's volume (and a volume curve's points) at +10 dB (the
+    // Maserati 250F's transmission, +10 dB in 1.08 and so +20 dB, plays the same at +10 and +20 in
+    // 2.03): what is over goes onto the instrument's bus when nothing else plays through it.
+    for (bus, x) in over {
+        let shared = bk.instruments.values().filter(|ins| match ins {
+            Instrument::Wave { inst, .. } | Instrument::Multi { inst, .. } | Instrument::Scatter { inst, .. } => inst.bus == bus,
+        }).count() > 1;
+        let curve = bk.buses.get(&bus).and_then(|b| b.props.iter().find(|p| p.index == 0 && !p.curves.is_empty()).map(|p| (p.curves[0], p.map)));
+        let left = match (bk.buses.contains_key(&bus) && !shared, curve) {
+            (false, _) => x,
+            (true, Some((c, map))) => (shift_curve(bk, c, map, x) - VOLUME_MAX).max(0.0),
+            (true, None) => {
+                let b = bk.buses.get_mut(&bus).unwrap();
+                let v = b.volume + x;
+                b.volume = v.min(VOLUME_MAX);
+                (v - VOLUME_MAX).max(0.0)
+            }
+        };
+        if left > 0.05 {
+            bk.notes.push(format!("an instrument's volume is {left:.1} dB over what 2.03 plays (+{VOLUME_MAX} dB)"));
+        }
+    }
+}
+
+/// The 2.03 runtime's ceiling on an instrument's or a bus's volume (dB).
+const VOLUME_MAX: f32 = 10.0;
+
+/// Adds `v` dB to every point of a volume curve (on its mapping, or Studio's fader); returns the curve's loudest point (dB).
+fn shift_curve(bk: &mut Bank, c: Guid, map: Guid, v: f32) -> f32 {
+    let m = bk.maps.get(&map).cloned().filter(|m| m.len() >= 2 && m.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 > w[0].1));
+    let Some(cv) = bk.curves.get_mut(&c) else { return f32::MIN };
+    let mut top = f32::MIN;
+    for p in cv.pts.iter_mut() {
+        let db = match &m {
+            Some(m) => {
+                let d = (map_pts(m, p.1) + v).max(m[0].1);
+                p.1 = unmap_pts(m, d);
+                d
+            }
+            None => {
+                let d = (fader_db(p.1) + v).max(-80.0);
+                p.1 = db_fader(d);
+                d
+            }
+        };
+        top = top.max(db);
+    }
+    top
 }
 
 /// Mapping position -> value (piecewise linear over the MAP points, held at the ends below, extended above).

@@ -338,11 +338,28 @@ pub fn car_specs(dir: &std::path::Path, data: &BTreeMap<String, String>, notes: 
     let mut out = specs(&ai, data, notes);
     let folder = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     if let Some((_, secs)) = crate::car::fx::csp_config_at(dir, &folder) {
-        let csp = csp_specs(&secs, data, notes);
+        let mut csp = csp_specs(&secs, data, notes);
+        placeholder_base(&out, &mut csp);
         out.retain(|a| !csp.iter().any(|c| c.object.eq_ignore_ascii_case(&a.object)));
         out.extend(csp);
     }
     out
+}
+
+/// A CSP indicator on a PLACE_HOLDER node turns it from where AC1 parked
+/// it (ZERO), not from the modelled pose: the CSP configs of 11 Kunos cars
+/// put value 0 at minus the placeholder's ZERO (ks_mazda_miata ARROW_OIL
+/// ZERO 53, CSP 0 bar = -53 | 6 bar = 30; ks_ford_gt40 177 / -175;
+/// ks_nissan_skyline_r34 -64 / 61), and AC1 renders of ks_mazda_miata and
+/// ks_toyota_ae86 show the modelled pose on the dial's zero mark and ZERO
+/// on a running reading. So the ZERO is added to the CSP degrees.
+fn placeholder_base(ac1: &[NeedleSpec], csp: &mut [NeedleSpec]) {
+    for c in csp.iter_mut() {
+        let Some(z) = ac1.iter().find(|a| a.field == 12 && a.object.eq_ignore_ascii_case(&c.object)).and_then(|a| a.lut.last()).map(|p| p.1) else { continue };
+        for p in c.lut.iter_mut() {
+            p.1 += z;
+        }
+    }
 }
 
 /// The `.caranalogicsystem` bytes (fields in number order, like stock).
@@ -407,6 +424,20 @@ mod tests {
         assert_eq!(i.str(1).as_deref(), Some("AC1_ARROW_RPM_I"));
         assert_eq!(i.varint(2), Some(2));
         assert_eq!(i.subs(3).len(), 3);
+    }
+
+    #[test]
+    fn csp_on_a_placeholder_turns_from_zero() {
+        let ai = ini::parse("[PLACE_HOLDER_0]\nOBJECT_NAME=ARROW_OIL\nZERO=53\nSTEP=-1.77\n[RPM_INDICATOR]\nOBJECT_NAME=ARROW_RPM\nLUT=(0=0|8000=268)\n");
+        let mut notes = Vec::new();
+        let ac1 = specs(&ai, &BTreeMap::new(), &mut notes);
+        let (mut c, _) = csp("[ANALOG_INDICATOR_0]\nINPUT=OIL_PRESSURE\nOBJECT_NAME=ARROW_OIL\nLUT=(| 0=-53| 2=-20| 6=30 |)\n[ANALOG_INDICATOR_1]\nINPUT=RPM\nOBJECT_NAME=ARROW_RPM\nLUT=(0=0|8000=270)\n", "");
+        placeholder_base(&ac1, &mut c);
+        let oil = c.iter().find(|n| n.object == "ARROW_OIL").unwrap();
+        assert_eq!(oil.lut.first().map(|p| p.1), Some(0.0));
+        assert_eq!(oil.lut.last().map(|p| p.1), Some(83.0));
+        // a live AC1 needle is replaced as it is
+        assert_eq!(c.iter().find(|n| n.object == "ARROW_RPM").unwrap().lut.last().map(|p| p.1), Some(270.0));
     }
 
     fn csp(text: &str, engine: &str) -> (Vec<NeedleSpec>, Vec<String>) {

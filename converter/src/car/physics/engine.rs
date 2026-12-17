@@ -49,8 +49,9 @@ struct Turbo {
 }
 
 impl Turbo {
-    /// Steady boost at full throttle and full lag settling.
-    fn boost(&self, rpm: f64) -> f64 {
+    /// Steady boost at full throttle and full lag settling, in `gear` (the
+    /// controllers' Gear input) when given, else at each stage's maximum.
+    fn boost(&self, rpm: f64, gear: Option<f64>) -> f64 {
         let spool = if self.ref_rpm > 0.0 { (rpm / self.ref_rpm).max(0.0).powf(self.gamma.max(0.1)).min(1.0) } else { 1.0 };
         let mut target = self.max_boost;
         if !self.stages.is_empty() {
@@ -59,6 +60,7 @@ impl Turbo {
                 let x = match s.input {
                     18 => pbx::lerp_lut(&s.lut, rpm),
                     2 => pbx::lerp_lut(&s.lut, 1.0),
+                    7 if gear.is_some() => pbx::lerp_lut(&s.lut, gear.unwrap_or(0.0)),
                     17 => s.lut.first().map(|p| p.1).unwrap_or(0.0),
                     _ => s.lut.iter().fold(0.0f64, |a, p| a.max(p.1)),
                 };
@@ -120,10 +122,17 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     c.d.limiter = limiter;
     c.d.turbo = !turbos.is_empty();
     c.d.turbo_adjustable = turbos.iter().any(|t| t.adjustable);
+    // A Gear (7) stage is evaluated per gear value: ks_ferrari_488_gtb has
+    // a turbo per gear (Mult 0.5 in its gear, 0 elsewhere), so only one
+    // boosts at a time; every stage at its maximum ran all 8 at once (1105 kW
+    // reported for a 492 kW car). The boost per rpm is the best gear's.
+    let by_gear = turbos.iter().any(|t| t.stages.iter().any(|s| s.input == 7));
+    let gears: Vec<Option<f64>> = if by_gear { (0..10).map(|g| Some(g as f64)).collect() } else { vec![None] };
     let mut boost = Vec::new();
     let mut r = 0.0;
     while r <= limiter + 1000.0 {
-        boost.push((r, turbos.iter().map(|t| t.boost(r)).sum::<f64>()));
+        let b = gears.iter().map(|&g| turbos.iter().map(|t| t.boost(r, g)).sum::<f64>()).fold(0.0f64, f64::max);
+        boost.push((r, b));
         r += 250.0;
     }
     c.d.boost = boost;

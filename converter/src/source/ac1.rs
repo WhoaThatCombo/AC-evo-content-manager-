@@ -97,13 +97,22 @@ fn axle(s: &Ini, sec: &str, frame: &Frame) -> Axle {
 
 /// The compounds of tyres.ini ([FRONT] / [REAR], [FRONT_1] / [REAR_1] ...),
 /// at most 16. `fz` = static wheel loads (FZ0 of the older files).
-pub fn compounds(t: &Ini, fz: [f64; 2]) -> Vec<Compound> {
+pub fn compounds(t: &Ini, fz: [f64; 2], luts: &dyn Fn(&str) -> Vec<(f64, f64)>) -> Vec<Compound> {
     let mut out = Vec::new();
     for k in 0..16 {
         let (sf, sr) = if k == 0 { ("FRONT".to_string(), "REAR".to_string()) } else { (format!("FRONT_{k}"), format!("REAR_{k}")) };
         let (Some(f), Some(r)) = (Ac1Tyre::read(t, &sf, fz[0]), Ac1Tyre::read(t, &sr, fz[1])) else { continue };
+        let curves = |a: Ac1Tyre, sec: &str| {
+            let l = |k: &str| t.get(sec, k).map(|v| luts(v)).unwrap_or_default();
+            a.with_curves(l("DY_CURVE"), l("DX_CURVE"))
+        };
+        let (f, r) = (curves(f, &sf), curves(r, &sr));
         let tyre = |a: Ac1Tyre, sec: &str| {
-            let law = match a.dy { crate::ac1::tyre::Law::Power { .. } => "DY_REF / FZ0 / LS_EXPY", _ => "DY0 + DY1 x Fz (no FZ0)" };
+            let law = match a.dy {
+                crate::ac1::tyre::Law::Power { .. } => "DY_REF / FZ0 / LS_EXPY",
+                crate::ac1::tyre::Law::Curve(_) => "DY_CURVE (mu by load; DY_REF is 0)",
+                _ => "DY0 + DY1 x Fz (no FZ0)",
+            };
             Tyre {
                 name: a.name.clone(),
                 short: a.short.clone(),
@@ -132,7 +141,7 @@ pub fn read(car: &Car, frame: &Frame) -> SourceCar {
     let ms = mass + fuel_kg;
     let fz = [ms * G * cg_front / 2.0, ms * G * (1.0 - cg_front) / 2.0];
     let t = car.ini("tyres.ini");
-    let compounds = compounds(t, fz);
+    let compounds = compounds(t, fz, &|v| lut(car, v));
     let default_compound = (t.num("COMPOUND_DEFAULT", "INDEX").unwrap_or(0.0).max(0.0) as usize).min(compounds.len().saturating_sub(1));
     // engine
     let ei = car.ini("engine.ini");
@@ -213,7 +222,7 @@ mod tests {
         }
         assert_eq!((a.spring, a.arb), (50000.0, 12000.0));
         let t = ini::parse("[FRONT]\nRADIUS=0.3\n[REAR]\nRADIUS=0.31\n[FRONT_1]\nRADIUS=0.3\n[REAR_1]\nRADIUS=0.31\n");
-        let c = compounds(&t, [3000.0, 3000.0]);
+        let c = compounds(&t, [3000.0, 3000.0], &|_| Vec::new());
         assert_eq!(c.len(), 2);
         assert!((c[1].tyres[1].radius - 0.31).abs() < 1e-9);
     }

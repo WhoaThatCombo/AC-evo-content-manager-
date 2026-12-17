@@ -168,7 +168,8 @@ names, padded so data starts 32-aligned. Sample order = AudioFile GUID order. Da
   it); rendercmp.py compares the sets of outputs over 5 renders.
 * Automation mappings are a fixed table (effects.rs `mapping`), filled from Studio builds: fader-domain volume/gain,
   pitch, startOffset, SFXReverb, Lowpass/LowpassSimple cutoff, Distortion level, ThreeEQ gains + lowCrossover, ParamEq
-  centre/gain, ChannelMix gains, spatialiser extent, event min/max distance. Anything else -> fallback.
+  centre/gain, ChannelMix gains, spatialiser extent, event min/max distance; ours: Highpass cutoff, Tremolo frequency.
+  Anything else -> fallback.
 * Unsupported -> fmodstudiocl fallback (any other writer error falls back too, logged as ERROR): see compile*.rs `unsupported(...)` (tempo scatterers, scatter distance,
   randomization, >2 trigger terms, other modulators/automation targets, multiple master banks, ...).
 
@@ -266,8 +267,15 @@ AC1's fmodstudio64.dll (1.08.12), which `tools/fmodrender.py --rt ac1` renders o
   (AC1's runtime against the same instruments in 2.03 with identical bus DSP, channel by channel: -7 dB without
   curves sounds at -14 dB; -8.5 dB with a distance curve from -8.5 dB at -17 dB). 2.03's curves replace the volume and
   nothing else applies it, so the reader adds the volume to the first volume curve, or doubles it without curves.
+  2.03 caps an instrument's volume (and a volume curve's points) at +10 dB (the Maserati 250F's transmission, +10 dB
+  in 1.08, so +20 dB, rendered the same at +10 and +20): the excess goes onto the instrument's bus (its first volume
+  curve where automated) when no other instrument plays through it, else it is noted.
 * "FMOD Tremolo" (plugin) = the built-in tremolo DSP 22 with the same 8 parameters; values outside 2.03's ranges are
-  held to them (the Hobson's 0.01 Hz -> 0.1 Hz).
+  held to them (the Hobson's 0.01 Hz -> 0.1 Hz). Its frequency automation (PROP 1000, a 3, the plugin's map: x -6 .. 4
+  = 0.01 .. 20 Hz, 1-2-5 steps) carries over on our own mapping (the same points from x -3 = 0.1 Hz, 2.03's minimum;
+  effects.rs): the Hobson's transmission rate by throttle (0.5 Hz closed -> 0.01, held 0.1, at full) plays in the game's
+  runtime (its tremolo group alone at a fixed speed, closed throttle: a 0.44 Hz envelope component of 2.9 dB p-p,
+  none before).
 * WAV: guid, {u32 FSB index, u32 sample index, u32}. SNDH: one (offset, size) per FSB5; banks can mix codecs
   (bdp_mazda_rx8: one Vorbis FSB5, one PCM16).
 
@@ -289,20 +297,25 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
 + `.strings.bank` (bank name = the car id; events `event:/evo_cars/<id>/<role>`), and the actor's audio slots
 (f103.f9: f1 event, f2 type, f6 bank) pointed at them.
 * Roles: engine_int / engine_ext / turbo / transmission whole; AC1 `limiter` merged into both engine events on the
-  game's `limiter` parameter [0.5, 1]; gearbox = AC1 `gear_int` (else `gear_ext`) with its `state` sheet split onto
+  game's `limiter` parameter [0.5, 1] (AC1 loops it on its timeline - 249 of 399 installed banks, 75 under 1 s, the
+  Kunos default 0.187 s - restarting a shorter sound each pass: a non-looping instrument at the loop start becomes a
+  scatterer spawning it once per period, one voice; a looping instrument played its sounds back to back, the 350Z's
+  ~78 ms pops at 12.9 a second where AC1's 0.102 s loop gives 10.0); gearbox = AC1 `gear_int` (else `gear_ext`) with its `state` sheet split onto
   `gear_up` / `gear_dn` [0.5, 1]; backfire = AC1 `backfire_ext` (else `_int`) on a `throttle_position` lift: with a
   sounds.ini [BACKFIRE], into [0, MAXGAS] between MINRPM and MAXRPM, the instruments' own probabilities, VOLUME_OUT as
   a gain (20 log10); without, [0, 0.25) above half the AC1 limiter rpm, 60 % of the time (OURS); persistent like the
   game's; horn on `horn_sound` = 1, looping, persistent. Silent AC1 events (no instruments, master <= -60 dB, or every
   top-level instrument at <= -60 dB without a volume curve - Kunos' muted horns) keep the game's.
-* Parameters (same units on stock events): rpms, throttle -> throttle_position, boost, bov, drivetrain_speed, speed,
-  brake -> brake_position, distance -> engine_distance, cone angle -> Event Cone Angle. Others stay the event's own.
+* Parameters: rpms, throttle -> throttle_position, boost, bov, drivetrain_speed, speed, brake -> brake_position,
+  distance -> engine_distance, cone angle -> Event Cone Angle. Others stay the event's own. drivetrain_speed changes
+  units: AC1 sends km/h (Kunos' sheets 0..350), the game the driven wheels' spin in rad/s (FMOD range 0..300).
 * Followers: an AC1 parameter with a seek speed (1.08 parameters are the event's own; the M3 G80's rpms 75000 /s) keeps
   it as a built-in parameter `ac1_<name>` (flags 16 - without, the runtime sets the cursor straight) whose cursor
   follows the game's parameter (PRPS PROP 2 curve, CTRL property 2, the curve on the driver's sheet CTRO in each event)
   through the seek modulator - the game's own throttle_position_dn_rate construction. The same carries boost's unit
   change: the game's boost is summed boost / the largest turbo cap (2 for a twin turbo), AC1's ends at 1 (Kunos' turbo
-  events span 0..1 or 1.5 whatever the bar). Not on backfire / gearbox / horn: AC1 starts those per pop or shift with
+  events span 0..1 or 1.5 whatever the bar), and drivetrain_speed's: AC1 = game x 3.6 x the driven wheels' radius
+  (tyres.ini, the default compound; 0.32 m without one). Not on backfire / gearbox / horn: AC1 starts those per pop or shift with
   the cursors at the current values (a seeking throttle played a lift's pop at full throttle's volume curve).
 * Pops and shifts (backfire / gearbox): AC1 starts a new instance of the event per pop or shift (sounds.ini
   [BACKFIRE] MAXGAS / MINRPM / MAXRPM / TRIGGERGAS gate it, VOLUME_OUT scales it), and every backfire bank of the test
@@ -318,6 +331,10 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
 * Autopitch off its sheet (AC1 banks pitch throttle-sheet instruments by rpm): INST keeps AC1's autopitch parameter;
   the Studio XML carries it as a `parameter` relationship on the AutopitchModulator (not Studio's).
 * Engines get a volume curve by rpm (-80 dB below 100 rpm, 0 dB from 300: AC1 sheets often start at 0 rpm) (OURS).
+  An automated bus volume ignores the bus's own value in 1.08 as in 2.03 (AC1's runtime plays the M3 G80's automated
+  engine_int master the same at -3.5 and -9.5 dB; an unautomated master, the R8 transmission's, moves 1:1), so where
+  the master had no volume curve its value goes onto the gate's points: without, the master's volume was lost (Kunos
+  engine masters at -3 .. -6 dB played at 0).
 * Level (OURS): an automated volume ignores the bus value (curves set it, several add up), so offsets go onto a curve.
   The stage builds, renders a 1000 rpm -> limiter full-throttle sweep through the game's fmodstudio.dll (exterior 6 m
   behind the car, interior 1 m), and rebuilds with the engine master offset so the loudness (ungated K-weighted LUFS,
@@ -325,12 +342,15 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   of the 75 stock cars on this sweep: -15.6 / -17.2 dBFS, IQR -17.8..-13.7 / -18.4..-15.7) + the stock median LUFS - RMS
   of one render each (+2.19 / +2.13 dB, IQR 1.94..2.38 / 1.79..2.30). Plain RMS rated bright engines (the M3 G80) as
   louder than they sound. The
-  other roles take the exterior offset plus their own (OURS, `Role::gain`): turbo +1, transmission -2, horn +2,
-  gearbox +5, backfire +7 dB. AC1 sends each role through a group bus of its own (common.bank: engine_ext -4,
+  other roles take the exterior offset plus their own (OURS, `Role::gain`): turbo -1, transmission -2, horn +2,
+  gearbox +0.5, backfire +5.5 dB. AC1 sends each role through a group bus of its own (common.bank: engine_ext -4,
   backfire_ext -4, gear -9 / -10, turbo -10.5, transmission -11.5, horn -7.5 dB) and the game through its role buses,
-  which are 4.4-5.1 dB quieter than engine_ext's (the same event re-routed); the offsets are the median of conv - AC1
-  (role LUFS - engine_ext LUFS) on the 12 test cars, which also lands each role near the stock cars' median (gearbox
-  -24.4, turbo -15.6, backfire -13.7, horn +3.1 LU from engine_ext). The horn is then set on its own (OURS): held
+  which are 4.4-5.1 dB quieter than engine_ext's (the same event re-routed). Over 71 cars (the 12 test cars + 59,
+  sweep levels, game runtime vs AC1's) conv - AC1 - the applied gain is one constant per role: engine_ext 9.3 dB
+  (IQR 9.2-9.4, once the engine masters' volume survived the rpm gate - before, Kunos' engines sat 3-6 dB higher),
+  gearbox 9.0, turbo 10.4, backfire 3.9, transmission 11.5; the offsets are the differences, so each role keeps its
+  AC1 balance with the engine (role - engine_ext, medians: gearbox -20.6, turbo -23.6, backfire -15.4, transmission
+  -20.7 LU; the stock cars' -25.3, -15.7, -14.0, -21.0). The horn is then set on its own (OURS): held
   2 s at 6 m to -10.9 LUFS, the stock horns' level (19 measured, -11.1..-10.0: one shared level), as AC1 horns sit
   from 10 dB under to 11 dB over their engine (the M3 G80's clipped). Without the DLL: the same fixed gains.
   A 2 s limiter hold is rendered too and kept within 6 LU of the target (OURS: stock limiters sit a median 1.9 dB over
@@ -344,7 +364,7 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   known Studio mapping (the effect keeps its set value), modulators other than ADSR on volume and randomizers on
   volume, pitch / start offset (an instrument's) or pitch (an event master's), automation along an event's timeline other than
   the one-shot volume ramp above and a bus volume curve holding one value (the J8 GTO's turbo group: one point at
-  -8.4 dB, which goes onto the bus), tremolo automation, sounds an AC1 bank names but does not hold.
+  -8.4 dB, which goes onto the bus), modulators on a tremolo, sounds an AC1 bank names but does not hold.
 * The level offset sits on the event's mixer input (never automated); the runtime caps a bus at +10 dB, so a boost
   beyond that goes onto the event master (very quiet mod banks can stay a few dB under the target).
 * AC1's mixer (content\sfx\common.bank) gives every car event a group bus: engine_ext -4 dB (with a compressor:
@@ -352,10 +372,18 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   transmission -11.5, backfire_int -7.5, backfire_ext -4, horn -7.5, all into the master (0 dB). The role levels are
   fitted to that routing; 5-10 % of the 422 installed car banks send an event straight to the master (the Hobson's
   transmission, every event of the Hughes), and those roles move by the difference against engine_ext (noted). The
-  engine bus compressor is not carried over (at the sweep's 6 m it hardly acts: the Hobson's rpm sweep matches AC1
-  within 0.5 dB without it).
+  engine bus compressor is not carried over: AC1's runtime with it and with its ratio set to 1:1 (71 cars, the engine_ext
+  sweep at 6 m, every segment) differs by at most 0.4 dB on 68 cars; the RX-8 by 0.6 (idle) - 1.3 dB, nearly the same
+  on every segment, the Indycar road by 0.2 - 0.7 dB, the F-150 by up to 1.1 dB on one segment. A cut the same at
+  every state is taken up by the level pass; what is left changes an engine's shape by under 1 dB on 3 of 71 cars.
+  Several of the loudest banks (the Hobson, Hughes, Huracan) bypass the bus altogether.
 * OURS: engine_ext / engine_int end in a peak catcher after the level offset (compressor at -8 / -2 dBFS, 50:1,
   0.1 / 50 ms): AC1 engines levelled up to the target clipped where they peak far over their loudness (the 350Z's
   held limiter: 2,468 samples); behind the exterior the game's engine bus and the stereo fold-down add up to 7 dB of
   peak, the interior needs less (a lower interior ceiling took 2.7 dB at -4, 6.6 dB at -8 off the MGA's held
   limiter). The backfire has none: its pops are all peak (a catcher at -1 dBFS took 5.6 dB off the 350Z's).
+  Pumping (game runtime, with and without the catcher, gain reduction in 5 ms windows): the M3 G80 at its limiter
+  -0.2 dB mean, 0.17 dB p-p at most in 1-20 Hz - nothing to hear; the 350Z below its limiter none, on its held
+  limiter -3.5 dB mean, moving with each limiter pop (the bounce, not a pump of its own: clipped samples 31,246 ->
+  73, the bounce 7.2 -> 5.7 dB p-p against AC1's 10.7). A shorter release flattens the bounce more (envelope
+  modulation 1-20 Hz rms: 6.4 dB without, 5.3 at 50 ms, 3.8 at 15 ms, 4.2 at 5 ms; AC1 8.2), so 50 ms stays.

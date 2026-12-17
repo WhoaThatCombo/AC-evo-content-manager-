@@ -313,7 +313,21 @@ pub fn drivable(car: &Car, f: &Frame, c: &Cams, body: ([f32; 3], [f32; 3]), tris
                 }
             }
             let y = surface_y(tris, 0.0, z).map(|s| s + BONNET_CLEARANCE).unwrap_or(c.eye[1] + 0.14);
-            [0.0, y, z]
+            let p = [0.0, y, z];
+            // still inside the shell (lotus_2_eleven: its tiny deflector is
+            // taken for the screen and the centreline there is the cockpit
+            // floor, y 0.22 with 5 of 6 rays blocked; check-car: "Bonnet is
+            // inside the body shell"): AC1's BONNET_CAMERA_POS, else the
+            // stock rule
+            if enclosed(tris, p) >= 4 {
+                let ac1 = v3(&ci.nums("GRAPHICS", "BONNET_CAMERA_POS")).map(cog).map(|mut b| { b[0] = 0.0; b });
+                let pick = ac1.filter(|b| b[2] <= hi[2] - 0.3 && enclosed(tris, *b) < 4).unwrap_or_else(|| stock_bonnet_fallback(c.eye, hi));
+                notes.push(format!("cameras: bonnet over the screen ({:.2}, {:.2}, {:.2}) is inside the body - from {}", p[0], p[1], p[2],
+                    if ac1.map_or(false, |b| b == pick) { "BONNET_CAMERA_POS" } else { "the stock rule" }));
+                pick
+            } else {
+                p
+            }
         }
         None => {
             let mut b = v3(&ci.nums("GRAPHICS", "BONNET_CAMERA_POS")).map(cog).unwrap_or_else(|| stock_bonnet_fallback(c.eye, hi));
@@ -336,7 +350,10 @@ pub fn drivable(car: &Car, f: &Frame, c: &Cams, body: ([f32; 3], [f32; 3]), tris
     let bum_pitch = c.pitch;
     // chase: stock heights 1.80 / 2.50 (1.96 / 2.67 on the tallest cars:
     // OURS eye + 0.72, clamped), distances from the tail
-    let ny = (c.eye[1] + 0.72).clamp(1.8, 2.0);
+    // ... and above the roof of anything taller (traffic_isuzu_npr: top
+    // 3.27 m, the chase cameras at 2.0 / 2.7 looked into its box body;
+    // check-car "NearChase is not behind and above the car")
+    let ny = (c.eye[1] + 0.72).clamp(1.8, 2.0).max(hi[1] + 0.3);
     let near = [0.0, ny, lo[2] - 2.78];
     let far = [0.0, ny + 0.7, lo[2] - 4.22];
     Drivable { dash: dash_pos, bonnet: (bonnet, bon_pitch), bumper: (bumper, bum_pitch), near, far }

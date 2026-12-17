@@ -275,20 +275,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     let mut bound: Vec<(String, bool)> = Vec::new();
     let named = disc_named(k, insts);
     let cockpit_mats: HashSet<usize> = insts.iter().filter(|i| i.cockpit).map(|i| i.material).collect();
-    let world_box = |i: &crate::car::geometry::Inst| {
-        let mut b = ([f64::MAX; 3], [f64::MIN; 3]);
-        for v in 0..i.mesh.vertex_count {
-            let q = i.mesh.position(v);
-            let w = frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64]);
-            for c in 0..3 {
-                b.0[c] = b.0[c].min(w[c]);
-                b.1[c] = b.1[c].max(w[c]);
-            }
-        }
-        b
-    };
-    let cockpit_box = insts.iter().filter(|i| i.cockpit).map(|i| world_box(i))
-        .reduce(|a, b| ([0, 1, 2].map(|c| a.0[c].min(b.0[c])), [0, 1, 2].map(|c| a.1[c].max(b.1[c]))));
+    let cockpit_box = crate::car::geometry::cockpit_box(insts);
     let mut cabin_parts: Vec<String> = Vec::new();
     for (ii, i) in insts.iter().enumerate() {
         // the seat belts are meshes of their own (car::belts)
@@ -308,11 +295,9 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         // side window on an INT material (bdc_streetspec_miata_v4)
         let cabin = !i.cockpit && i.under == Under::Body && m.name.to_ascii_uppercase().starts_with("INT") && cockpit_mats.contains(&i.material)
             && m.blend_mode == 0 && !m.alpha_tested && !m.shader.to_lowercase().contains("glass")
-            && cockpit_box.is_some_and(|(lo, hi)| {
-                let (a, b) = world_box(i);
-                (0..3).all(|c| a[c] >= lo[c] && b[c] <= hi[c])
-            });
-        let interior = i.cockpit || forced_int || cabin;
+            && crate::car::geometry::in_cockpit_box(i, cockpit_box);
+        // an LED outside COCKPIT_HR inside its bounds (leds::plan took it)
+        let interior = i.cockpit || forced_int || cabin || h.leds.contains(&i.node.to_lowercase());
         if cabin {
             cabin_parts.push(i.node.clone());
         }
@@ -432,7 +417,17 @@ fn unit_uvs(g: &mut Geo) {
         if !lo.is_finite() {
             return;
         }
-        let d = if hi - lo <= 1.006 { ((lo + hi) / 2.0).floor() } else { (lo + 2e-3).floor() };
+        let mut d = if hi - lo <= 1.006 { ((lo + hi) / 2.0).floor() } else { (lo + 2e-3).floor() };
+        // a span that fits one tile but pokes out of it after the shift
+        // slides in whole (ks_maserati_quattroporte's MIRROR_0 runs v
+        // -0.01..0.94: past the clamp tolerance, check-car "UVs leave 0..1")
+        if hi - lo <= 1.0 {
+            if lo - d < 0.0 {
+                d = lo;
+            } else if hi - d > 1.0 {
+                d = hi - 1.0;
+            }
+        }
         for v in g.verts.iter_mut() {
             v.uv[k] -= d;
             if v.uv[k] > -6e-3 && v.uv[k] < 1.006 {
@@ -712,7 +707,13 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
         }
         fix_uvs(&s.name, &mut geo);
         let mat_path = if matches!(s.kind, Kind::Mirror | Kind::GaugeGlass) {
-            let stock = format!("content\\cars\\common_assets\\materials\\{}.material", s.name);
+            // a second gauge-glass section is INT_GLASS_2 (ks_porsche_908_lh
+            // has two); common_assets has only INT_GLASS, and nothing writes
+            // a car-local copy of either: the
+            // mesh referenced a missing INT_GLASS_2.material (game-check:
+            // "Failed to find file" - crash to desktop)
+            let role = if s.kind == Kind::GaugeGlass { "INT_GLASS" } else { s.name.as_str() };
+            let stock = format!("content\\cars\\common_assets\\materials\\{role}.material");
             if game.map(|g| g.has(&stock)).unwrap_or(false) {
                 stock
             } else {
@@ -753,7 +754,12 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
     if int_secs.is_empty() {
         notes.push("geometry: no interior parts - placeholder interior".into());
         int_secs.push(geometry::placeholder(&format!("{base}\\materials\\INT_PLACEHOLDER.material"), "INT_PLACEHOLDER"));
-        files.put(&format!("{base}\\materials\\INT_PLACEHOLDER.material"), t.simple.encode());
+        // on the interior shader: a car with no cockpit at all
+        // (traffic_isuzu_npr, lightning_mcqueen) had only this batch, on
+        // `simple` (exterior shader) - check-car / game-check: "no batch
+        // uses UberVehicleInteriorMaterial" (the game throws "Interiors are
+        // missing car renderer cache")
+        files.put(&format!("{base}\\materials\\INT_PLACEHOLDER.material"), t.simple_int.encode());
     }
     if ext_secs.is_empty() {
         anyhow::bail!("the kn5 has no exterior geometry");
@@ -915,6 +921,13 @@ mod tests {
                 assert!(v.uv.iter().all(|x| (0.0..=1.0).contains(x)), "{:?}", v.uv);
             }
         }
+        // ks_maserati_quattroporte MIRROR_0: v -0.01..0.94 slides into 0..1
+        let mut g = quad([[0.0, -0.01], [1.0, -0.01], [1.0, 0.94], [0.0, 0.94]]);
+        unit_uvs(&mut g);
+        for v in &g.verts {
+            assert!(v.uv.iter().all(|x| (0.0..=1.0).contains(x)), "{:?}", v.uv);
+        }
+        assert!((g.verts[2].uv[1] - 0.95).abs() < 1e-5);
         // a long strip keeps its low end's tile
         let mut g = quad([[0.2, 0.0], [3.5, 0.0], [3.5, 1.0], [0.2, 1.0]]);
         unit_uvs(&mut g);

@@ -344,10 +344,10 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     let table: Option<Msg> = pkg.as_ref().and_then(|p| p.find("system\\tracks.table").and_then(|e| p.read(e).ok())).and_then(|b| Msg::parse(&b).ok());
     // the coordinates: the geotags, else the game's own row of the same
     // circuit (a Kunos AC1 track is named like its EVO twin), else the
-    // country's point - for the sun, the time zone, the vegetation climate
+    // circuit's known position (data/circuits.tsv), else the country's point - for the sun, the time zone, the vegetation climate
     let country_text = scan.layouts.iter().map(|l| l.ui.country.clone()).find(|c| !c.is_empty()).unwrap_or_default();
     let twin = table.as_ref().and_then(|t| geo::twin(t, &display, &geo::nation_of(&country_text), &format!("content\\tracks\\{id}")));
-    let (tgeo, geo_note) = geo::of_with(&country_text, scan.layouts.iter().find_map(|l| l.ui.geo), twin.as_ref());
+    let (tgeo, geo_note) = geo::of_with(&country_text, scan.layouts.iter().find_map(|l| l.ui.geo), twin.as_ref(), geo::place(&scan.folder).as_ref());
     let display = {
         let others: HashSet<String> = table.as_ref().map(|t| t.sub(2).map(|x| x.subs(3)).unwrap_or_default().iter().filter_map(|l| l.sub(2))
                 .filter(|d| d.str(3).map(|f| !f.eq_ignore_ascii_case(&format!("content\\tracks\\{id}"))).unwrap_or(true))
@@ -560,6 +560,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     match &g.source {
         geo::Source::Geotags => {}
         geo::Source::Twin(n) => notes.push(format!("no geotags in ui_track.json: coordinates are the game's own {n:?} (tracks.table)")),
+        geo::Source::Place(n) => notes.push(format!("no geotags in ui_track.json: coordinates are the circuit's known position ({n})")),
         geo::Source::CountryPoint => notes.push("no geotags in ui_track.json: coordinates are the country's representative point".into()),
         geo::Source::ZoneMeridian => notes.push("no geotags in ui_track.json: coordinates are the time zone's meridian at the equator".into()),
     }

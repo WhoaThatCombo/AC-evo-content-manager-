@@ -170,6 +170,34 @@ impl Geo {
     }
 }
 
+/// A part's world bounds (AC1 space).
+pub fn world_box(i: &Inst) -> ([f64; 3], [f64; 3]) {
+    let mut b = ([f64::MAX; 3], [f64::MIN; 3]);
+    for v in 0..i.mesh.vertex_count {
+        let q = i.mesh.position(v);
+        let w = frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64]);
+        for c in 0..3 {
+            b.0[c] = b.0[c].min(w[c]);
+            b.1[c] = b.1[c].max(w[c]);
+        }
+    }
+    b
+}
+
+/// The bounds of everything under COCKPIT_HR / STEER_HR.
+pub fn cockpit_box(insts: &[Inst]) -> Option<([f64; 3], [f64; 3])> {
+    insts.iter().filter(|i| i.cockpit).map(world_box)
+        .reduce(|a, b| ([0, 1, 2].map(|c| a.0[c].min(b.0[c])), [0, 1, 2].map(|c| a.1[c].max(b.1[c]))))
+}
+
+/// A body part (not a wheel's) lying wholly inside the cockpit's bounds.
+pub fn in_cockpit_box(i: &Inst, cb: Option<([f64; 3], [f64; 3])>) -> bool {
+    i.under == Under::Body && cb.is_some_and(|(lo, hi)| {
+        let (a, b) = world_box(i);
+        (0..3).all(|c| a[c] >= lo[c] && b[c] <= hi[c])
+    })
+}
+
 fn norm3(v: [f64; 3]) -> [f64; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if l > 1e-12 && l.is_finite() { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 1.0, 0.0] }

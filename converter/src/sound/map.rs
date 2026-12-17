@@ -182,22 +182,23 @@ impl Role {
         }
     }
     /// OURS: level offset (dB) on top of the AC1 event's own mix (docs/FMOD_BANK.md, section 13).
-    /// The starting point of the level pass, and the gains used without the game's fmodstudio.dll:
-    /// the median offsets the level pass set on the test cars (Kunos and mod banks). The level pass
-    /// keeps each role's offset from engine_ext: the game routes the other roles through buses 4.4-5.1 dB
-    /// quieter than engine_ext's, AC1 through its own group buses; these offsets put each role at the
-    /// median of its AC1 level relative to engine_ext on the 12 test cars (gearbox +3.3, horn +1.9,
-    /// turbo +1.0, transmission -1.8, backfire +5.3 dB from the earlier offsets, the backfire's after the
-    /// one-shot fixes). The level pass then sets the horn to its own target (TARGET_HORN).
+    /// The starting point of the level pass, and the gains used without the game's fmodstudio.dll.
+    /// The level pass keeps each role's offset from engine_ext: the game routes the other roles through
+    /// buses 4.4-5.1 dB quieter than engine_ext's, AC1 through its own group buses. Fitted on 71 cars
+    /// (sweep, game runtime vs AC1's): conv - AC1 - this gain is one constant per role (engine_ext 9.3,
+    /// IQR 9.2-9.4; gearbox 9.0, turbo 10.4, backfire 3.9, transmission 11.5 dB), so each role's offset
+    /// from engine_ext is the difference (gearbox +0.5, turbo -1, backfire +5.5, transmission -2) and the
+    /// role keeps its AC1 balance with the engine. The level pass then sets the horn to its own target
+    /// (TARGET_HORN).
     fn gain(self) -> f32 {
         match self {
             Role::EngineInt => -18.0,
             Role::EngineExt => -14.0,
-            Role::Turbo => -13.0,
+            Role::Turbo => -15.0,
             Role::Transmission => -16.0,
             Role::Horn => -12.0,
-            Role::GearBox => -9.0,
-            Role::Backfire => -7.0,
+            Role::GearBox => -13.5,
+            Role::Backfire => -8.5,
         }
     }
 }
@@ -282,11 +283,16 @@ pub struct CarData {
     pub boost_scale: f32,
     /// sounds.ini [BACKFIRE]: (MAXGAS, MINRPM, MAXRPM, VOLUME_OUT)
     pub backfire: Option<(f32, f32, f32, f32)>,
+    /// AC1 drivetrain_speed (km/h) per the game's (the driven wheels' spin, rad/s): 3.6 x their radius (m)
+    pub drive_kmh: f32,
 }
+
+/// OURS: the driven wheels' radius when the car's tyres.ini gives none (m)
+const WHEEL_RADIUS: f32 = 0.32;
 
 impl Default for CarData {
     fn default() -> Self {
-        CarData { boost_scale: 1.0, backfire: None }
+        CarData { boost_scale: 1.0, backfire: None, drive_kmh: 3.6 * WHEEL_RADIUS }
     }
 }
 
@@ -303,6 +309,27 @@ pub fn car_data(car_dir: &Path) -> CarData {
         let max = caps.iter().copied().fold(0.0, f64::max);
         if max > 0.0 {
             c.boost_scale = (caps.iter().sum::<f64>() / max) as f32;
+        }
+    }
+    // the driven wheels' radius (tyres.ini, the default compound; both axles' mean for AWD)
+    if let Some(ty) = d.get("tyres.ini").map(|t| crate::ac1::ini::parse(t)) {
+        let idx = ty.num("COMPOUND_DEFAULT", "INDEX").unwrap_or(0.0) as i64;
+        let r = |axle: &str| {
+            let s = format!("{axle}_{idx}");
+            let s = if idx > 0 && ty.has(&s) { s } else { axle.to_string() };
+            ty.num(&s, "RADIUS").filter(|v| *v > 0.1 && *v < 1.0).map(|v| v as f32)
+        };
+        let trac = d.get("drivetrain.ini").map(|t| crate::car::physics::drivetrain::ac1_traction(&crate::ac1::ini::parse(t))).unwrap_or_default();
+        let rad = match trac.as_str() {
+            "FWD" => r("FRONT"),
+            "RWD" | "" => r("REAR"),
+            _ => match (r("FRONT"), r("REAR")) {
+                (Some(f), Some(b)) => Some(0.5 * (f + b)),
+                (f, b) => f.or(b),
+            },
+        };
+        if let Some(rad) = rad.or_else(|| r("REAR")) {
+            c.drive_kmh = 3.6 * rad;
         }
     }
     if let Some(si) = d.get("sounds.ini").map(|t| crate::ac1::ini::parse(t)) {
@@ -464,10 +491,13 @@ fn writable(e: Effect, notes: &mut Vec<String>, role: &str) -> Option<Effect> {
                         }
                         ps.push(br::PVal::F(v.clamp(*lo, *hi)));
                     }
-                    if props.iter().any(|p| !p.curves.is_empty() || !p.mods.is_empty()) {
-                        notes.push(format!("sound: {role}: tremolo automation left out"));
+                    // its automation (the Hobson's transmission: the rate by throttle) carries over where the
+                    // writer has a mapping (the frequency, held to 2.03's range); modulators on it do not
+                    if props.iter().any(|p| !p.mods.is_empty()) {
+                        notes.push(format!("sound: {role}: a modulator on the tremolo is left out"));
                     }
-                    Effect::Builtin { id, dsp: 22, params: ps, props: Vec::new() }
+                    let props = props.into_iter().map(|p| Prop { mods: Vec::new(), ..p }).collect();
+                    Effect::Builtin { id, dsp: 22, params: ps, props }
                 }
                 _ => {
                     notes.push(format!("sound: {role}: AC1 effect {ident} has no counterpart in the writer - left out"));
@@ -607,6 +637,7 @@ struct Work<'a> {
 }
 
 /// How one-shot instruments move onto a game parameter's sheet.
+#[derive(Clone)]
 struct Trigger {
     /// (parameter, lo, hi, parameter maximum for the end-tag rule)
     sheet: (Guid, f32, f32, f32),
@@ -817,13 +848,19 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     // (Kunos' turbo events span 0 .. 1 or 1.5 whatever the bar), so AC1 boost = game boost / scale.
     // The one-shot roles (backfire, gearbox, horn) do without: AC1 starts a fresh instance per pop
     // or shift, its cursors at the current values, with no seek behind them (a follower would play a
-    // lift's pop at full throttle's volume).
+    // lift's pop at full throttle's volume). drivetrain_speed changes units the same way: AC1 sends km/h
+    // (Kunos' sheets span 0 .. 350), the game the driven wheels' spin in rad/s (FMOD range 0 .. 300), so
+    // AC1 = game x 3.6 r (read as km/h, the R8's transmission whine, autopitched on it, played 2.1 semitones flat).
     let plain = pmap.clone();
     let mut follow: HashMap<Guid, (Guid, f32)> = HashMap::new(); // follower -> (game parameter, game units per AC1 unit)
     for p in a.bank.params.values() {
         let Some(gp) = pmap.get(&p.id).copied() else { continue };
         let speed = a.seek.get(&p.id).and_then(|sk| sk.data.get(4..8)).map(|b| f32::from_le_bytes(b.try_into().unwrap())).unwrap_or(0.0);
-        let scale = if evo_name(p) == Some("boost") { cd.boost_scale } else { 1.0 };
+        let scale = match evo_name(p) {
+            Some("boost") => cd.boost_scale,
+            Some("drivetrain_speed") => 1.0 / cd.drive_kmh,
+            _ => 1.0,
+        };
         // faster than the whole range in 50 ms: as good as instant
         let seeks = speed > 0.0 && speed < 20.0 * (p.max - p.min).abs();
         if seeks || (scale - 1.0).abs() > 1e-3 {
@@ -921,14 +958,26 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
                     if !ls.top.is_empty() && !ls.insts.is_empty() && lm > -60.0 {
                         let lp = gpar("limiter")?;
                         let t = Trigger { sheet: (lp, 0.5, 1.0, pmax(&lp)), extra: vec![], looping: true, prob: None };
+                        let ts = Trigger { looping: false, ..t.clone() };
+                        let lt = a.bank.timelines.get(&a.bank.events[&lv].timeline);
                         let n = w.merge(lv, ls, e.master_bus);
+                        let mut n_sc = 0;
                         for i in n {
-                            w.retrigger(i, &t);
+                            match lt.and_then(|lt| w.scatter(i, lt, &o.car_id)) {
+                                Some(s) => {
+                                    w.retrigger(s, &ts);
+                                    n_sc += 1;
+                                }
+                                None => w.retrigger(i, &t),
+                            }
+                        }
+                        if n_sc > 0 {
+                            notes.push(format!("sound: {}: the AC1 limiter's timeline loop kept as {n_sc} scatterer(s)", role.name()));
                         }
                         // the level pass's limiter trim, on the limiter's own (now group) bus
                         let lmb = a.bank.events[&lv].master_bus;
-                        if let (Some(t), Some(b)) = (lim_trim.get(&role), w.buses.get_mut(&lmb)) {
-                            b.volume += *t;
+                        if let Some(t) = lim_trim.get(&role) {
+                            w.gain(lmb, *t);
                         }
                         notes.push(format!("sound: {}: + AC1 limiter on the game's limiter parameter", role.name()));
                     }
@@ -1333,6 +1382,41 @@ impl Work<'_> {
         self.timeline.insts.retain(|x| x.0 != i);
     }
 
+    /// AC1 loops a limiter on its timeline: each pass restarts the sound at the loop's period, silent
+    /// for the rest of the pass where the sound is shorter (the 350Z's 0.102 s loop around ~78 ms pops).
+    /// A looping instrument plays its sounds back to back instead (12.9 pops a second where AC1 plays
+    /// 10.0); a scatterer spawning the sound once a period keeps AC1's rate (one voice: the next pass
+    /// cuts a longer sound, as the loop does). Only an instrument that does not loop itself and starts
+    /// on the loop's start; it is nested in the scatterer, which takes over its place, volume, pitch
+    /// and automation. Returns the scatterer.
+    fn scatter(&mut self, i: Guid, tl: &br::Timeline, car: &str) -> Option<Guid> {
+        let (start, end) = tl.trans.iter().find_map(|tr| tl.markers.iter().find(|m| m.id == tr.dest && m.pos < tr.start).map(|m| (m.pos, tr.start)))?;
+        let period = (end - start) as f32 / 48000.0;
+        let pos = tl.insts.iter().find(|x| x.0 == i)?.1;
+        let it = self.insts.get(&i)?;
+        if it.inst().loops != 0 || pos.abs_diff(start) > 48 || !(0.02..=30.0).contains(&period) || matches!(it, Instrument::Scatter { .. }) {
+            return None;
+        }
+        let sid = seeded(car, "limiter-scatter", &i);
+        let outer = br::Inst { loops: 0, start_off: 0.0, ..it.inst().clone() };
+        let mut nested = it.clone();
+        {
+            let n = inst_mut(&mut nested);
+            *n = br::Inst { timeline: Guid::ZERO, volume: 0.0, pitch: 0.0, loops: 0, cutoff: 0, prob: 100.0, dmin: 0.0, dmax: 0.0, ap_param: Guid::ZERO,
+                ap_root: 0.0, ap_min: 0.0, bus: Guid::ZERO, tl_off: 0, code: Vec::new(), props: Vec::new(), ..n.clone() };
+        }
+        self.insts.insert(i, nested);
+        self.insts.insert(sid, Instrument::Scatter { id: sid, poly: 1, total: 33, tmin: period, tmax: period, steal: 2, rate: 100.0, sound: i, inst: outer });
+        self.timeline.insts.retain(|x| x.0 != i);
+        for v in [&mut self.s.top, &mut self.extra_insts] {
+            for x in v.iter_mut().filter(|x| **x == i) {
+                *x = sid;
+            }
+        }
+        self.s.insts.insert(sid);
+        Some(sid)
+    }
+
     /// Another AC1 event's buses, effects and instruments, as a group inside this event: its master
     /// bus feeds `into` (its spatialiser dropped: this event spatialises), its mixer input goes.
     /// Returns its top-level instruments.
@@ -1433,18 +1517,21 @@ impl Work<'_> {
         }
     }
 
-    /// A volume curve on a bus driven by `gp` (points in dB).
+    /// A volume curve on a bus driven by `gp` (points in dB). An automated volume ignores the bus's
+    /// own value (1.08 and 2.03 alike: AC1's runtime plays the M3 G80's automated engine_int master
+    /// the same at -3.5 and -9.5 dB): on a bus without volume curves the value moves onto the gate's
+    /// points (the R8's engine masters at -6 dB played at 0 behind the rpm gate).
     fn gate(&mut self, bus: Guid, gp: Guid, pts: &[(f32, f32)], car: &str) {
         let cid = seeded(car, "gate", &bus);
-        let curve = Curve { id: cid, g2: cid, pts: pts.iter().map(|(x, db)| (x.to_bits(), ac1bank::db_fader(*db), 0.0, 0)).collect() };
+        let Some(b) = self.buses.get_mut(&bus) else { return };
+        let base = if b.props.iter().any(|p| p.index == 0 && !p.curves.is_empty()) { 0.0 } else { std::mem::take(&mut b.volume) };
+        let curve = Curve { id: cid, g2: cid, pts: pts.iter().map(|(x, db)| (x.to_bits(), ac1bank::db_fader((*db + base).max(-80.0)), 0.0, 0)).collect() };
+        match b.props.iter_mut().find(|p| p.index == 0) {
+            Some(p) => p.curves.push(cid),
+            None => b.props.push(Prop { index: 0, a: 2, b: 1, map: g(MAP_BUS_VOLUME), curves: vec![cid], mods: vec![] }),
+        }
         self.curves.insert(cid, curve);
         self.curve_param.insert(cid, gp);
-        if let Some(b) = self.buses.get_mut(&bus) {
-            match b.props.iter_mut().find(|p| p.index == 0) {
-                Some(p) => p.curves.push(cid),
-                None => b.props.push(Prop { index: 0, a: 2, b: 1, map: g(MAP_BUS_VOLUME), curves: vec![cid], mods: vec![] }),
-            }
-        }
     }
 }
 
@@ -1484,6 +1571,15 @@ mod tests {
             x => panic!("{x:?}"),
         }
         assert_eq!(notes.len(), 1, "{notes:?}");
+        // its rate automated by throttle (AC1 map: -6 = 0.01 Hz .. 4 = 20 Hz) is kept
+        let ps = [0.01f32, 0.4, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0].iter().map(|v| br::PVal::F(*v)).collect();
+        let pr = Prop { index: 1000, a: 3, b: 0, map: Guid([9; 16]), curves: vec![Guid([8; 16])], mods: Vec::new() };
+        let e = Effect::Plugin { id: Guid([7; 16]), ident: "FMOD Tremolo".into(), params: ps, props: vec![pr] };
+        let mut notes = Vec::new();
+        match writable(e, &mut notes, "transmission") {
+            Some(Effect::Builtin { dsp: 22, props, .. }) => assert_eq!(props.len(), 1, "{notes:?}"),
+            x => panic!("{x:?}"),
+        }
     }
 
     #[test]
@@ -1507,6 +1603,24 @@ mod tests {
         // a bus outside AC1's mixer, an event without a usual bus
         assert_eq!(ac1_bus_offset("turbo", Guid([7; 16])), None);
         assert_eq!(ac1_bus_offset("wind", g("08f6ba78-f576-4f9f-a232-47657d5fec19")), None);
+    }
+
+    #[test]
+    fn drive_kmh_from_the_driven_wheels() {
+        let dir = std::env::temp_dir().join(format!("aceconv_dkmh_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let tyres = "[COMPOUND_DEFAULT]\nINDEX=1\n[FRONT]\nRADIUS=0.30\n[REAR]\nRADIUS=0.33\n[FRONT_1]\nRADIUS=0.31\n[REAR_1]\nRADIUS=0.35\n";
+        std::fs::write(dir.join("data").join("tyres.ini"), tyres).unwrap();
+        let kmh = |trac: &str| {
+            std::fs::write(dir.join("data").join("drivetrain.ini"), format!("[TRACTION]\nTYPE={trac}\n")).unwrap();
+            car_data(&dir).drive_kmh
+        };
+        assert!((kmh("RWD") - 3.6 * 0.35).abs() < 1e-5);
+        assert!((kmh("FWD") - 3.6 * 0.31).abs() < 1e-5);
+        assert!((kmh("AWD") - 3.6 * 0.33).abs() < 1e-5);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((CarData::default().drive_kmh - 3.6 * WHEEL_RADIUS).abs() < 1e-6);
     }
 
     #[test]

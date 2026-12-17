@@ -276,7 +276,12 @@ fn plan_textures(scan: &Scan, id: &str, looks: &Looks, tx: &mut Textures, g: usi
         }
         None => {
             if let Some(t) = diffuse {
-                p.albedo = Some(tx.want(scan, id, Job { src: Src::Ac1(t), kind: Kind::Albedo { alpha }, gain, name: name(t) }));
+                let cut = scan.material_texture(g, super::look::cutout_slot(&scan.material(g).shader));
+                let src = match cut {
+                    Some(c) if alpha && c != t => Src::AlphaOf { color: t, alpha: c },
+                    _ => Src::Ac1(t),
+                };
+                p.albedo = Some(tx.want(scan, id, Job { src, kind: Kind::Albedo { alpha }, gain, name: name(t) }));
             }
         }
     }

@@ -1,0 +1,30 @@
+# Where AC1 tracks whose ui_track.json carries no usable geotags really are
+# (the Kunos files hold the placeholder ["lat", "lon"]): used after the
+# geotags and the game's own row of the same circuit, before the country's
+# representative point. Public geographic facts (the circuits' positions, to
+# about a kilometre), written for this table.
+# Column 1: AC1 track folder names (lower case, comma separated).
+# Columns 2, 3: latitude, longitude (degrees, WGS84). Column 4: the place.
+# Fictional Kunos tracks take the town their ui_track.json "city" names.
+ks_barcelona	41.5700	2.2611	Circuit de Barcelona-Catalunya, Montmelo
+ks_brands_hatch	51.3569	0.2628	Brands Hatch, Fawkham
+ks_laguna_seca	36.5843	-121.7534	WeatherTech Raceway Laguna Seca, Monterey
+monza,ks_monza66	45.6156	9.2811	Autodromo Nazionale Monza
+ks_nurburgring	50.3356	6.9475	Nurburgring GP circuit, Nurburg
+ks_nordschleife	50.3525	6.9650	Nurburgring Nordschleife, Nurburg
+ks_red_bull_ring	47.2197	14.7647	Red Bull Ring, Spielberg
+ks_silverstone,ks_silverstone1967	52.0786	-1.0169	Silverstone Circuit
+ks_vallelunga	42.1586	12.3697	Autodromo di Vallelunga, Campagnano di Roma
+ks_zandvoort	52.3888	4.5409	Circuit Zandvoort
+imola	44.3439	11.7167	Autodromo Enzo e Dino Ferrari, Imola
+magione	43.1336	12.2394	Autodromo dell'Umbria, Magione
+mugello	43.9975	11.3719	Autodromo del Mugello, Scarperia
+spa	50.4372	5.9714	Circuit de Spa-Francorchamps
+trento-bondone	46.0450	11.0750	Trento - Monte Bondone road (Montevideo to Vason)
+ks_black_cat_county	34.0522	-118.2437	fictional; its city, Los Angeles
+ks_drag	44.3530	11.7140	fictional; its city, Imola
+ks_highlands	57.1200	-4.7100	fictional; the Scottish Highlands (Fort Augustus)
+drift	35.6895	139.6917	fictional; its city, Tokyo
+dealsgap	35.4676	-83.9346	US 129 "Tail of the Dragon", Deals Gap
+ebisu_touge_course	37.6360	140.3890	Ebisu Circuit, Nihonmatsu, Fukushima
+montreal	45.5005	-73.5228	Circuit Gilles Villeneuve, Montreal

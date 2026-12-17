@@ -481,6 +481,8 @@ Surface classes (`src/track/classes.rs`): `surface_kind(&Surface) -> Kind` (Road
 
 `data/countries.tsv`: ISO 3166-1 alpha-2 and numeric codes, English short names, UN M49 sub-region and continent (Americas split into North America = sub-regions 021, 013, 029, and South America = 005), 249 rows, taken from the ISO 3166-1 / UN M49 lists as Windows' geographical-location API reports them (cross-checked against the IANA tz database's iso3166.tab: identical code set except XK, which IANA lacks, and EH, which Windows lacks), plus the IANA zones from zone1970.tab (public domain) covering each country. The game's own time-zone and nation enums are left to the track packages.
 
+`data/circuits.tsv`: the real positions of AC1 tracks whose ui_track.json has no usable geotags (the Kunos files carry the placeholder `["lat", "lon"]`), keyed by AC1 folder; public geographic facts written for this table (fictional Kunos tracks take the town their `city` names). A track's coordinates are, in order: its geotags (dropped when they lie outside the named country), the game's own tracks.table row of the same circuit, this table, the country's representative point. The time zone follows the coordinates: the US and Canada by region (Eastern / Central-Mountain as Texas / Pacific), Australia by state (Western Australia and the Northern Territory keep no daylight saving: Japan's value), Russia and Brazil by their real standard offset, then the nearest of the game's zones.
+
 ## stockstats
 
 `aceconv stockstats [content.kspkg] [out dir]` reads the package (never writes it) and writes `stockstats.json`:

@@ -91,7 +91,7 @@ impl RimSlot {
 }
 
 /// Name lists from the AC1 data that decide kinds.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Hints {
     /// lower-case mesh names of lights.ini lamps with a real colour
     pub lamps: HashSet<String>,
@@ -115,6 +115,8 @@ pub struct Hints {
     /// lower-case names of the damage-shader materials that are NOT paint
     /// (see `damage_not_paint`)
     pub damage_not_paint: HashSet<String>,
+    /// lower-case rpm-series segments the display page draws (not LEDs)
+    pub page_series: HashSet<String>,
 }
 
 fn re(p: &str) -> regex::Regex {
@@ -235,8 +237,14 @@ pub fn kind_of(m: &Material, node: &str, under_wheel: bool, blur: bool, cockpit:
     if cockpit && h.leds.contains(&node_l) {
         return Kind::Led;
     }
+    // "vetri" (Italian plural) only on the reflective glass shader: bmw_1m's
+    // windows are VETRI_Texture (ksPerPixelReflection, blend 1) and came out
+    // an opaque cut-out of their texture - no glass, the rear defroster
+    // lines as orange dots; ks_nissan_skyline_r34's INT_Sbrinavetri
+    // (defroster decal, ksPerPixel) is not glass
     let glassy = sh.contains("windscreen") || sh.contains("glass")
-        || (m.blend_mode == 1 && (sh.contains("reflection") || sh.contains("perpixel")) && re(r"(glass|window|windscreen|windshield|vetro|cristal|screen)").is_match(&both));
+        || (m.blend_mode == 1 && (sh.contains("reflection") || sh.contains("perpixel")) && re(r"(glass|window|windscreen|windshield|vetro|cristal|screen)").is_match(&both))
+        || (m.blend_mode == 1 && sh.contains("reflection") && re(r"(^|[^a-z])vetri").is_match(&both));
     if glassy && !sh.contains("broken") {
         let gauge = re(r"(dash|gauge|instrument|cluster|speedo|tacho|clock|meter|dial)").is_match(&both);
         let window = !gauge && (re(r"(window|windshield|windscreen|screen|vetro|cristal|scheibe|vitre|finestr)").is_match(&both) || sh.contains("windscreen"));
@@ -472,6 +480,14 @@ pub fn colour_format(img: &Image, paint: bool) -> Fmt {
 
 /// Side of the UV coverage grid (`Tex::coverage`).
 const COVER: usize = 128;
+
+/// OURS: ksEmissive to Base_EmissiveIntensity. AC1 adds txDiffuse x
+/// ksEmissive over a cockpit its sun lights to ~1; at 1:1 the converted
+/// screens came out 2.4-2.5x brighter (linear) than the AC1 source beside
+/// them (ks_lamborghini_aventador_sv's amber LCD read yellow, the 488 GT3's
+/// white cells glowed). evoview draws an AC1 emissive at 0.25 and an EVO
+/// interior emissive at 0.6: 0.25 / 0.6.
+pub const EMISSIVE_SCALE: f32 = 0.42;
 
 /// Mark the cells of one UV triangle (shifted into the unit tile by its
 /// first corner; cells wrap), its corners always.
@@ -1257,7 +1273,7 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
                 set_slot(&mut e, "Base_BaseColorMap", &p);
             }
             let em = m.prop("ksEmissive").map(|p| p.v3[0].max(p.v3[1]).max(p.v3[2])).unwrap_or(1.0);
-            setp(&mut e, "Base_EmissiveIntensity", &[em.clamp(0.2, 4.0)]);
+            setp(&mut e, "Base_EmissiveIntensity", &[(em * EMISSIVE_SCALE).clamp(0.1, 4.0)]);
             e
         }
         Kind::Disc => {

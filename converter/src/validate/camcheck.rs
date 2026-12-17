@@ -11,6 +11,10 @@ use crate::car::cameras::{enclosed, mesh_tris};
 use crate::car::fx;
 use crate::io::pb::Msg;
 
+/// How far an open car's eye may sit above the exterior's top (m): the
+/// driver's head is over the scuttle (ks_maserati_250f_12cyl 0.03).
+const OPEN_TOP: f64 = 0.15;
+
 pub struct Found {
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
@@ -45,7 +49,13 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, id: &str) -> Found {
     if let Some((_, e, pitch)) = find("Cockpit") {
         let inside = (0..3).all(|k| e[k] > lo[k] && e[k] < hi[k]);
         let below_top = e[1] - hi[1];
-        if !inside || e[0].abs() > 0.6 || e[2] < lo[2] + 0.4 || e[2] > hi[2] - 0.6 {
+        // an open single-seater's head is above its bodywork:
+        // ks_maserati_250f_12cyl's AC1 DRIVEREYES is 0.03 m over the scuttle
+        let open_top = !inside && below_top >= 0.0 && below_top < OPEN_TOP
+            && (0..3).filter(|&k| k != 1).all(|k| e[k] > lo[k] && e[k] < hi[k]) && e[1] > lo[1];
+        if open_top {
+            out.warnings.push(format!("cameras: cockpit eye {} is {:.2} m above the body top (open car: the driver's head out of the bodywork)", p3(*e), below_top));
+        } else if !inside || e[0].abs() > 0.6 || e[2] < lo[2] + 0.4 || e[2] > hi[2] - 0.6 {
             out.errors.push(format!("cameras: cockpit eye {} is outside the cabin (body {} .. {})", p3(*e), p3(lo), p3(hi)));
         } else if !(-0.9..=-0.12).contains(&below_top) {
             out.warnings.push(format!("cameras: cockpit eye {:.2} m below the body top (stock -0.81..-0.19)", -below_top));
@@ -92,7 +102,10 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, id: &str) -> Found {
     // the cockpit probe in the body
     if let Some(t) = car.sub(17) {
         let p = fx::transform_of(&t).0.map(|x| x as f64);
-        if !(0..3).all(|k| p[k] > lo[k] && p[k] < hi[k]) {
+        let over_top = p[1] >= hi[1] && p[1] < hi[1] + OPEN_TOP + 0.02 && (0..3).filter(|&k| k != 1).all(|k| p[k] > lo[k] && p[k] < hi[k]);
+        if over_top {
+            out.warnings.push(format!("cameras: cockpit probe {} is above the body top (it follows the eye: open car)", p3(p)));
+        } else if !(0..3).all(|k| p[k] > lo[k] && p[k] < hi[k]) {
             out.errors.push(format!("cameras: cockpit probe {} is outside the body", p3(p)));
         }
     }

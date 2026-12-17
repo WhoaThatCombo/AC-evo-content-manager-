@@ -14,7 +14,10 @@
 //!   four channels R, G, B, A (the vertex shader passes the world position:
 //!   detail layers are planar-mapped from above in world space);
 //! - `ksMultilayer_objsp`: the same with object-space coordinates;
-//! - the alpha-tested shaders do not read ksAlphaRef (alpha to coverage).
+//! - the alpha-tested shaders do not read ksAlphaRef (alpha to coverage);
+//!   their coverage is txDiffuse's alpha, except in `ksPerPixelMultiMap_AT`
+//!   and `ksPerPixelMultiMap_AT_NMDetail`, which output txNormal's alpha
+//!   (txDiffuse's alpha is the detail weight there) - [`cutout_slot`].
 //!
 //! # EVO layered track shader (the game's DXIL, `L:\evoview_work\shaderre`)
 //!
@@ -208,6 +211,14 @@ fn multilayer(scan: &Scan, g: usize) -> Option<Multi> {
         }
     }
     Some(Multi { diffuse: tex(scan, g, "txDiffuse"), mask: tex(scan, g, "txMask"), layers, baked, magic: gamma_factor(prop(scan, g, "magicMult").unwrap_or(1.0)), world, uv: false, remainder: false })
+}
+
+/// The AC1 texture slot whose alpha an alpha-tested / blended shader draws
+/// as coverage: `o0.w` of the compiled pixel shader is txNormal's alpha in
+/// the MultiMap alpha-test shaders (the Nordschleife guard rails: txDiffuse
+/// alpha 0..0.26, txNormal alpha 92 % opaque), txDiffuse's in the others.
+pub fn cutout_slot(shader: &str) -> &'static str {
+    if shader.to_ascii_lowercase().starts_with("ksperpixelmultimap_at") { "txNormal" } else { "txDiffuse" }
 }
 
 /// The ksPerPixelMultiMap* detail (fxc of the AC1 shader): with useDetail,
@@ -485,6 +496,17 @@ pub fn assign(scan: &Scan) -> Looks {
 
 #[cfg(test)]
 mod tests {
+    use super::cutout_slot;
+
+    #[test]
+    fn cutout_slots() {
+        assert_eq!(cutout_slot("ksPerPixelMultiMap_AT"), "txNormal");
+        assert_eq!(cutout_slot("ksPerPixelMultiMap_AT_NMDetail"), "txNormal");
+        assert_eq!(cutout_slot("ksPerPixelAT_NM"), "txDiffuse");
+        assert_eq!(cutout_slot("ksPerPixelMultiMap"), "txDiffuse");
+        assert_eq!(cutout_slot("ksTree"), "txDiffuse");
+    }
+
     use super::*;
 
     #[test]

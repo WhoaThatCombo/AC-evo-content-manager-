@@ -331,8 +331,17 @@ pub fn convert(o: &Opts) -> Result<Report> {
     // car functions that shape the body's sections (read before the body
     // overwrites the donor's materials)
     let lamp_plan = lights::prepare(&car, &k, &insts, &frame, &mut hints);
-    let led_plan = leds::prepare(&car, &k, &insts, &files, &id, &mut hints);
-    let disp_plan = display::prepare(&car, &k, &frame, &insts, &files, &id, &hints.leds);
+    // rpm / fuel bar segments on a screen are the display page's: the LEDs
+    // again without them when the page took some
+    let bars = leds::screen_series(&car, &insts);
+    let h0 = hints.clone();
+    let mut led_plan = leds::prepare(&car, &k, &insts, &files, &id, &mut hints);
+    let disp_plan = display::prepare(&car, &k, &frame, &insts, &files, &id, &hints.leds, &bars);
+    if !disp_plan.series_used.is_empty() {
+        hints = h0;
+        hints.page_series = disp_plan.series_used.clone();
+        led_plan = leds::prepare(&car, &k, &insts, &files, &id, &mut hints);
+    }
     notes.extend(lamp_plan.notes.iter().cloned());
     notes.extend(led_plan.notes.iter().cloned());
     let paint_tmpl = files.get(&format!("{base}\\materials\\EXT_SKIN.material")).and_then(|b| Msg::parse(b).ok());

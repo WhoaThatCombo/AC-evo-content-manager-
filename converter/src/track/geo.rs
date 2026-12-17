@@ -52,6 +52,8 @@ pub enum Source {
     /// the game's own row of the same circuit (stock tracks.table: name and
     /// nation equal), for Kunos tracks whose geotags are placeholders
     Twin(String),
+    /// the circuit's known position (data/circuits.tsv, by AC1 folder)
+    Place(String),
     /// the country's representative point (countries.tsv)
     CountryPoint,
     /// the time zone's meridian at the equator (no country either)
@@ -87,6 +89,23 @@ pub fn twin(table: &crate::io::pb::Msg, name: &str, nation: &str, own_folder: &s
         };
         let (lon, lat) = (f(1)?, f(2)?);
         (lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0).then(|| Twin { name: d.str(1).unwrap_or_default(), latitude: lat, longitude: lon })
+    })
+}
+
+/// A known AC1 track position (data/circuits.tsv).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+/// The known position of an AC1 track folder (data/circuits.tsv).
+pub fn place(folder: &str) -> Option<Place> {
+    let f = folder.trim().to_lowercase();
+    include_str!("../../data/circuits.tsv").lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.starts_with('#') && !l.is_empty()).find_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        (c.len() >= 4 && c[0].split(',').any(|k| k.trim() == f)).then(|| Some(Place { name: c[3].to_string(), latitude: c[1].trim().parse().ok()?, longitude: c[2].trim().parse().ok()? })).flatten()
     })
 }
 
@@ -148,21 +167,42 @@ pub fn timezone(alpha2: &str, lon: f64, lat: f64) -> u32 {
         "GB" | "IE" | "PT" | "IM" | "JE" | "GG" | "IS" | "FO" => 9,
         "HU" => 10,
         "AT" => 11,
-        "AU" | "NZ" => 12,
+        // Australia by state: Western Australia (UTC+8) and the Northern
+        // Territory (+9.5) keep no daylight saving, like Japan (+9); South
+        // Australia (+9.5), Queensland and the south-east (+10) take
+        // Bathurst's value
+        "AU" => if lon < 129.0 || (lon < 138.0 && lat > -26.0) { 16 } else { 12 },
+        "NZ" => 12,
         "ZA" | "LS" | "SZ" | "BW" | "NA" | "ZW" => 14,
         "JP" => 16,
-        // continental US and Canada by region
-        "US" | "CA" => if lon > -87.5 { 17 } else if lon > -104.0 { 13 } else if lon > -115.0 { 13 } else { 15 },
-        "MX" => 13,
+        // the US and Canada by region: Eastern east of ~87.5 W (Deals Gap,
+        // Road Atlanta, Montreal), Central and Mountain as Texas, Pacific
+        // west of ~115 W (Alaska and Hawaii too: the nearest)
+        "US" | "CA" => if lon > -87.5 { 17 } else if lon > -115.0 { 13 } else { 15 },
+        "MX" => if lon < -114.5 && lat > 28.0 { 15 } else { 13 },
+        // Russia and Brazil span many zones: their real standard offset,
+        // then the nearest of the game's zones
+        "RU" => nearest_zone(russia_offset(lon)),
+        "BR" => nearest_zone(if lon < -66.5 && lat > -11.5 { -5.0 } else if lon < -50.5 && lat > -22.5 && !(lon > -54.5 && lat < -2.0) { -4.0 } else { -3.0 }),
         // the rest of central Europe keeps CET / CEST like Germany
         "CH" | "LI" | "LU" | "DK" | "NO" | "SE" | "PL" | "CZ" | "SK" | "SI" | "HR" | "BA" | "RS" | "ME" | "MK" | "AL" | "MT" => 3,
         _ => nearest_offset(lon),
     }
 }
 
+/// Russia's standard offset (hours) by longitude: Kaliningrad +2, Moscow
+/// +3 (to the Volga), then one hour per ~15 deg east, Kamchatka +12.
+fn russia_offset(lon: f64) -> f32 {
+    if lon < 22.9 { 2.0 } else if lon < 48.0 { 3.0 } else { (((lon - 48.0) / 14.0).floor() as f32 + 4.0).min(12.0) }
+}
+
 /// The zone whose standard offset is nearest the longitude's (lon / 15 h).
 fn nearest_offset(lon: f64) -> u32 {
-    let off = (lon / 15.0) as f32;
+    nearest_zone((lon / 15.0) as f32)
+}
+
+/// The zone whose standard offset is nearest `off` hours.
+fn nearest_zone(off: f32) -> u32 {
     // a country without its own value: prefer the generic zones
     let candidates = [0u32, 3, 12, 13, 14, 15, 16, 17];
     *candidates.iter().min_by(|&&a, &&b| {
@@ -182,14 +222,14 @@ pub fn continent_word(c: &str) -> String {
 
 /// Geography from the AC1 ui fields.
 pub fn of(country_text: &str, geo: Option<(f64, f64)>) -> Geo {
-    of_with(country_text, geo, None).0
+    of_with(country_text, geo, None, None).0
 }
 
 /// Geography from the AC1 ui fields and the stock twin's row, with a note
 /// when the geotags were not used. Geotags lying outside the named country
 /// (farther from its point than [`country_reach_km`]: ebisu_touge_course,
 /// "Japan" at 46.15 N 6.29 E) count as none.
-pub fn of_with(country_text: &str, geo: Option<(f64, f64)>, twin: Option<&Twin>) -> (Geo, Option<String>) {
+pub fn of_with(country_text: &str, geo: Option<(f64, f64)>, twin: Option<&Twin>, place: Option<&Place>) -> (Geo, Option<String>) {
     let c = find_country(country_text);
     let mut note = None;
     let geo = match (geo, c.as_ref().and_then(|c| c.point.map(|p| (c, p)))) {
@@ -204,6 +244,11 @@ pub fn of_with(country_text: &str, geo: Option<(f64, f64)>, twin: Option<&Twin>)
         // no geotags (Kunos ui_track.json files carry the placeholder
         // ["lat", "lon"]): the game's own row of the same circuit
         (None, Some(t)) => (t.latitude, t.longitude, false, Source::Twin(t.name.clone())),
+        // else the circuit's known position (data/circuits.tsv)
+        (None, None) if place.is_some() => {
+            let p = place.unwrap();
+            (p.latitude, p.longitude, false, Source::Place(p.name.clone()))
+        }
         // else the country's representative point, so the sun stands as
         // high as it does there (at the equator it stood ~24 deg higher at
         // Brands Hatch's 13:00); else the zone meridian at the equator
@@ -253,6 +298,19 @@ mod tests {
         assert_eq!(of("United States", Some((30.13, -97.64))).timezone, 13);
         assert_eq!(of("USA", Some((34.15, -83.81))).timezone, 17);
         assert_eq!(of("Australia", Some((-33.44, 149.55))).continent, "Australia");
+        assert_eq!(of("Australia", Some((-33.44, 149.55))).timezone, 12);
+        // Perth, Darwin: no daylight saving, +8 / +9.5 -> Japan's +9
+        assert_eq!(of("Australia", Some((-32.0, 115.9))).timezone, 16);
+        assert_eq!(of("Australia", Some((-12.4, 130.8))).timezone, 16);
+        assert_eq!(of("Australia", Some((-34.9, 138.6))).timezone, 12);
+        // Montreal Eastern, Calgary Mountain (as Texas), Vancouver Pacific
+        assert_eq!(of("Canada", Some((45.5, -73.52))).timezone, 17);
+        assert_eq!(of("Canada", Some((51.05, -114.07))).timezone, 13);
+        assert_eq!(of("Canada", Some((49.28, -123.12))).timezone, 15);
+        // Sochi +3 -> South Africa's +2; Vladivostok +10 -> Japan; Interlagos -3 -> Eastern
+        assert_eq!(of("Russia", Some((43.41, 39.96))).timezone, 14);
+        assert_eq!(of("Russia", Some((43.12, 131.89))).timezone, 16);
+        assert_eq!(of("Brazil", Some((-23.70, -46.70))).timezone, 17);
         assert_eq!(of("Italy", None).timezone, 2);
         assert_eq!(of("Japan", Some((35.37, 138.93))).timezone, 16);
         assert_eq!(of("Spain", Some((41.57, 2.26))).timezone, 6);
@@ -278,11 +336,33 @@ mod tests {
     #[test]
     fn geotags_outside_the_country() {
         // ebisu_touge_course: "Japan" with Geneva's coordinates
-        let (g, note) = of_with("Japan", Some((46.1508, 6.2943)), None);
+        let (g, note) = of_with("Japan", Some((46.1508, 6.2943)), None, None);
         assert!(note.is_some() && !g.located && g.source == Source::CountryPoint && g.longitude > 130.0);
         // real ones stay: Suzuka, Laguna Seca (far from the US point)
-        assert_eq!(of_with("Japan", Some((34.84, 136.54)), None).0.source, Source::Geotags);
-        assert_eq!(of_with("USA", Some((36.58, -121.75)), None).0.source, Source::Geotags);
+        assert_eq!(of_with("Japan", Some((34.84, 136.54)), None, None).0.source, Source::Geotags);
+        assert_eq!(of_with("USA", Some((36.58, -121.75)), None, None).0.source, Source::Geotags);
+    }
+
+    #[test]
+    fn known_places() {
+        // Kunos placeholders ["lat", "lon"]: the circuit, not the country
+        let p = place("ks_zandvoort").unwrap();
+        let (g, _) = of_with("Netherlands", None, None, Some(&p));
+        assert!(matches!(g.source, Source::Place(_)) && distance_km((g.latitude, g.longitude), (52.389, 4.541)) < 2.0);
+        // Deals Gap is US Eastern, Black Cat County (Los Angeles) Pacific
+        assert_eq!(of_with("United States", None, None, place("dealsgap").as_ref()).0.timezone, 17);
+        assert_eq!(of_with("U.S.A.", None, None, place("ks_black_cat_county").as_ref()).0.timezone, 15);
+        // geotags outside the country fall to the place (ebisu: Geneva's)
+        let (g, _) = of_with("Japan", Some((46.1508, 6.2943)), None, place("ebisu_touge_course").as_ref());
+        assert!(matches!(g.source, Source::Place(_)) && g.latitude > 37.0 && g.latitude < 38.0);
+        // geotags and the game's own row win
+        assert_eq!(of_with("Germany", Some((50.0, 7.0)), None, place("ks_nordschleife").as_ref()).0.source, Source::Geotags);
+        assert!(place("Monza").is_some() && place("ks_monza66").is_some() && place("nowhere").is_none());
+        // every row parses
+        let rows = include_str!("../../data/circuits.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).count();
+        let found = include_str!("../../data/circuits.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .filter(|l| place(l.split('\t').next().unwrap().split(',').next().unwrap()).is_some()).count();
+        assert_eq!(rows, found);
     }
 
     #[test]
@@ -313,8 +393,8 @@ mod tests {
         assert!(twin(&t, "Brands Hatch", "ITA", "x").is_none());
         assert!(twin(&t, "Ks Brands", "", "x").is_none());
         // used only without geotags; the time zone stays the country's
-        let (g, _) = of_with("Great Britain", None, Some(&tw));
+        let (g, _) = of_with("Great Britain", None, Some(&tw), place("ks_brands_hatch").as_ref());
         assert_eq!((g.latitude, g.source.clone(), g.timezone), (51.36, Source::Twin("Brands Hatch".into()), 9));
-        assert_eq!(of_with("Great Britain", Some((52.07, -1.02)), Some(&tw)).0.latitude, 52.07);
+        assert_eq!(of_with("Great Britain", Some((52.07, -1.02)), Some(&tw), None).0.latitude, 52.07);
     }
 }
