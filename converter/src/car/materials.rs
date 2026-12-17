@@ -1274,6 +1274,20 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
             }
             let em = m.prop("ksEmissive").map(|p| p.v3[0].max(p.v3[1]).max(p.v3[2])).unwrap_or(1.0);
             setp(&mut e, "Base_EmissiveIntensity", &[(em * EMISSIVE_SCALE).clamp(0.1, 4.0)]);
+            // a lit layer blended or cut over a dial keeps its alpha: the
+            // ks_ferrari_488_gtb / ks_ferrari_812_superfast tach graphics
+            // (display.dds, blend mode 1, alpha 0.49) and their backlight
+            // glow layer drew as one opaque disc over the face
+            let multimap = m.texture("txDetail").is_some() && uses_detail(m);
+            let cut = !multimap && (m.alpha_tested || m.blend_mode == 1)
+                && tex.image(&diffuse, skin.map(|x| x.1)).is_some_and(|(img, _, _)| mean(&img)[3] < 0.98);
+            if cut {
+                if let Some(ap) = tex.get(files, &diffuse, Role::Alpha, skin) {
+                    set_slot(&mut e, "Base_OpacityMap", &ap);
+                    setp(&mut e, "Base_HasOpacityMap", &[1.0]);
+                    setp(&mut e, "blendMode", &[2.0]);
+                }
+            }
             e
         }
         Kind::Disc => {

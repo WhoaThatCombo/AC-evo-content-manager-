@@ -109,6 +109,47 @@ pub fn lit_hue(tex_mean: [f32; 3], emissive: [f32; 3]) -> [f32; 3] {
     if h == [0.0; 3] { fx::hue(emissive) } else { h }
 }
 
+/// Linear mean colour of the texels a node's triangles cover (by UV area):
+/// an LED cut from a shared dial texture takes its own patch's colour, not
+/// the sheet's (ks_bmw_m4's orange / red RPM_LED_ segments on a grey dial
+/// sheet were lit white). None when the node has no UV area.
+fn covered_mean(k: &Kn5, name: &str, insts: &[Inst], node: &str, raw: &mut HashMap<String, Option<crate::io::texture::Image>>) -> Option<[f32; 3]> {
+    let img = raw.entry(name.to_lowercase()).or_insert_with(|| {
+        let t = k.textures.iter().find(|t| t.name.eq_ignore_ascii_case(name))?;
+        crate::io::texture::decode_any(t.data).ok()
+    }).as_ref()?;
+    if img.w == 0 || img.h == 0 {
+        return None;
+    }
+    let at = |uv: [f32; 2]| {
+        let x = ((uv[0] - uv[0].floor()) * img.w as f32) as usize % img.w as usize;
+        let y = ((uv[1] - uv[1].floor()) * img.h as f32) as usize % img.h as usize;
+        let o = (y * img.w as usize + x) * 4;
+        [0, 1, 2].map(|c| srgb_lin(img.px[o + c] as f32 / 255.0))
+    };
+    let (mut sum, mut wsum) = ([0f64; 3], 0f64);
+    for i in insts.iter().filter(|i| i.path.split('/').any(|c| c.eq_ignore_ascii_case(node))) {
+        for t in 0..i.mesh.index_count() / 3 {
+            let uv = [0, 1, 2].map(|j| i.mesh.uv(i.mesh.index(t * 3 + j) as usize));
+            let area = (((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) - (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1])) * 0.5).abs() as f64;
+            if area <= 0.0 {
+                continue;
+            }
+            let c = [(uv[0][0] + uv[1][0] + uv[2][0]) / 3.0, (uv[0][1] + uv[1][1] + uv[2][1]) / 3.0];
+            // the centroid and halfway to each corner
+            let pts = [c, [(c[0] + uv[0][0]) / 2.0, (c[1] + uv[0][1]) / 2.0], [(c[0] + uv[1][0]) / 2.0, (c[1] + uv[1][1]) / 2.0], [(c[0] + uv[2][0]) / 2.0, (c[1] + uv[2][1]) / 2.0]];
+            for q in pts {
+                let v = at(q);
+                for ch in 0..3 {
+                    sum[ch] += v[ch] as f64 * area;
+                }
+                wsum += area;
+            }
+        }
+    }
+    (wsum > 0.0).then(|| sum.map(|s| (s / wsum) as f32))
+}
+
 /// Linear mean colour and luminance image of an AC1 texture.
 fn tex_info(k: &Kn5, name: &str) -> Option<([f32; 3], crate::io::texture::Image)> {
     let t = k.textures.iter().find(|t| t.name.eq_ignore_ascii_case(name))?;
@@ -163,6 +204,32 @@ pub fn screen_series(car: &Car, insts: &[Inst]) -> HashMap<String, (&'static str
             }
         }
     }
+    // ks_maserati_levante's TAG_WATER_0..7: PREFIX + LED_COUNT segments
+    // over START_TEMP..END_TEMP, each shown from its share up
+    for (n, v) in water_segments(car) {
+        if all.contains(&n) {
+            out.entry(n).or_insert(("water_temperature_c", v));
+        }
+    }
+    out
+}
+
+/// Every WATER_TEMP_n segment: (lower-case node, degrees it lights at).
+fn water_segments(car: &Car) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    for (sec, kv) in car.ini("digital_instruments.ini").sections.iter() {
+        if !sec.starts_with("WATER_TEMP_") {
+            continue;
+        }
+        let Some(prefix) = kv.get("PREFIX").map(|p| p.trim().to_string()) else { continue };
+        let a = kv.get("START_INDEX").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+        let n = kv.get("LED_COUNT").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0).clamp(0, 200);
+        let t0 = kv.get("START_TEMP").and_then(|v| crate::ac1::ini::num_of(v)).unwrap_or(40.0) as f32;
+        let t1 = kv.get("END_TEMP").and_then(|v| crate::ac1::ini::num_of(v)).unwrap_or(120.0) as f32;
+        for k in 0..n {
+            out.push((format!("{prefix}{}", a + k).to_lowercase(), t0 + (t1 - t0) * k as f32 / n.max(1) as f32));
+        }
+    }
     out
 }
 
@@ -195,9 +262,17 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
     // cockpit's bounds counts (bmw_m4_gt3's TAG_0..9 shift lights sit
     // beside COCKPIT_HR, on the dash)
     let cb = crate::car::geometry::cockpit_box(insts);
+    // the bar segments the display page draws are on the dash whatever the
+    // hierarchy: an LED among them counts as the cockpit's too
+    // (honda_s2000_a_spec's cluster sits 13 cm ahead of everything under
+    // COCKPIT_HR; its shift segments RPM_79..88 continue the paged arc)
+    let bars = insts.iter().filter(|i| hints.page_series.contains(&i.node.to_lowercase()))
+        .map(crate::car::geometry::world_box)
+        .reduce(|a, b| ([0, 1, 2].map(|c| a.0[c].min(b.0[c])), [0, 1, 2].map(|c| a.1[c].max(b.1[c]))))
+        .map(|(a, b)| (a.map(|v| v - 0.03), b.map(|v| v + 0.03)));
     let nodes: HashMap<String, (bool, Option<String>)> = insts.iter().map(|i| {
         let tex = k.materials.get(i.material).and_then(|m| m.texture("txDiffuse")).map(String::from);
-        (i.node.to_lowercase(), (i.cockpit || crate::car::geometry::in_cockpit_box(i, cb), tex))
+        (i.node.to_lowercase(), (i.cockpit || crate::car::geometry::in_cockpit_box(i, cb) || crate::car::geometry::in_cockpit_box(i, bars), tex))
     }).collect();
     // (CSP telltales: under COCKPIT_HR only - aw_nissan_silvia_specr_sp_alt's
     // root-level gauge icons are alpha-cut quads an LED draws as black squares)
@@ -208,6 +283,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
         (e.iter().any(|x| *x > 0.0)).then(|| (i.node.to_lowercase(), e))
     }).collect();
     let mut tex_cache: HashMap<String, Option<([f32; 3], crate::io::texture::Image)>> = HashMap::new();
+    let mut tex_raw: HashMap<String, Option<crate::io::texture::Image>> = HashMap::new();
     let di = car.ini("digital_instruments.ini");
     let num = |kv: &indexmap::IndexMap<String, String>, k: &str| kv.get(k).and_then(|v| crate::ac1::ini::num_of(v)).map(|v| v as f32);
     // (node, what, AC1 EMISSIVE (None: second method))
@@ -215,6 +291,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
     // RPM_SERIE segments (they may share an index, see below)
     let mut series: HashSet<String> = HashSet::new();
     let mut unmapped: BTreeMap<String, usize> = BTreeMap::new();
+    let water_paged = water_segments(car);
     let mut n_drop = 0;
     for (sec, kv) in di.sections.iter() {
         if sec.starts_with("LED_") {
@@ -275,6 +352,16 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
                 if kv.get("OBJECT_NAME").is_some_and(|n| hints.page_series.contains(&n.trim().to_lowercase())) {
                     // drawn by the display page
                     hints.drop.insert(kv["OBJECT_NAME"].trim().to_lowercase());
+                    continue;
+                }
+                let pre = kv.get("PREFIX").map(|p| p.trim().to_lowercase()).unwrap_or_default();
+                let paged: Vec<&String> = water_paged.iter().map(|(n, _)| n)
+                    .filter(|n| kind == "WATER_TEMP" && !pre.is_empty() && n.starts_with(&pre) && hints.page_series.contains(*n)).collect();
+                if !paged.is_empty() {
+                    // its segments are drawn by the display page
+                    for n in paged {
+                        hints.drop.insert(n.clone());
+                    }
                     continue;
                 }
                 *unmapped.entry(kind.to_string()).or_default() += 1;
@@ -407,7 +494,13 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
         let tex = match nodes.get(&node) {
             Some((true, tex)) => tex.clone(),
             Some((false, _)) => {
-                p.notes.push(format!("leds: {node} is not in the cockpit - left as it is"));
+                // how far outside the cockpit's bounds (m, per axis)
+                let out = insts.iter().find(|i| i.node.eq_ignore_ascii_case(&node)).zip(cb).map(|(i, (lo, hi))| {
+                    let (a, b) = crate::car::geometry::world_box(i);
+                    [0, 1, 2].map(|c| (lo[c] - a[c]).max(b[c] - hi[c]).max(0.0))
+                });
+                let out = out.map_or(String::new(), |o| format!(" ({:.2} {:.2} {:.2} m outside its bounds)", o[0], o[1], o[2]));
+                p.notes.push(format!("leds: {node} is not in the cockpit{out} - left as it is"));
                 continue;
             }
             None => {
@@ -439,6 +532,8 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
             p.tex_of.insert(node.clone(), t.clone());
         }
         let info = tex.as_ref().and_then(|t| tex_cache.entry(t.to_lowercase()).or_insert_with(|| tex_info(k, t)).as_ref());
+        let own_mean = tex.as_ref().and_then(|t| covered_mean(k, t, insts, &node, &mut tex_raw));
+        let tex_mean = own_mean.or(info.map(|i| i.0)).unwrap_or([1.0; 3]);
         let (colour, hidden) = match emissive {
             // lit black in AC1 (ks_ferrari_sf70h LED_RPM_3): never brighter
             Some(e) if e == [0.0; 3] => {
@@ -448,7 +543,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
                 continue;
             }
             Some(e) => {
-                let mean = info.map(|i| i.0).unwrap_or([1.0; 3]);
+                let mean = tex_mean;
                 if let (Some(t), Some(i)) = (&tex, info) {
                     if !p.lum.iter().any(|(n, _)| n.eq_ignore_ascii_case(t)) {
                         p.lum.push((t.clone(), i.1.clone()));
@@ -459,14 +554,14 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
             // shown only while on, in its texture times its own ksEmissive
             // (ks_ferrari_488_gt3's limiter strip: 60,0,0 - red, not white)
             None => match own_emissive.get(&node) {
-                Some(e) => (lit_hue(info.map(|i| i.0).unwrap_or([1.0; 3]), *e), true),
+                Some(e) => (lit_hue(tex_mean, *e), true),
                 None => ([1.0; 3], true),
             },
         };
         // group rules carry their own colours: the same saturation
         let what = match what {
             LedKind::Groups(g) => LedKind::Groups(g.into_iter().map(|(f, v, e)| {
-                (f, v, lit_hue(info.map(|i| i.0).unwrap_or([1.0; 3]), if e == [0.0; 3] { [1.0; 3] } else { e }))
+                (f, v, lit_hue(tex_mean, if e == [0.0; 3] { [1.0; 3] } else { e }))
             }).collect()),
             w => w,
         };

@@ -724,52 +724,72 @@ fn clusters(s: &Screen, fonts: &[(String, Option<BitmapFont>)]) -> Vec<Cluster> 
         let n = ext.len();
         group = vec![0; n];
     }
-    let mut out: Vec<Cluster> = Vec::new();
-    let mut roots: Vec<usize> = Vec::new();
-    for i in 0..ext.len() {
-        let r = root(&mut group, i);
-        match roots.iter().position(|x| *x == r) {
-            Some(j) => out[j].items.push(i),
-            None => {
-                roots.push(r);
-                out.push(Cluster { items: vec![i], rect: [0.0; 4], z: 0.0 });
-            }
-        }
-    }
-    for c in &mut out {
-        let (mut a0, mut a1, mut b0, mut b1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-        let mut sz: f64 = 0.0;
-        for &k in &c.items {
-            a0 = a0.min(ext[k].0);
-            a1 = a1.max(ext[k].1);
-            b0 = b0.min(ext[k].2);
-            b1 = b1.max(ext[k].3);
-            sz = sz.max(s.items[k].size.max(if s.items[k].kind == "RPM_GRAPH" { 0.0 } else { 0.0 }));
-        }
-        let m = (sz * 0.3).max(0.001);
-        c.rect = [a0 - m, b0 - m, a1 + m, b1 + m];
-        if let Some(a) = s.area.filter(|_| s.join) {
-            c.rect = [c.rect[0].min(a[0]), c.rect[1].min(a[1]), c.rect[2].max(a[2]), c.rect[3].max(a[3])];
-        }
-        c.z = c.items.iter().map(|&k| s.items[k].pos[2]).sum::<f64>() / c.items.len() as f64;
-        // rpm-series segments within 3 cm (a bar beside the text), chained
-        let mut taken = vec![false; s.extra.len()];
-        loop {
-            let mut grew = false;
-            for (e, (r, z)) in s.extra.iter().enumerate() {
-                let g = 0.03;
-                if !taken[e] && (z - c.z).abs() < REACH && r[0] < c.rect[2] + g && r[2] > c.rect[0] - g && r[1] < c.rect[3] + g && r[3] > c.rect[1] - g {
-                    c.rect = [c.rect[0].min(r[0]), c.rect[1].min(r[1]), c.rect[2].max(r[2]), c.rect[3].max(r[3])];
-                    taken[e] = true;
-                    grew = true;
+    loop {
+        let mut out: Vec<Cluster> = Vec::new();
+        let mut roots: Vec<usize> = Vec::new();
+        for i in 0..ext.len() {
+            let r = root(&mut group, i);
+            match roots.iter().position(|x| *x == r) {
+                Some(j) => out[j].items.push(i),
+                None => {
+                    roots.push(r);
+                    out.push(Cluster { items: vec![i], rect: [0.0; 4], z: 0.0 });
                 }
             }
-            if !grew {
-                break;
+        }
+        for c in &mut out {
+            let (mut a0, mut a1, mut b0, mut b1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            let mut sz: f64 = 0.0;
+            for &k in &c.items {
+                a0 = a0.min(ext[k].0);
+                a1 = a1.max(ext[k].1);
+                b0 = b0.min(ext[k].2);
+                b1 = b1.max(ext[k].3);
+                sz = sz.max(s.items[k].size.max(if s.items[k].kind == "RPM_GRAPH" { 0.0 } else { 0.0 }));
+            }
+            let m = (sz * 0.3).max(0.001);
+            c.rect = [a0 - m, b0 - m, a1 + m, b1 + m];
+            if let Some(a) = s.area.filter(|_| s.join) {
+                c.rect = [c.rect[0].min(a[0]), c.rect[1].min(a[1]), c.rect[2].max(a[2]), c.rect[3].max(a[3])];
+            }
+            c.z = c.items.iter().map(|&k| s.items[k].pos[2]).sum::<f64>() / c.items.len() as f64;
+            // rpm-series segments within 3 cm (a bar beside the text), chained
+            let mut taken = vec![false; s.extra.len()];
+            loop {
+                let mut grew = false;
+                for (e, (r, z)) in s.extra.iter().enumerate() {
+                    let g = 0.03;
+                    if !taken[e] && (z - c.z).abs() < REACH && r[0] < c.rect[2] + g && r[2] > c.rect[0] - g && r[1] < c.rect[3] + g && r[3] > c.rect[1] - g {
+                        c.rect = [c.rect[0].min(r[0]), c.rect[1].min(r[1]), c.rect[2].max(r[2]), c.rect[3].max(r[3])];
+                        taken[e] = true;
+                        grew = true;
+                    }
+                }
+                if !grew {
+                    break;
+                }
             }
         }
+        // quads grown over the same bar segments (ks_maserati_levante's
+        // gear and speed both took its fuel / water bars) overlap: the one
+        // drawn last hid the other's text. One cluster then.
+        let mut merged = false;
+        for a in 0..out.len() {
+            for b in a + 1..out.len() {
+                let (ra, rb) = (out[a].rect, out[b].rect);
+                if ra[0] < rb[2] && rb[0] < ra[2] && ra[1] < rb[3] && rb[1] < ra[3] {
+                    let (x, y) = (root(&mut group, out[a].items[0]), root(&mut group, out[b].items[0]));
+                    if x != y {
+                        group[x] = y;
+                        merged = true;
+                    }
+                }
+            }
+        }
+        if !merged {
+            return out;
+        }
     }
-    out
 }
 
 // --------------------------------------------------------------- backdrop --

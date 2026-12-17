@@ -94,6 +94,12 @@ pub struct Spawns {
     /// in the game's order (start / finish last)
     pub gates: Vec<Gate>,
     pub notes: Vec<String>,
+    /// no AC_START_n and no AI line: the grid stands on the AC1 parking
+    /// places (`regrid_on_traced` moves it onto a traced line)
+    pub grid_on_pits: bool,
+    /// the start / finish gate was laid ahead of grid slot 0 (no AC1 time
+    /// lines, no AI line)
+    pub gate_laid: bool,
 }
 
 fn numbered<'a>(l: &'a Layout, prefix: &str) -> Vec<(u32, &'a Dummy)> {
@@ -174,7 +180,13 @@ const COLUMN: f32 = 2.5;
 /// touge) keeps every row on the line, the grid moved forward from the
 /// first point when it would not fit behind the start.
 fn along_line(l: &Layout, g: &Ground, n: usize, start: Option<f32>) -> Vec<Spot> {
-    let Some(ai) = &l.fast_lane else { return Vec::new() };
+    match &l.fast_lane {
+        Some(ai) => along_ai(ai, g, n, start),
+        None => Vec::new(),
+    }
+}
+
+fn along_ai(ai: &crate::ac1::ai::AiLine, g: &Ground, n: usize, start: Option<f32>) -> Vec<Spot> {
     let pts: Vec<[f32; 3]> = ai.points.iter().map(|p| p.pos).collect();
     if pts.len() < 4 || n == 0 {
         return Vec::new();
@@ -249,6 +261,7 @@ pub fn build(l: &Layout, g: &Ground) -> Spawns {
         if grid.is_empty() {
             s.notes.push("no AC_START_n and no AI line to lay a grid on: the grid is laid on the pit slots".into());
             grid = pits.clone();
+            s.grid_on_pits = true;
         } else {
             s.notes.push(format!("no AC_START_n: a {}-slot grid is laid along the AI line behind the start (the AC1 pit places stay pit / box spawns)", grid.len()));
         }
@@ -275,16 +288,57 @@ pub fn build(l: &Layout, g: &Ground) -> Spawns {
     if s.gates.is_empty() {
         // no AC1 time lines and no AI line: one start / finish line 10 m
         // ahead of grid slot 0, 30 m wide, so every mode has a lap line
-        if let Some(p) = s.grid.first() {
-            let f = norm3([p.fwd[0], 0.0, p.fwd[2]]);
-            let c = [p.pos[0] + f[0] * 10.0, p.pos[1], p.pos[2] + f[2] * 10.0];
-            let a = [c[0] + f[2] * 12.0, c[1], c[2] - f[0] * 12.0];
-            let b = [c[0] - f[2] * 12.0, c[1], c[2] + f[0] * 12.0];
-            s.gates.push(gate(0, a, b, Some(f), g));
+        if let Some(gt) = gate_ahead(&s.grid, g) {
+            s.gates.push(gt);
+            s.gate_laid = true;
             s.notes.push("no AC1 time lines or AI line: a start / finish line is laid 10 m ahead of grid slot 0".into());
         }
     }
     s
+}
+
+fn gate_ahead(grid: &[Spot], g: &Ground) -> Option<Gate> {
+    let p = grid.first()?;
+    let f = norm3([p.fwd[0], 0.0, p.fwd[2]]);
+    let c = [p.pos[0] + f[0] * 10.0, p.pos[1], p.pos[2] + f[2] * 10.0];
+    let a = [c[0] + f[2] * 12.0, c[1], c[2] - f[0] * 12.0];
+    let b = [c[0] - f[2] * 12.0, c[1], c[2] + f[0] * 12.0];
+    Some(gate(0, a, b, Some(f), g))
+}
+
+/// A grid left on the AC1 parking places (no AC_START_n, no AI line) moves
+/// onto the centre line traced from its slot 0 (gameplay::lines), as many
+/// slots as before: parking places face anywhere, and fd_texas2020's 32
+/// angled slots started the race sideways (game-check: 30 spawns 81..131
+/// deg off the line). A laid start / finish gate follows the new slot 0.
+/// The parking places stay the pit / box spawns. Returns whether it moved.
+pub fn regrid_on_traced(s: &mut Spawns, line: &super::ai::Line, g: &Ground) -> bool {
+    if !s.grid_on_pits || line.samples.len() < 4 {
+        return false;
+    }
+    use crate::ac1::ai::{AiExtra, AiLine, AiPoint};
+    let ai = AiLine {
+        version: 7,
+        points: line.samples.iter().enumerate().map(|(i, p)| AiPoint { pos: p.pos, dist: p.dist, id: i as i32 }).collect(),
+        extra: line.samples.iter().map(|p| AiExtra { side_left: p.sides[0], side_right: p.sides[1], ..Default::default() }).collect(),
+    };
+    let grid = along_ai(&ai, g, s.grid.len().min(24), None);
+    if grid.is_empty() {
+        return false;
+    }
+    let first_was_hot = s.hotlap.len() == 1 && s.grid.first().map_or(false, |p| p.pos == s.hotlap[0].pos);
+    s.notes.push(format!("the grid moved off the parking places onto the traced centre line: {} slot(s)", grid.len()));
+    s.grid = grid;
+    s.grid_on_pits = false;
+    if first_was_hot {
+        s.hotlap = s.grid.first().copied().into_iter().collect();
+    }
+    if s.gate_laid {
+        if let Some(gt) = gate_ahead(&s.grid, g) {
+            s.gates = vec![gt];
+        }
+    }
+    true
 }
 
 fn ground_y(g: &Ground, p: [f32; 3]) -> f32 {
@@ -508,6 +562,40 @@ mod tests {
         // the hotlap start is grid slot 0; the pit places stay where they are
         assert_eq!(s.hotlap[0].pos, s.grid[0].pos);
         assert!((s.pits[0].pos[2] + 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn parking_grid_moves_onto_a_traced_line() {
+        let g = flat();
+        // parking places facing +x, no start, no AI line, no time lines
+        let d: Vec<Dummy> = (0..6).map(|i| {
+            let mut x = dummy(&format!("AC_PIT_{i}"), [-30.0 + 4.0 * i as f32, 2.5, -20.0]);
+            x.world[0] = 0.0;
+            x.world[2] = -1.0;
+            x.world[8] = 1.0;
+            x.world[10] = 0.0;
+            x
+        }).collect();
+        let l = layout(d);
+        let mut s = build(&l, &g);
+        assert!(s.grid_on_pits && s.gate_laid);
+        assert!(s.grid[0].fwd[0] > 0.99);
+        // the traced centre line: open, straight along +z at x = 10, 8 m each side
+        let samples: Vec<crate::track::ai::Sample> = (0..100).map(|i| crate::track::ai::Sample {
+            pos: [10.0, 2.0, -90.0 + 1.7 * i as f32], dist: 1.7 * i as f32, fwd: [0.0, 0.0, 1.0], sides: [8.0, 8.0], ..Default::default()
+        }).collect();
+        let line = crate::track::ai::Line { samples, closed: false, length: 1.7 * 99.0, ..Default::default() };
+        assert!(regrid_on_traced(&mut s, &line, &g));
+        assert_eq!(s.grid.len(), 6);
+        for (k, p) in s.grid.iter().enumerate() {
+            assert!(p.fwd[2] > 0.99, "{k} {:?}", p.fwd);
+            assert!((p.pos[0] - 10.0).abs() < 4.0, "{k} {:?}", p.pos);
+        }
+        // the parking places stay the pits; the laid gate follows slot 0
+        assert!((s.pits[0].pos[2] + 20.0).abs() < 1e-3);
+        assert_eq!(s.gates.len(), 1);
+        // nothing to do a second time, nor with a grid from AC_START_n
+        assert!(!regrid_on_traced(&mut s, &line, &g));
     }
 
     #[test]

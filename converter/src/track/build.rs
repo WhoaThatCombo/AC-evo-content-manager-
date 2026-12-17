@@ -389,7 +389,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
         if g.is_empty() {
             bail!("layout {:?} has no physics meshes: nothing to drive on", l.name);
         }
-        let sp = spawns::build(l, &g);
+        let mut sp = spawns::build(l, &g);
         for n in &sp.notes {
             notes.push(format!("layout {:?}: {n}", l.name));
         }
@@ -425,6 +425,11 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
         // ---- gameplay: AI splines, pit lane, dynamic track
         let start = sp.grid.first().map(|s| (s.pos, s.fwd));
         let mut play = super::gameplay::lines(&scan, li, &g, &kinds, start);
+        if let Some(ideal) = play.ideal.as_ref() {
+            if spawns::regrid_on_traced(&mut sp, ideal, &g) {
+                notes.push(format!("layout {:?}: {}", l.name, sp.notes.last().unwrap()));
+            }
+        }
         for n in &play.notes {
             notes.push(format!("layout {:?}: {n}", l.name));
         }
