@@ -64,7 +64,9 @@
 //!   lines, kerbs extend the kerb sides, anything else drivable is outside;
 //!   a wall is a wall surface or a steep triangle 0.15..3 m above the
 //!   running ground height (low walls count), a step up of more than 0.5 m,
-//!   or the end of the ground.
+//!   or the end of the ground. Sides and kerb sides then go through a
+//!   running median of 7 points, so a pole on the tarmac does not notch the
+//!   limit lines.
 //! - Speeds: the AC1 per-point speeds when the file has them and their
 //!   lap is within 0.6..1.6 x the model's, else a
 //!   point-mass lap: corner speed sqrt(1.5 g R), acceleration 7 m/s^2
@@ -173,7 +175,7 @@ pub fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-fn norm(v: [f32; 3]) -> [f32; 3] {
+pub fn norm(v: [f32; 3]) -> [f32; 3] {
     super::scan::norm3(v)
 }
 
@@ -489,6 +491,12 @@ pub fn build(points: &[[f32; 3]], closed: bool, step: f32, g: &Ground, kinds: &[
             speed: speeds[i], pit, snapped: hits[i].is_some(), surface,
         });
     }
+    // the white lines are the road's edges, not every probe's: a pole or a
+    // gantry leg on the tarmac stops one probe short and notches the limit
+    // line (Zandvoort's main straight: one point at 9.5 m among 15 m ones;
+    // a projection onto the notch puts a car on the line outside it)
+    bridge_off_road(&mut samples, closed);
+    despike(&mut samples, closed);
     for i in 0..n {
         let a = idx(i as isize - 1, n, closed);
         let b = idx(i as isize + 1, n, closed);
@@ -498,6 +506,81 @@ pub fn build(points: &[[f32; 3]], closed: bool, step: f32, g: &Ground, kinds: &[
         }
     }
     Line { samples, closed, length, offset, snapped: share, ac1_speeds: from_ac1 }
+}
+
+/// Below this (m) on both sides a sample's line is off the road: its probes
+/// stopped at once.
+const OFF_ROAD: f32 = 0.3;
+
+/// Where the AC1 line leaves the road (a touge apex cut across the grass,
+/// Ebisu's last corner: four points at 0.05 m a side), the sides measured
+/// there are the grass edge under the car, not the road's: they are
+/// carried across from the samples either side instead, so the limit lines
+/// run through and the cut is not "all four wheels off" every lap.
+fn bridge_off_road(s: &mut [Sample], closed: bool) {
+    let n = s.len();
+    let off: Vec<bool> = s.iter().map(|q| q.sides[0] < OFF_ROAD && q.sides[1] < OFF_ROAD).collect();
+    if n < 3 || off.iter().all(|&o| o) || !off.iter().any(|&o| o) {
+        return;
+    }
+    let near = |i: usize, step: isize| -> Option<(usize, usize)> {
+        let mut k = i as isize;
+        for d in 1..n {
+            k += step;
+            if !closed && (k < 0 || k >= n as isize) {
+                return None;
+            }
+            let j = idx(k, n, closed);
+            if !off[j] {
+                return Some((j, d));
+            }
+        }
+        None
+    };
+    let fixed: Vec<(usize, [f32; 2], [f32; 2])> = (0..n).filter(|&i| off[i]).map(|i| {
+        let (sides, curbs) = match (near(i, -1), near(i, 1)) {
+            (Some((a, da)), Some((b, db))) => {
+                let t = da as f32 / (da + db) as f32;
+                let l = |x: f32, y: f32| x + (y - x) * t;
+                ([l(s[a].sides[0], s[b].sides[0]), l(s[a].sides[1], s[b].sides[1])], [l(s[a].curbs[0], s[b].curbs[0]), l(s[a].curbs[1], s[b].curbs[1])])
+            }
+            (Some((a, _)), None) | (None, Some((a, _))) => (s[a].sides, s[a].curbs),
+            (None, None) => (s[i].sides, s[i].curbs),
+        };
+        (i, sides, [curbs[0].max(sides[0]), curbs[1].max(sides[1])])
+    }).collect();
+    for (i, sides, curbs) in fixed {
+        s[i].sides = sides;
+        s[i].curbs = curbs;
+    }
+}
+
+/// Sides and kerb sides through a running median of SPIKE_WINDOW points
+/// (~10 m at 1.7 m a point): a dip or a peak of up to 3 points goes, a step
+/// (a pit mouth, a run-off) stays. Kerbs stay at least the sides.
+const SPIKE_WINDOW: usize = 7;
+
+fn despike(s: &mut [Sample], closed: bool) {
+    let n = s.len();
+    if n < SPIKE_WINDOW {
+        return;
+    }
+    let h = (SPIKE_WINDOW / 2) as isize;
+    let med = |get: &dyn Fn(&Sample) -> f32, i: usize| -> f32 {
+        let mut w: Vec<f32> = (-h..=h).map(|k| get(&s[idx(i as isize + k, n, closed)])).collect();
+        w.sort_by(|a, b| a.total_cmp(b));
+        w[w.len() / 2]
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let sides = [med(&|q| q.sides[0], i), med(&|q| q.sides[1], i)];
+        let curbs = [med(&|q| q.curbs[0], i).max(sides[0]), med(&|q| q.curbs[1], i).max(sides[1])];
+        out.push((sides, curbs));
+    }
+    for (q, (sides, curbs)) in s.iter_mut().zip(out) {
+        q.sides = sides;
+        q.curbs = curbs;
+    }
 }
 
 /// A road centre line traced on the ground from a start point and heading
@@ -1169,5 +1252,35 @@ mod tests {
         assert!((s.sides[0] - 3.0).abs() < 0.3 && (s.sides[1] - 7.0).abs() < 0.3, "{:?}", s.sides);
         assert!((s.walls[0] - 13.0).abs() < 0.6 && (s.walls[1] - 17.0).abs() < 0.6, "{:?}", s.walls);
         assert_eq!(s.curbs, s.sides);
+    }
+
+    #[test]
+    fn a_pole_does_not_notch_the_limit_line() {
+        // right side 15 m, one probe stopped at 9.5 m by a pole; a pit mouth
+        // (a lasting step to 4 m) stays
+        let mut v: Vec<Sample> = (0..40).map(|i| Sample { sides: [2.5, if i >= 25 { 4.0 } else { 15.0 }], curbs: [2.5, 15.0], ..Default::default() }).collect();
+        v[10].sides[1] = 9.5;
+        v[10].curbs[1] = 9.5;
+        despike(&mut v, true);
+        assert_eq!(v[10].sides[1], 15.0);
+        assert_eq!(v[30].sides[1], 4.0);
+        assert_eq!(v[24].sides[1], 15.0);
+        assert!(v.iter().all(|q| q.curbs[1] >= q.sides[1]));
+    }
+
+    #[test]
+    fn an_apex_cut_over_grass_keeps_its_limits() {
+        // 4 m left, 3 m right; four samples off the road (both probes at 0.05)
+        let mut v: Vec<Sample> = (0..20).map(|_| Sample { sides: [4.0, 3.0], curbs: [4.0, 3.0], ..Default::default() }).collect();
+        for q in &mut v[8..12] {
+            q.sides = [0.05, 0.05];
+            q.curbs = [1.05, 1.05];
+        }
+        bridge_off_road(&mut v, true);
+        assert!(v.iter().all(|q| q.sides == [4.0, 3.0] && q.curbs[0] >= 4.0));
+        // the start of an open line off the road takes the first good sample
+        let mut w: Vec<Sample> = (0..10).map(|i| Sample { sides: if i < 2 { [0.05, 0.05] } else { [5.0, 5.0] }, ..Default::default() }).collect();
+        bridge_off_road(&mut w, false);
+        assert_eq!(w[0].sides, [5.0, 5.0]);
     }
 }

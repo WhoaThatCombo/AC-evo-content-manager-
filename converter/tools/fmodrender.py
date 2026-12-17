@@ -194,6 +194,19 @@ def value_at(ks, t):
     return ks[-1][1]
 
 
+def wav_frames(path):
+    b = open(path, 'rb').read()
+    p, fmt = 12, None
+    while p + 8 <= len(b):
+        cid, n = b[p:p + 4], struct.unpack_from('<I', b, p + 4)[0]
+        if cid == b'fmt ':
+            fmt = struct.unpack_from('<HHIIHH', b, p + 8)
+        if cid == b'data' and fmt:
+            return min(n, len(b) - p - 8) // fmt[4]
+        p += 8 + n + (n & 1)
+    return 0
+
+
 def trim(path, frames):
     """Drop the first `frames` frames of a RIFF WAV (in place)."""
     b = bytearray(open(path, 'rb').read())
@@ -214,9 +227,78 @@ def trim(path, frames):
     open(path, 'wb').write(b)
 
 
+def render_script(rt, sc, out):
+    """Several event instances into one WAV (`script` command). `sc` = {"secs": s, "instances": [{"event":
+    path | {guid}, "pos": [x, y, z], "start": t0, "stop": t1, "volume": linear gain, "sets": {name: [[t, v], ...]}}]}: each instance
+    starts at t0, stops (allowing fade-out) at t1, its parameters follow the piecewise-linear keys. Returns
+    {index: [parameter names the event lacks]}."""
+    insts = sc['instances']
+    eds = []
+    for it in insts:
+        ed = rt.event(it['event'])
+        rt.ck(rt.st.FMOD_Studio_EventDescription_LoadSampleData(ed), 'load sample data')
+        eds.append(ed)
+    pre = 0
+    for _ in range(8000):
+        st = []
+        for ed in eds:
+            s = C.c_int()
+            rt.st.FMOD_Studio_EventDescription_GetSampleLoadingState(ed, C.byref(s))
+            st.append(s.value)
+        if all(v == 3 for v in st):
+            break
+        rt.update()
+        pre += 1
+        time.sleep(0.001)
+    lis = ATTR3D(VEC(0, 0, 0), VEC(0, 0, 0), VEC(0, 0, 1), VEC(0, 1, 0))
+    if rt.kind == 'evo':
+        rt.st.FMOD_Studio_System_SetListenerAttributes(rt.sys, 0, C.byref(lis), None)
+    else:
+        rt.st.FMOD_Studio_System_SetListenerAttributes(rt.sys, 0, C.byref(lis))
+    live = [None] * len(insts)
+    missing = {}
+    keys = [{k: sorted(v) for k, v in it.get('sets', {}).items()} for it in insts]
+    t, dt = 0.0, BLOCK / RATE
+    nup = 0
+    while t < sc['secs']:
+        nup += 1
+        for k, it in enumerate(insts):
+            if live[k] is None and t >= it.get('start', 0.0) and t < it.get('stop', 1e9):
+                inst = C.c_void_p()
+                rt.ck(rt.st.FMOD_Studio_EventDescription_CreateInstance(eds[k], C.byref(inst)), 'create instance')
+                x, y, z = it.get('pos', [0, 0, 3])
+                rt.st.FMOD_Studio_EventInstance_Set3DAttributes(inst, C.byref(ATTR3D(VEC(x, y, z), VEC(0, 0, 0), VEC(0, 0, 1), VEC(0, 1, 0))))
+                for n, ks in keys[k].items():
+                    if rt.set_param(inst, n, value_at(ks, t)):
+                        missing.setdefault(k, set()).add(n)
+                if it.get('volume', 1.0) != 1.0:
+                    rt.st.FMOD_Studio_EventInstance_SetVolume(inst, C.c_float(it['volume']))
+                rt.ck(rt.st.FMOD_Studio_EventInstance_Start(inst), 'start')
+                live[k] = inst
+            elif live[k] is not None and live[k] is not False:
+                if t >= it.get('stop', 1e9):
+                    rt.st.FMOD_Studio_EventInstance_Stop(live[k], 0)
+                    rt.st.FMOD_Studio_EventInstance_Release(live[k])
+                    live[k] = False
+                else:
+                    for n, ks in keys[k].items():
+                        rt.set_param(live[k], n, value_at(ks, t))
+        rt.update()
+        t += dt
+    for v in live:
+        if v:
+            rt.st.FMOD_Studio_EventInstance_Stop(v, 1)
+    rt.update()
+    rt.release()
+    # everything the output wrote before the timeline's first update (bank / sample loading) is cut:
+    # the file then starts at t = 0 of the script
+    trim(out, max(wav_frames(out) - (nup + 1) * BLOCK, 0))
+    return {k: sorted(v) for k, v in missing.items()}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['list', 'render'])
+    ap.add_argument('cmd', choices=['list', 'render', 'script'])
     ap.add_argument('banks', nargs='+')
     ap.add_argument('--rt', default='evo', choices=['evo', 'ac1'])
     ap.add_argument('--event')
@@ -225,11 +307,19 @@ def main():
     ap.add_argument('--guids')
     ap.add_argument('--pos', default='0,0,3')
     ap.add_argument('--set', action='append', default=[])
+    ap.add_argument('--script', help='script: JSON file (see render_script)')
     a = ap.parse_args()
-    rt = Rt(a.rt, a.out if a.cmd == 'render' else None)
+    rt = Rt(a.rt, a.out if a.cmd in ('render', 'script') else None)
     names = guid_names(a.guids)
     for b in a.banks:
         rt.load(b)
+    if a.cmd == 'script':
+        import json
+        miss = render_script(rt, json.load(open(a.script)), a.out)
+        for k, v in miss.items():
+            print('note: instance %d has no parameter %s' % (k, ', '.join(v)), file=sys.stderr)
+        print('wrote %s (%d bytes)' % (a.out, os.path.getsize(a.out)))
+        return
     if a.cmd == 'list':
         for ed in rt.events():
             gid = rt.ev_id(ed)

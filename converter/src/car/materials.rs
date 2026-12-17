@@ -112,6 +112,9 @@ pub struct Hints {
     /// lower-case material names taken as the paint when no material is
     /// car paint by the usual rule (see paint_fallback)
     pub paint: HashSet<String>,
+    /// lower-case names of the damage-shader materials that are NOT paint
+    /// (see `damage_not_paint`)
+    pub damage_not_paint: HashSet<String>,
 }
 
 fn re(p: &str) -> regex::Regex {
@@ -163,6 +166,32 @@ pub fn paint_fallback(mats: &[Material], h: &Hints) -> HashSet<String> {
     }).map(|m| m.name.to_lowercase()).collect()
 }
 
+/// The damage-shader (`ksPerPixelMultiMap_damage_dirt`) materials that are
+/// not the paint: Kunos put carbon, bare plastic, metal and bumpers on the
+/// damage shader too (the dent and dirt maps), e.g. ks_toyota_gt86
+/// `Dark_Plastic` (mat_BASE.dds under a carbon detail), ks_nissan_370z
+/// `EXT_bumpers`, ks_ferrari_sf70h's seven carbon / metal materials. As
+/// paint they took the paint finish (clear coat 0.55, roughness 0.3) and
+/// lost their detail layer (the GT86's black fog-lamp surround came out
+/// white). Paint = a damage material whose diffuse some skin replaces or
+/// whose name says paint / body (the usual names); the others are not -
+/// unless none qualifies, when every damage material stays paint as before.
+/// AC1 library (243 unprotected cars with a damage material): 50 of 322
+/// such materials on 30 cars are not paint by this rule; 2 cars have no
+/// qualifying one (bmw_1m `LIVREA`, bmw_z4 `CAR_CHAS_ext`) and keep theirs.
+pub fn damage_not_paint(mats: &[Material], h: &Hints) -> HashSet<String> {
+    let body = re(r"(paint|skin|body|chassis|livery|carpaint|coach)");
+    let dd: Vec<&Material> = mats.iter().filter(|m| m.shader.to_lowercase().contains("damage_dirt")).collect();
+    let paint = |m: &Material| {
+        let tex = m.texture("txDiffuse").map(|t| t.to_lowercase()).unwrap_or_default();
+        h.skin_textures.contains(&tex) || body.is_match(&m.name.to_lowercase())
+    };
+    if !dd.iter().any(|m| paint(m)) {
+        return HashSet::new();
+    }
+    dd.into_iter().filter(|m| !paint(m)).map(|m| m.name.to_lowercase()).collect()
+}
+
 /// A brake disc by name: disc / disk / rotor in the material or node name,
 /// or brake (freno, bremse, frein) in the material name. The node name alone
 /// does not count for "brake": AC1 wheels name whole rim nodes RIM_xx_brake.
@@ -182,7 +211,11 @@ pub fn kind_of(m: &Material, node: &str, under_wheel: bool, blur: bool, cockpit:
         return Kind::Mirror;
     }
     if under_wheel {
-        if sh.contains("tyre") || sh.contains("tire") || re(r"(tyre|tire)").is_match(&both) && !blur {
+        // a "_SUBn" mesh is one material of a split multi-material object:
+        // its node name names the whole wheel, not this part (mg_mga1965
+        // gb_65_wheel_wheel_tire_rr_SUB8 is the rim)
+        let by_name = if re(r"_sub\d+$").is_match(&node_l) { name.clone() } else { both.clone() };
+        if sh.contains("tyre") || sh.contains("tire") || re(r"(tyre|tire)").is_match(&by_name) && !blur {
             return Kind::Tyre;
         }
         if sh.contains("brakedisc") || disc_like(m, node) {
@@ -218,7 +251,7 @@ pub fn kind_of(m: &Material, node: &str, under_wheel: bool, blur: bool, cockpit:
         return Kind::Glass;
     }
     let tex = m.texture("txDiffuse").map(|t| t.to_lowercase()).unwrap_or_default();
-    if !cockpit && (sh.contains("damage_dirt") || h.paint.contains(&name)
+    if !cockpit && ((sh.contains("damage_dirt") && !h.damage_not_paint.contains(&name)) || h.paint.contains(&name)
         || (h.skin_textures.contains(&tex) && re(r"(paint|skin|body|chassis|livery|carpaint|coach)").is_match(&both))) {
         return Kind::Paint;
     }
@@ -253,6 +286,14 @@ pub fn metalness(m: &Material) -> f32 {
     let f0 = prop(m, "fresnelC").unwrap_or(0.04);
     let mut v = smooth(0.15, 0.5, f0);
     let both = m.name.to_lowercase();
+    // a material AC1 draws without reflection (no fresnelMaxLevel: the
+    // ksPerPixel / _UVMult shaders, or 0) is not metal whatever its name:
+    // avrp_falcon_xa_72's floor pan and cage ("steel", "metal",
+    // "ID06_painted_metal_rgh", "metal black.dds") are matte dark in AC1
+    // and came out light grey mirrors at metalness 0.6
+    if prop(m, "fresnelMaxLevel").map_or(true, |l| l <= 0.0) {
+        return v;
+    }
     if re(r"(chrome|cromo|polish|mirror)").is_match(&both) {
         v = v.max(0.95);
     } else if re(r"(metal|alu|steel|iron|exhaust|titan)").is_match(&both) {
@@ -278,14 +319,33 @@ pub struct Pbr {
 pub fn pbr(m: &Material, kind: Kind) -> Pbr {
     let exp = prop(m, "ksSpecularEXP").unwrap_or(20.0);
     let spec = prop(m, "ksSpecular").unwrap_or(0.3);
-    let lum = prop(m, "ksDiffuse").unwrap_or(0.4) + prop(m, "ksAmbient").unwrap_or(0.3);
-    let tint = (lum / 0.6).clamp(0.15, 1.0);
+    let (dif, amb) = (prop(m, "ksDiffuse").unwrap_or(0.4), prop(m, "ksAmbient").unwrap_or(0.3));
+    let metal = metalness(m);
+    let tint = ((amb + dif) / 0.6).clamp(0.15, 1.0);
     let (lo, hi) = match kind {
         Kind::Paint => (0.2, 0.55),
         Kind::Disc => (0.3, 0.7),
         _ => (0.15, 0.85),
     };
-    Pbr { rough: roughness(exp, spec).clamp(lo, hi), metal: metalness(m), tint }
+    Pbr { rough: roughness(exp, spec).clamp(lo, hi), metal, tint }
+}
+
+/// The base-colour factor of a cabin part from AC1's ksAmbient /
+/// ksDiffuse. AC1 shades in gamma space: the shown colour is tex x E x
+/// exposure, E = ksAmbient x ambient + ksDiffuse x sun x N.L, so in linear
+/// light a part is lin(tex) x (E x exposure)^2.2 - the track stage's
+/// reference light (`track::look::rendered_light`, from the install's
+/// colorCurves.ini / ppfilters), capped at 1 (a texture is not brightened
+/// past itself). Kunos colour cabins this way: one light-grey occlusion
+/// texture under the whole cabin, black plastic at ksAmbient 0.1 /
+/// ksDiffuse 0.075 (ks_mazda_mx5_nd INT_OCC_Plastic_GREY): 0.057 here. The
+/// linear rule (`pbr`: (ksAmbient + ksDiffuse) / 0.6, at least 0.15) gave
+/// 0.29 and turned black cabins mid grey. Exterior parts keep the linear
+/// rule: there Kunos pair a low diffuse with a strong additive reflection
+/// (ks_lamborghini_huracan_gt3 EXT_Rim 0.1 / 0.1, isAdditive 1) that EVO's
+/// dielectric does not reproduce, so the darker factor turned them black.
+pub fn cabin_tint(ks_ambient: f32, ks_diffuse: f32) -> f32 {
+    crate::track::look::rendered_light(ks_ambient.max(0.0), ks_diffuse.max(0.0)).clamp(0.02, 1.0)
 }
 
 // ------------------------------------------------------------ textures --
@@ -347,6 +407,9 @@ pub struct Tex<'a> {
     means: HashMap<String, [f32; 3]>,
     /// the same over (1 - diffuse alpha): the share a detail layer scales
     means_under: HashMap<String, [f32; 3]>,
+    /// where the meshes sample each diffuse (lower-cased name -> COVER x
+    /// COVER cells; None: no mesh uses it)
+    cover: HashMap<String, Option<Vec<bool>>>,
     /// longest side for colour maps / everything else (ours: stock cars top
     /// out at 4096; ACECONV_TEXMAX lowers both)
     pub max_color: u32,
@@ -407,6 +470,41 @@ pub fn colour_format(img: &Image, paint: bool) -> Fmt {
     if opaque && !paint { Fmt::Bc1D } else { Fmt::Bc7 }
 }
 
+/// Side of the UV coverage grid (`Tex::coverage`).
+const COVER: usize = 128;
+
+/// Mark the cells of one UV triangle (shifted into the unit tile by its
+/// first corner; cells wrap), its corners always.
+fn raster_uv(g: &mut [bool], uv: [[f32; 2]; 3]) {
+    let off = [uv[0][0].floor(), uv[0][1].floor()];
+    let p = uv.map(|q| [(q[0] - off[0]) * COVER as f32, (q[1] - off[1]) * COVER as f32]);
+    let cell = |x: f32, y: f32| (y.floor() as i64).rem_euclid(COVER as i64) as usize * COVER + (x.floor() as i64).rem_euclid(COVER as i64) as usize;
+    for q in &p {
+        g[cell(q[0], q[1])] = true;
+    }
+    let (x0, x1) = (p.iter().map(|q| q[0]).fold(f32::MAX, f32::min), p.iter().map(|q| q[0]).fold(f32::MIN, f32::max));
+    let (y0, y1) = (p.iter().map(|q| q[1]).fold(f32::MAX, f32::min), p.iter().map(|q| q[1]).fold(f32::MIN, f32::max));
+    // a triangle spanning many tiles (a tiled UV) covers everything
+    if x1 - x0 > 4.0 * COVER as f32 || y1 - y0 > 4.0 * COVER as f32 {
+        g.iter_mut().for_each(|c| *c = true);
+        return;
+    }
+    let e = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let area = e(p[0], p[1], p[2]);
+    if area.abs() < 1e-9 {
+        return;
+    }
+    for y in y0.floor() as i64..=y1.ceil() as i64 {
+        for x in x0.floor() as i64..=x1.ceil() as i64 {
+            let c = [x as f32 + 0.5, y as f32 + 0.5];
+            let (a, b, d) = (e(p[1], p[2], c) / area, e(p[2], p[0], c) / area, e(p[0], p[1], c) / area);
+            if a >= 0.0 && b >= 0.0 && d >= 0.0 {
+                g[cell(c[0], c[1])] = true;
+            }
+        }
+    }
+}
+
 pub fn srgb_lin(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
@@ -423,6 +521,27 @@ pub fn lin_srgb(l: f32) -> f32 {
 /// EVO colours of the same names (mazda_paint_*.oemmultilayercolor): bright
 /// colours land within about 15 %, dark ones are lifted the way Kunos
 /// lifted them (black 0.002 -> 0.008, stock 0.013).
+/// A light level snapped to quarter stops (2^(-k/4)); 1 at 0.97 and up.
+pub fn snap_gain(g: f32) -> f32 {
+    if !(g < 0.97) {
+        return 1.0;
+    }
+    2f32.powf(-(-g.max(1e-3).log2() * 4.0).round() / 4.0)
+}
+
+/// Metalness of a metallic / pearl paint: the stock metallic paints
+/// (.oemmultilayercolor field 4, 183 named met / pearl / mica) sit at a
+/// median 0.85..0.9 - silvers included - except the whites: 13 white
+/// metallics / pearls at 0.2..0.7, median 0.5 (Audi Glacier, BMW Brilliant
+/// 0.5, Honda Neutron 0.7). A white is one named so (the AC1 skin) or one
+/// at 0.7 and up (linear). 0.85 turned ks_nissan_370z's pearl white
+/// silver-grey.
+pub fn paint_metal(c: [f32; 3], name: &str) -> f32 {
+    let n = name.to_lowercase();
+    let white = ["white", "bianco", "blanc", "weiss", "snow", "ivory"].iter().any(|w| n.contains(w));
+    if white || c[0].max(c[1]).max(c[2]) >= 0.7 { 0.5 } else { 0.85 }
+}
+
 pub fn paint_tone(v: f32) -> f32 {
     0.85 * v.max(0.0).powf(0.75)
 }
@@ -443,9 +562,66 @@ impl<'a> Tex<'a> {
         let by_name = k.textures.iter().enumerate().filter(|(_, t)| t.active).map(|(i, t)| (t.name.to_lowercase(), i)).collect();
         let lim = std::env::var("ACECONV_TEXMAX").ok().and_then(|v| v.parse().ok()).unwrap_or(4096u32);
         Tex {
-            k, by_name, base: format!("content\\cars\\{id}"), done: HashMap::new(), used_names: HashSet::new(), means: HashMap::new(), means_under: HashMap::new(),
+            k, by_name, base: format!("content\\cars\\{id}"), done: HashMap::new(), used_names: HashSet::new(), means: HashMap::new(), means_under: HashMap::new(), cover: HashMap::new(),
             max_color: lim.min(4096), max_other: lim.min(2048), default_skin: None, count: 0, bytes: 0, notes: Vec::new(),
         }
+    }
+
+    /// The UV cells of diffuse `name` that some mesh samples (its
+    /// materials' triangles rasterised in UV space, wrapped into one tile).
+    /// AC1 atlases leave a lot unused and black (ks_nissan_370z's body.dds:
+    /// 41 % at 0, the painted texels 0.84): a mean over the whole image read
+    /// a pearl white as 0.31 grey.
+    fn coverage(&mut self, name: &str) -> Option<&Vec<bool>> {
+        let key = name.to_lowercase();
+        if !self.cover.contains_key(&key) {
+            let mats: HashSet<usize> = self.k.materials.iter().enumerate()
+                .filter(|(_, m)| m.texture("txDiffuse").map_or(false, |t| t.eq_ignore_ascii_case(name))).map(|(i, _)| i).collect();
+            let mut nodes = Vec::new();
+            self.k.root.walk(crate::ac1::kn5::IDENTITY, &mut nodes);
+            let mut g = vec![false; COVER * COVER];
+            let mut any = false;
+            for (n, _) in nodes {
+                let crate::ac1::kn5::NodeKind::Mesh(mesh) = &n.kind else { continue };
+                if mesh.material_id < 0 || !mats.contains(&(mesh.material_id as usize)) {
+                    continue;
+                }
+                for t in 0..mesh.index_count() / 3 {
+                    let uv = [0, 1, 2].map(|j| mesh.uv(mesh.index(t * 3 + j) as usize));
+                    if uv.iter().flatten().any(|v| !v.is_finite()) {
+                        continue;
+                    }
+                    raster_uv(&mut g, uv);
+                    any = true;
+                }
+            }
+            let any = any && g.iter().any(|&c| c);
+            self.cover.insert(key.clone(), any.then_some(g));
+        }
+        self.cover.get(&key).and_then(|c| c.as_ref())
+    }
+
+    /// The mean (sRGB 0..1, alpha last) of texture `name` over the texels a
+    /// mesh samples (`coverage`; the whole image when no mesh uses it).
+    pub fn covered_mean(&mut self, name: &str, skin: Option<&Path>) -> Option<[f32; 4]> {
+        let (img, _, _) = self.image(name, skin)?;
+        let Some(g) = self.coverage(name).cloned() else { return Some(mean(&img)) };
+        let (w, h) = (img.w as usize, img.h as usize);
+        let step = ((w * h) / 65536).max(1);
+        let (mut s, mut n) = ([0f64; 4], 0f64);
+        for (i, p) in img.px.chunks_exact(4).enumerate().step_by(step) {
+            let (x, y) = (i % w, i / w);
+            if g[(y * COVER / h) * COVER + x * COVER / w] {
+                for k in 0..4 {
+                    s[k] += p[k] as f64 / 255.0;
+                }
+                n += 1.0;
+            }
+        }
+        if n < 1.0 {
+            return Some(mean(&img));
+        }
+        Some([(s[0] / n) as f32, (s[1] / n) as f32, (s[2] / n) as f32, (s[3] / n) as f32])
     }
 
     /// The source bytes of a texture: the skin's own file when the skin
@@ -515,6 +691,18 @@ impl<'a> Tex<'a> {
     }
 
     /// `src`: the AC1 texture's relative name (the header's source path).
+    /// A colour map we made (sRGB, stock format), written at `path`.
+    pub fn put_colour(&mut self, files: &mut Files, path: &str, img: &Image, src: &str) {
+        let fmt = colour_format(img, false);
+        self.put(files, path, img, fmt, true, src);
+    }
+
+    /// A flat tangent-space normal map at `path` (stock normal-map format).
+    pub fn put_flat_normal(&mut self, files: &mut Files, path: &str, src: &str) {
+        let img = Image { w: 8, h: 8, px: [128u8, 128, 255, 255].repeat(64) };
+        self.put(files, path, &img, Fmt::Bc6h, false, src);
+    }
+
     fn put(&mut self, files: &mut Files, path: &str, img: &Image, fmt: Fmt, srgb: bool, src: &str) {
         let e = texture::encode(img, fmt, srgb, src);
         self.count += 1;
@@ -559,7 +747,13 @@ impl<'a> Tex<'a> {
     /// of the map. `paint`: also apply the paint tone curve (see
     /// `paint_tone`). Returns (path, mean linear colour as shown, layer
     /// included).
-    pub fn albedo(&mut self, files: &mut Files, m: &Material, skin: Option<(&str, &Path)>, paint: bool) -> Option<(String, [f32; 3])> {
+    /// `gain`: the material's light level (AC1 ksAmbient / ksDiffuse),
+    /// baked into the map - a bound colour map wins over Base_Basecolor, so
+    /// a tint there never reached the screen (black AC1 cabin plastic drawn
+    /// in its atlas grey). Snapped to quarter stops: one atlas shared by
+    /// many materials gets a few variants, not one per material.
+    pub fn albedo(&mut self, files: &mut Files, m: &Material, skin: Option<(&str, &Path)>, paint: bool, gain: f32) -> Option<(String, [f32; 3])> {
+        let gain = snap_gain(gain);
         let dname = m.texture("txDiffuse").unwrap_or("").to_string();
         let (img, from_skin, h) = self.image(&dname, skin.map(|s| s.1))?;
         let detail_name = m.texture("txDetail").filter(|_| uses_detail(m)).unwrap_or("").to_string();
@@ -569,9 +763,9 @@ impl<'a> Tex<'a> {
         let dh = det.as_ref().map(|d| d.2).unwrap_or(0);
         // a layered detail is not in the base map: one base per diffuse
         let key = if layered.is_some() {
-            (h ^ 0x5eed_1a7e ^ (paint as u64) << 63, Role::Color)
+            (h ^ 0x5eed_1a7e ^ (paint as u64) << 63 ^ (gain.to_bits() as u64).rotate_left(29), Role::Color)
         } else {
-            (h ^ dh.rotate_left(17) ^ (paint as u64) << 63 ^ (mult.to_bits() as u64) << 7, Role::Color)
+            (h ^ dh.rotate_left(17) ^ (paint as u64) << 63 ^ (mult.to_bits() as u64) << 7 ^ (gain.to_bits() as u64).rotate_left(29), Role::Color)
         };
         let lut: Vec<f32> = (0..256).map(|i| srgb_lin(i as f32 / 255.0)).collect();
         // the layer's mean (linear, toned for paint): only for the mean colour
@@ -608,9 +802,17 @@ impl<'a> Tex<'a> {
         let mut px = vec![0u8; (w * hh * 4) as usize];
         let mut sum = [0f64; 3];
         let mut under = [0f64; 3];
+        // the means count only the texels a mesh shows
+        let cover = self.coverage(&dname).cloned();
+        let mut n = 0f64;
         for y in 0..hh {
             for x in 0..w {
                 let i = ((y * w + x) * 4) as usize;
+                let wgt = cover.as_ref().map_or(1.0, |g| {
+                    let (cx, cy) = ((x as usize * COVER) / w as usize, (y as usize * COVER) / hh as usize);
+                    if g[cy * COVER + cx] { 1.0f32 } else { 0.0 }
+                });
+                n += wgt as f64;
                 let c = &img.px[i..i + 4];
                 let a = if has_detail { c[3] as f32 / 255.0 } else { 1.0 };
                 let d = if tiled {
@@ -627,14 +829,15 @@ impl<'a> Tex<'a> {
                     if paint {
                         v = paint_tone(v);
                     }
-                    sum[k] += v as f64;
-                    under[k] += (v * (1.0 - a)) as f64;
+                    v *= gain;
+                    sum[k] += (v * wgt) as f64;
+                    under[k] += (v * (1.0 - a) * wgt) as f64;
                     px[i + k] = (lin_srgb(v) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
                 }
                 px[i + 3] = if has_detail { 255 } else { c[3] };
             }
         }
-        let n = (w * hh).max(1) as f64;
+        let n = n.max(1.0);
         let mean_lin = [(sum[0] / n) as f32, (sum[1] / n) as f32, (sum[2] / n) as f32];
         let out = Image { w, h: hh, px };
         let dir = match (from_skin, skin) {
@@ -645,7 +848,8 @@ impl<'a> Tex<'a> {
                 _ => format!("{}\\texture", self.base),
             },
         };
-        let p = self.unique_path(files, &dir, &slug(&dname));
+        let stem = if gain < 1.0 { format!("{}_l{}", slug(&dname), (-gain.log2() * 4.0).round() as i32) } else { slug(&dname) };
+        let p = self.unique_path(files, &dir, &stem);
         let fmt = colour_format(&out, paint);
         let src = ac1_name(&dname, from_skin, skin.map(|s| s.0));
         self.put(files, &p, &out, fmt, true, &src);
@@ -917,8 +1121,17 @@ impl Templates {
         for n in ["DRS_CustomizedMap", "Rain_RefractionMask"] {
             set_slot(&mut windshield_int, n, "");
         }
+        // the simple template is a bared ext_mech_blanking, which lists no
+        // Blue / Green layer override switches: `setp` (template = whitelist)
+        // then dropped BlueOverrideMultiply_BaseColor and an exterior tiled
+        // detail (carbon, leather, alu) never tinted the base. The donor's
+        // paint (same shader) lists them all.
+        let mut simple = load(&refmats.join("simple_refmat.material"))?;
+        if let Ok(paint) = donor_mat(files, id, "EXT_SKIN.material") {
+            widen(&mut simple, &paint, "Override");
+        }
         Ok(Templates {
-            simple: load(&refmats.join("simple_refmat.material"))?,
+            simple,
             simple_int: plain("INT_ELEC_BLANKING.material")?,
             emissive: load(&refmats.join("emi_refmat.material"))?,
             glass_ext: donor_mat(files, id, "EXT_WINDOWS.material")?,
@@ -941,6 +1154,20 @@ pub struct MatIn<'m> {
     pub skin: Option<(&'m str, PathBuf)>,
     /// paint: metallic finish (from the skin name)
     pub metallic: bool,
+}
+
+/// Add to `m` (zero-valued) every property of `other` whose name contains
+/// `pat` and that `m` lacks, when both are the same shader.
+fn widen(m: &mut Msg, other: &Msg, pat: &str) {
+    if m.str(1) != other.str(1) {
+        return;
+    }
+    let names: Vec<String> = other.subs(4).iter().filter_map(|p| p.str(1)).filter(|n| n.contains(pat)).collect();
+    for n in names {
+        if !has(m, &n) {
+            set_prop(m, &n, &[0.0]);
+        }
+    }
 }
 
 fn has(m: &Msg, name: &str) -> bool {
@@ -969,12 +1196,12 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
             // its Base_* slots hold the editor defaults on every stock lens
             let mut l = t.lamp_glass.clone();
             setp(&mut l, "HasBaseColorMap", &[0.0]);
-            if let Some((img, _, _)) = tex.image(&diffuse, skin.map(|s| s.1)) {
-                let mu = mean(&img);
+            if let Some(mu) = tex.covered_mean(&diffuse, skin.map(|s| s.1)) {
                 if mu[0].max(mu[1]).max(mu[2]) > 0.08 {
                     if let Some(p) = tex.get(files, &diffuse, Role::Color, skin) {
                         set_slot(&mut l, "txDiffuse", &p);
                         setp(&mut l, "HasBaseColorMap", &[1.0]);
+                        lens_opacity(&mut l, m, mu[3]);
                     }
                 }
             }
@@ -991,6 +1218,8 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
                     // VehicleGlass: txDiffuse + HasBaseColorMap (see LampGlass)
                     set_slot(&mut l, "txDiffuse", &p);
                     setp(&mut l, "HasBaseColorMap", &[1.0]);
+                    // no lens_opacity here: a glass LAMP at its AC1 alpha
+                    // (~1) drew no glow (shelby_cobra_427sc's headlamps)
                 } else {
                     set_slot(&mut l, "Base_BaseColorMap", &p);
                     setp(&mut l, "Base_HasBaseColorMap", &[1.0]);
@@ -1025,7 +1254,7 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
             // the stock disc shader (brake glow through its emissive map);
             // the donor's disc-specific maps are dropped for the AC1 ones
             let mut d = t.disc.clone();
-            if let Some((p, _)) = tex.albedo(files, m, skin, false) {
+            if let Some((p, _)) = tex.albedo(files, m, skin, false, 1.0) {
                 set_slot(&mut d, "Base_BaseColorMap", &p);
                 setp(&mut d, "Base_HasBaseColorMap", &[1.0]);
             }
@@ -1071,6 +1300,27 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
 /// `glass` on a given stock template (the interior windscreen).
 pub fn glass_on(tex: &mut Tex, tmpl: &Msg, m: &Material, skin: Option<(&str, &Path)>) -> Msg {
     glass(tex, tmpl, m, m.texture("txDiffuse").unwrap_or(""), skin)
+}
+
+/// A coloured AC1 lens drawn alpha-blended shows its texture at the
+/// texture's alpha (simt_nissan_skyline_gtr_32's front indicator: solid
+/// orange at 0.90, its headlight glass grey at 0.79). The stock VehicleGlass
+/// lens takes that as UseOpacityOverride / OpacityOverride (stock lenses
+/// 0.3..1: clear 0.35, coloured and inner lenses 0.7..0.85); the template's
+/// 0.35 drew both as clear glass. The lens stays glass even when nearly
+/// opaque, capped at 0.9: EVO glass passes the glow of the lamp behind it,
+/// where an opaque lens hid w_datsun_240z's and bdc_streetspec_ae86_v4's
+/// indicator bulbs and a 1.0 lens shelby_cobra_427sc's headlamps. A lens
+/// with a colour map takes Basecolor 0.8 (stock lenses with HasBaseColorMap:
+/// 0.55..1, median 0.79; the template's 0.35 is the mapless clear lens's and
+/// darkened the colour).
+fn lens_opacity(l: &mut Msg, m: &Material, alpha: f32) {
+    let w = crate::io::material::get_prop(l, "Basecolor", 4).map_or(0.47, |b| b[3]);
+    setp(l, "Basecolor", &[0.8, 0.8, 0.8, w]);
+    if m.blend_mode == 1 {
+        setp(l, "UseOpacityOverride", &[1.0]);
+        setp(l, "OpacityOverride", &[alpha.clamp(0.3, 0.9)]);
+    }
 }
 
 /// Window / gauge glass: the stock glass of that role as it is (the donor's
@@ -1120,13 +1370,23 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
     let m = inp.m;
     let mut s = tmpl.clone();
     let p = pbr(m, inp.kind);
-    let mut base = [p.tint, p.tint, p.tint, 1.0];
+    let tint = if inp.interior && inp.kind == Kind::Generic && p.metal < 0.5 {
+        cabin_tint(prop(m, "ksAmbient").unwrap_or(0.3), prop(m, "ksDiffuse").unwrap_or(0.4))
+    } else {
+        p.tint
+    };
+    let mut base = [tint, tint, tint, 1.0];
     let multimap = m.texture("txDetail").is_some() && uses_detail(m);
+    let mut shown = None;
     match tex.image(diffuse, skin.map(|x| x.1)) {
         Some((img, _, _)) if { let mu = mean(&img); mu[0].max(mu[1]).max(mu[2]) > 0.02 || multimap } => {
-            if let Some((path, _)) = tex.albedo(files, m, skin, inp.kind == Kind::Paint) {
+            let paint = inp.kind == Kind::Paint;
+            if let Some((path, c)) = tex.albedo(files, m, skin, paint, if paint { 1.0 } else { tint }) {
+                shown = Some(c);
                 set_slot(&mut s, "Base_BaseColorMap", &path);
                 setp(&mut s, "Base_HasBaseColorMap", &[1.0]);
+                // the level is in the map now
+                base = [1.0, 1.0, 1.0, 1.0];
             }
             if let Some(d) = tex.detail_layer(files, m, skin, inp.kind == Kind::Paint) {
                 apply_detail(&mut s, &d);
@@ -1153,9 +1413,13 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
         }
     }
     setp(&mut s, "Base_Basecolor", &base);
-    // the damage shaders' txNormal is the dent map shown with damage
+    // the damage shaders' txNormal is the dent map shown with damage; an
+    // object-space normal map (nmObjectSpace 1: bmw_1m and tatuusfa1 rims,
+    // bmw_1m lamps) read as tangent space tilts every normal (blue-white
+    // rims): dropped, the mesh normals are right
     let damage = m.shader.to_lowercase().contains("damage");
-    if let Some(n) = m.texture("txNormal").filter(|_| !damage) {
+    let object_space = prop(m, "nmObjectSpace").map_or(false, |v| v > 0.5);
+    if let Some(n) = m.texture("txNormal").filter(|_| !damage && !object_space) {
         if let Some(np) = tex.get(files, n, Role::Normal, skin) {
             set_slot(&mut s, "Base_NormalMap", &np);
             setp(&mut s, "Base_HasNormalMap", &[1.0]);
@@ -1171,11 +1435,27 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
             // clear coat 0.5..0.6, clear-coat roughness 0; metallic / mica
             // 0.85..0.9, 0.45, 0.7, 0); the AC1 maps' roughness is dropped
             // on paint (stock paint carries none)
-            let (mm, rr, cc) = if inp.metallic { (0.85, 0.45, 0.7) } else { (0.0, 0.3, 0.55) };
+            let (mm, rr, cc) = if inp.metallic { (paint_metal(shown.unwrap_or([0.3; 3]), inp.skin.as_ref().map_or("", |x| x.0)), 0.45, 0.7) } else { (0.0, 0.3, 0.55) };
             metal = mm;
             rough = rr;
             setp(&mut s, "Base_ClearCoat", &[cc]);
             setp(&mut s, "Base_ClearCoatRoughness", &[0.0]);
+            // the livery is printed in the base map, colour and all. The
+            // visual preset's OEM colour (the menu swatch) lands on the
+            // first channel: with no splat that is the Base layer, whose
+            // Base_Basecolor multiplies the map - the colour twice (a 0.31
+            // "pearl white" turned the 370z silver-grey). Stock printed
+            // liveries (ks_bmw_m4_gt3 design 1) route it to the Red layer
+            // instead; here a constant zero splat keeps that layer unseen.
+            // A paint that already has a splat (the AC1 maps' detail layers)
+            // routes the swatch to Red as it is, and an enabled Red layer
+            // would draw it wherever that splat's red is set (lotus_98t's
+            // livery turned flat brown).
+            if crate::io::material::get_slot(&s, "SpatMap").map_or(true, |p| p.is_empty()) {
+                setp(&mut s, "Red_Enable", &[1.0]);
+                setp(&mut s, "Splatmap_UseConstant", &[1.0]);
+                setp(&mut s, "Splatmap_Constant", &[0.0, 0.0, 0.0, 0.0]);
+            }
         }
         Kind::Disc => {
             metal = 0.9;
@@ -1227,6 +1507,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uv_coverage_marks_the_triangle_only() {
+        let mut g = vec![false; COVER * COVER];
+        // the lower-left half of the left half of the tile, shifted one tile over
+        raster_uv(&mut g, [[1.0, 0.0], [1.5, 0.0], [1.0, 1.0]]);
+        let n = g.iter().filter(|&&c| c).count() as f32 / (COVER * COVER) as f32;
+        assert!((n - 0.25).abs() < 0.03, "{n}");
+        assert!(g[10 * COVER + 5] && !g[10 * COVER + 100]);
+    }
+
+    #[test]
+    fn white_metallics_are_less_metal() {
+        assert_eq!(paint_metal([0.5, 0.49, 0.47], "00_pearl_white_met"), 0.5);
+        assert_eq!(paint_metal([0.8, 0.8, 0.8], "silver"), 0.5);
+        assert_eq!(paint_metal([0.5, 0.5, 0.5], "03_brillant_silver_met"), 0.85);
+    }
+
+    #[test]
+    fn gain_snaps_to_quarter_stops() {
+        assert_eq!(snap_gain(1.0), 1.0);
+        assert_eq!(snap_gain(0.98), 1.0);
+        assert!((snap_gain(0.5) - 0.5).abs() < 1e-6);
+        assert!((snap_gain(0.057) - 2f32.powf(-16.5 / 4.0)).abs() < 0.01, "{}", snap_gain(0.057));
+        assert!(snap_gain(0.0) > 0.0);
+    }
+
+    #[test]
+    fn tint_follows_ac1_gamma_light() {
+        // Kunos street paint level and brighter: full albedo
+        assert_eq!(cabin_tint(0.45, 0.5), 1.0);
+        assert_eq!(cabin_tint(0.6, 0.7), 1.0);
+        // ks_mazda_mx5_nd cabin: black plastic, grey leather
+        let black = cabin_tint(0.1, 0.075);
+        assert!(black > 0.04 && black < 0.08, "{black}");
+        let leather = cabin_tint(0.3, 0.25);
+        assert!(leather > 0.6 && leather < 0.85, "{leather}");
+    }
+
+    #[test]
     fn roughness_law() {
         // sharp highlights are smooth, broad ones rough
         assert!(roughness(500.0, 1.0) < 0.3);
@@ -1250,6 +1568,9 @@ mod tests {
         assert_eq!(kind_of(&mat("EXT_Rim__Rim_D_png", "ksPerPixelNM_UVMult"), "RIM_LF_brake_SUB1", true, false, false, &h), Kind::Rim);
         // a tyre stays a tyre; a body-level brake-named part is not a disc by itself
         assert_eq!(kind_of(&mat("tyre_brake", "ksTyres"), "TYRE_LF", true, false, false, &h), Kind::Tyre);
+        assert_eq!(kind_of(&mat("rim", "ksPerPixelMultiMap"), "gb_65_wheel_wheel_tire_rr_SUB8", true, false, false, &h), Kind::Rim);
+        assert_eq!(kind_of(&mat("TIRE", "ksPerPixelNM"), "gb_65_wheel_wheel_tire_rr_SUB0", true, false, false, &h), Kind::Tyre);
+        assert_eq!(kind_of(&mat("EXT_Wheel", "ksPerPixel"), "GEO_Tire_FL", true, false, false, &h), Kind::Tyre);
         assert_eq!(kind_of(&mat("quattro_brakes", "ksCarPaintSimple"), "CALIPER_LF_MESH", false, false, false, &h), Kind::Generic);
         // a baked-livery body on a plain shader: only when nothing is car paint
         let mats = vec![mat("redbull_paint", "ksPerPixelMultiMap"), mat("redbull_carbon1", "ksPerPixelMultiMap"),
@@ -1261,5 +1582,14 @@ mod tests {
         assert_eq!(kind_of(&mats[0], "body_sub0", false, false, true, &h2), Kind::Generic);
         let with_paint = vec![mat("redbull_paint", "ksPerPixelMultiMap"), mat("body", "ksPerPixelMultiMap_damage_dirt")];
         assert!(paint_fallback(&with_paint, &h).is_empty());
+        // damage-shader carbon / plastic beside the real paint is not paint;
+        // a car whose only damage material has no paint-like name keeps it
+        let gt86 = vec![mat("Body", "ksPerPixelMultiMap_damage_dirt"), mat("Dark_Plastic", "ksPerPixelMultiMap_damage_dirt")];
+        let mut h3 = Hints::default();
+        h3.damage_not_paint = damage_not_paint(&gt86, &h3);
+        assert_eq!(kind_of(&gt86[0], "body", false, false, false, &h3), Kind::Paint);
+        assert_eq!(kind_of(&gt86[1], "bumper", false, false, false, &h3), Kind::Generic);
+        let only = vec![mat("LIVREA", "ksPerPixelMultiMap_damage_dirt")];
+        assert!(damage_not_paint(&only, &h3).is_empty());
     }
 }

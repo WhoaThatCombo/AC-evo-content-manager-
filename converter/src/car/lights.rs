@@ -61,7 +61,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 
+use std::path::Path;
+
 use crate::ac1::car::Car;
+use crate::ac1::kn5::Kn5;
+use crate::io::texture::Image;
 use crate::car::body::Plan;
 use crate::car::frame::{self, Frame};
 use crate::car::fx;
@@ -102,6 +106,10 @@ pub struct LampPlan {
     pub ind_rear: bool,
     /// lower-case cockpit node -> backlight colour (AC1 COLOR)
     pub backlights: BTreeMap<String, [f32; 3]>,
+    /// lower-case BRAKE_n node -> its (brake, tail) level steps: each a
+    /// halving of AC1's COLOR / OFF_COLOR from the car's brightest brake /
+    /// tail lamp (see `levels`)
+    pub levels: BTreeMap<String, (u8, u8)>,
     pub notes: Vec<String>,
 }
 
@@ -115,11 +123,51 @@ fn group_tag(s: &BTreeSet<Func>) -> String {
     s.iter().map(|f| f.tag()).collect::<Vec<_>>().join("_")
 }
 
+/// The deepest level step: 2^-5, 3 % of the brightest lamp.
+const LEVEL_STEPS: u8 = 5;
+
+/// AC1 lights each BRAKE_n mesh at its own strength (COLOR when braking,
+/// OFF_COLOR as a tail lamp): ks_toyota_gt86 RearLight_0 400 / 12 and
+/// RearLight_1 15 / 6, ks_mazda_mx5_nd REARLIGHT_1 150 / 10 beside
+/// REARLIGHT_0 250 / 120. EVO has one brake and one tail intensity per car,
+/// so every lamp glowed alike (the dim lens of a ring lamp came out a flat
+/// disc). Per mesh: the halvings (0..LEVEL_STEPS) from the brightest brake /
+/// tail entry, carried by the function mask (`mask_level`).
+fn levels(raw: &BTreeMap<String, (f32, f32)>) -> BTreeMap<String, (u8, u8)> {
+    let bmax = raw.values().map(|v| v.0).fold(0.0, f32::max);
+    let tmax = raw.values().map(|v| v.1).fold(0.0, f32::max);
+    let step = |v: f32, max: f32| -> u8 {
+        if max <= 0.0 || v <= 0.0 {
+            return 0;
+        }
+        (-(v / max).log2()).round().clamp(0.0, LEVEL_STEPS as f32) as u8
+    };
+    raw.iter().map(|(n, &(b, t))| (n.clone(), (step(b, bmax), step(t, tmax)))).filter(|(_, l)| *l != (0, 0)).collect()
+}
+
+/// A mask channel (sRGB-encoded, so the shader reads it linear) for a
+/// level step: 2^-step of full.
+fn mask_level(step: u8) -> u8 {
+    (255.0 * 0.5f32.powi(step as i32).powf(1.0 / 2.2)).round() as u8
+}
+
 /// Dashboard / instrument names (lights.ini lists their backlights).
 pub fn dashy(n: &str) -> bool {
     let l = n.to_lowercase();
     ["needle", "arrow", "gauge", "dash", "cockpit", "display", "digit", "led", "rpm", "speedo", "lcd", "interior", "int_", "number", "instrument", "clock", "button", "screen"]
         .iter().any(|k| l.contains(k))
+}
+
+/// An exterior lamp mesh whose name only reads as a dash part by the word
+/// "interior": the inside of the lamp (ks_ford_escort_mk1
+/// GEO_light_interior, its headlamp reflectors, LIGHT_2 outside the cockpit;
+/// as a "backlight" it was never lit). Called for meshes outside the cockpit.
+fn exterior_lamp_part(n: &str) -> bool {
+    let l = n.to_lowercase();
+    let lampy = by_name(&l, &["light", "lamp", "luce", "fanal", "faro"]);
+    let other = ["needle", "arrow", "gauge", "dash", "cockpit", "display", "digit", "led", "rpm", "speedo", "lcd", "int_", "number", "instrument", "clock", "button", "screen"]
+        .iter().any(|k| l.contains(k));
+    lampy && l.contains("interior") && !other
 }
 
 fn by_name(l: &str, keys: &[&str]) -> bool {
@@ -292,6 +340,7 @@ pub fn prepare(car: &Car, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampP
     };
     let li = car.ini("lights.ini");
     let mut declared_high = false;
+    let mut raw_levels: BTreeMap<String, (f32, f32)> = BTreeMap::new();
     for (sec, kv) in li.sections.iter() {
         let brake = sec.starts_with("BRAKE_");
         if !(brake || sec.starts_with("LIGHT_")) {
@@ -305,15 +354,23 @@ pub fn prepare(car: &Car, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampP
             continue;
         }
         for n in fx::name_list(names) {
-            if cockpit(&n) || dashy(&n) {
+            // a BRAKE entry outside the cockpit is a brake / tail lamp
+            // whatever its name (ks_nissan_370z BRAKE_LEDS, its third brake
+            // light GEO_midlight_int_SUB0/1, BRAKE_INT_2 read as dash parts
+            // and stayed dark)
+            if cockpit(&n) || (!brake && dashy(&n) && !exterior_lamp_part(&n)) {
                 if cen.contains_key(&n) {
                     p.backlights.insert(n, col);
                 }
                 continue;
             }
             // fake light cones (FRONT_LIGHT_BEAM on Kunos cars) are AC1
-            // effects, not lamps: the game throws real light
-            if !brake && by_name(&n, &["beam", "cone", "flare"]) && !by_name(&n, &["high", "low"]) {
+            // effects, not lamps: the game throws real light. The rear
+            // ones are BRAKE entries (REARLIGHT_Beam on ks_mazda_mx5_nd /
+            // _cup, REAR_LIGHT_BEAM + BEAM_ALPHA_REAR on ks_ferrari_250_gto,
+            // REAR_BEAM_ALPHA on ks_toyota_celica_st185: the 4 Kunos cars
+            // with one): as lamps they lit a flat disc over the tail lamp
+            if by_name(&n, &["beam", "cone", "flare"]) && !by_name(&n, &["high", "low"]) {
                 p.notes.push(format!("lights: {n} is a light cone, not a lamp - left out of the car"));
                 hints.drop.insert(n);
                 continue;
@@ -321,6 +378,11 @@ pub fn prepare(car: &Car, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampP
             let fr = front(&n);
             let mut fs = Vec::new();
             if brake {
+                if !fr && cen.contains_key(&n) {
+                    let e = raw_levels.entry(n.clone()).or_default();
+                    e.0 = e.0.max(col[0].max(col[1]).max(col[2]));
+                    e.1 = e.1.max(off[0].max(off[1]).max(off[2]));
+                }
                 fs.push(Func::Brake);
                 if off.iter().any(|v| *v > 0.05) {
                     fs.push(Func::Tail);
@@ -418,8 +480,13 @@ pub fn prepare(car: &Car, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampP
         }
     }
     hints.lamps = p.funcs.keys().cloned().collect();
+    p.levels = levels(&raw_levels);
     for (n, s) in &p.funcs {
-        hints.groups.insert(n.clone(), group_tag(s));
+        let tag = match p.levels.get(n) {
+            Some((b, t)) => format!("{}_l{b}{t}", group_tag(s)),
+            None => group_tag(s),
+        };
+        hints.groups.insert(n.clone(), tag);
     }
     hints.backlights = p.backlights.keys().cloned().collect();
     let mut count: BTreeMap<String, usize> = BTreeMap::new();
@@ -446,6 +513,40 @@ fn masks(s: &BTreeSet<Func>) -> ([u8; 4], [u8; 4]) {
     (a, b)
 }
 
+/// Where an AC1 lamp texture glows, 0..1 per texel (grey image, at most
+/// 512 px): its brightest channel (sRGB) over the 95th percentile of the
+/// texels that are not black, capped at 1. None when the texture is flat
+/// (a uniform mask says the same) or black.
+pub fn glow_map(img: &Image) -> Option<Image> {
+    let img = crate::io::texture::resize_to(img, 512, true);
+    let v: Vec<u8> = img.px.chunks_exact(4).map(|c| c[0].max(c[1]).max(c[2])).collect();
+    let mut lit: Vec<u8> = v.iter().copied().filter(|&x| x > 5).collect();
+    if lit.len() < 16 {
+        return None;
+    }
+    lit.sort_unstable();
+    let top = lit[lit.len() * 95 / 100].max(1) as f32;
+    let px: Vec<u8> = v.iter().flat_map(|&x| {
+        let w = ((x as f32 / top).min(1.0) * 255.0 + 0.5) as u8;
+        [w, w, w, 255]
+    }).collect();
+    let spread = px.chunks_exact(4).filter(|c| c[0] < 200).count() as f32 / v.len() as f32;
+    (spread > 0.02).then_some(Image { w: img.w, h: img.h, px })
+}
+
+/// A lamp mask: the function levels `rgba` times the glow map per texel
+/// (alpha kept), stored like the uniform masks (RGBA8, sRGB).
+fn patterned_texture(files: &mut Files, path: &str, rgba: [u8; 4], glow: &Image) {
+    let px: Vec<u8> = glow.px.chunks_exact(4).flat_map(|c| {
+        let w = c[0] as u32;
+        [(rgba[0] as u32 * w / 255) as u8, (rgba[1] as u32 * w / 255) as u8, (rgba[2] as u32 * w / 255) as u8, rgba[3]]
+    }).collect();
+    let img = Image { w: glow.w, h: glow.h, px };
+    let e = crate::io::texture::encode(&img, crate::io::texture::Fmt::Rgba8, true, path.rsplit('\\').next().unwrap_or(path));
+    files.put(path, e.header);
+    files.put(&format!("{path}mips"), e.mips);
+}
+
 /// Stock ks_mazda_mx5_na colours per lamp function (linear RGB).
 const WARM: [f32; 3] = [0.888, 0.707, 0.434];
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
@@ -463,31 +564,56 @@ fn colour_props(m: &mut Msg) {
 /// backlight materials, the lighting system and the physical lights.
 #[allow(clippy::too_many_arguments)]
 pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst], lp: &LampPlan,
-             written: &[(String, Kind, usize, bool, String)], popups: bool) -> Result<Vec<String>> {
+             written: &[(String, Kind, usize, bool, String)], popups: bool, k: &Kn5, skin: Option<&Path>) -> Result<Vec<String>> {
     let base = format!("content\\cars\\{id}");
     let mut notes = Vec::new();
     // section name -> its function set (from any of its parts' nodes)
     let mut sec_funcs: BTreeMap<String, BTreeSet<Func>> = BTreeMap::new();
+    let mut sec_level: BTreeMap<String, (u8, u8)> = BTreeMap::new();
     for s in plan.sections.iter().filter(|s| s.kind == Kind::Lamp) {
         let mut set = BTreeSet::new();
         for (ii, _) in &s.parts {
-            if let Some(fs) = lp.funcs.get(&insts[*ii].node.to_lowercase()) {
+            let n = insts[*ii].node.to_lowercase();
+            if let Some(fs) = lp.funcs.get(&n) {
                 set.extend(fs.iter().copied());
+            }
+            // a section holds one level (its group tag carries it)
+            if let Some(l) = lp.levels.get(&n) {
+                sec_level.insert(s.name.clone(), *l);
             }
         }
         sec_funcs.insert(s.name.clone(), set);
     }
+    // the AC1 diffuse a lamp section shows (one texture over all its parts)
+    let sec_diffuse: HashMap<String, String> = plan.sections.iter().filter(|s| s.kind == Kind::Lamp).filter_map(|s| {
+        let names: BTreeSet<String> = s.parts.iter().filter_map(|(ii, _)| k.materials.get(insts[*ii].material)?.texture("txDiffuse").map(|t| t.to_lowercase())).collect();
+        (names.len() == 1).then(|| (s.name.clone(), names.into_iter().next().unwrap()))
+    }).collect();
+    let tex = crate::car::materials::Tex::new(k, id);
+    let mut glow_done: HashMap<String, Option<Image>> = HashMap::new();
     // ---- materials: masks + colours
-    let mut tex_done: HashMap<[u8; 4], String> = HashMap::new();
-    let mut tex_for = |files: &mut Files, rgba: [u8; 4], srgb: bool| -> String {
-        if let Some(p) = tex_done.get(&rgba) {
+    let mut tex_done: HashMap<([u8; 4], String), String> = HashMap::new();
+    let mut tex_for = |files: &mut Files, rgba: [u8; 4], srgb: bool, glow: Option<(&str, &Image)>| -> String {
+        let key = (rgba, glow.map(|g| g.0.to_string()).unwrap_or_default());
+        if let Some(p) = tex_done.get(&key) {
             return p.clone();
         }
-        let p = format!("{base}\\texture\\lights\\ext_lights_f_{:02x}{:02x}{:02x}.texture", rgba[0], rgba[1], rgba[2]);
-        fx::uniform_texture(files, &p, rgba, srgb);
-        tex_done.insert(rgba, p.clone());
+        let p = match glow {
+            Some((n, g)) => {
+                let p = format!("{base}\\texture\\lights\\ext_lights_f_{:02x}{:02x}{:02x}_{}.texture", rgba[0], rgba[1], rgba[2], crate::car::materials::slug(n));
+                patterned_texture(files, &p, rgba, g);
+                p
+            }
+            None => {
+                let p = format!("{base}\\texture\\lights\\ext_lights_f_{:02x}{:02x}{:02x}.texture", rgba[0], rgba[1], rgba[2]);
+                fx::uniform_texture(files, &p, rgba, srgb);
+                p
+            }
+        };
+        tex_done.insert(key, p.clone());
         p
     };
+    let mut patterned = 0;
     let mut lamp_secs = 0;
     for (name, kind, _, _, mat) in written {
         if *kind != Kind::Lamp {
@@ -495,9 +621,24 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
         }
         let Some(fs) = sec_funcs.get(name) else { continue };
         let Some(mut m) = files.get(mat).and_then(|b| Msg::parse(b).ok()) else { continue };
-        let (a, b) = masks(fs);
-        let pa = tex_for(files, a, true);
-        let pb = tex_for(files, b, true);
+        let (mut a, b) = masks(fs);
+        if let Some(&(lb, lt)) = sec_level.get(name) {
+            if a[1] == 255 {
+                a[1] = mask_level(lb);
+            }
+            if a[2] == 255 {
+                a[2] = mask_level(lt);
+            }
+        }
+        // the lens pattern: AC1 lights a lamp as its emissive times its
+        // diffuse, so the diffuse's brightness says where the lamp glows
+        // (ks_mazda_mx5_nd's tail discs and rings)
+        let glow = sec_diffuse.get(name).and_then(|d| {
+            glow_done.entry(d.clone()).or_insert_with(|| tex.image(d, skin).and_then(|(img, _, _)| glow_map(&img))).as_ref().map(|g| (d.as_str(), g))
+        });
+        patterned += glow.is_some() as usize;
+        let pa = tex_for(files, a, true, glow);
+        let pb = tex_for(files, b, true, glow);
         set_slot(&mut m, "FunctionMask1", &pa);
         set_slot(&mut m, "FunctionMask2", &pb);
         colour_props(&mut m);
@@ -627,7 +768,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
         car.fields.insert(at + k, crate::io::pb::Field { num: 2, val: Val::Msg(l) });
     }
     files.put(&ap, actor.encode());
-    notes.push(format!("lights: {lamp_secs} lamp section(s) with function masks, {back} backlight material(s), {n_phys} physical light(s), lighting system {}",
+    notes.push(format!("lights: {lamp_secs} lamp section(s) with function masks ({patterned} patterned by their AC1 diffuse), {back} backlight material(s), {n_phys} physical light(s), lighting system {}",
         ls_path.rsplit('\\').next().unwrap_or("")));
     Ok(notes)
 }
@@ -761,6 +902,39 @@ fn lighting_system(tmpl: &Msg, lp: &LampPlan, popups: bool) -> Msg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glow_follows_the_lens_texture() {
+        // a dark lens with one bright ring: the ring glows, the rest less
+        let (w, h) = (64u32, 64u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| if (i / w) % 16 < 4 { [250u8, 20, 20, 255] } else { [60, 5, 5, 255] }).collect();
+        let g = glow_map(&Image { w, h, px }).expect("patterned");
+        assert_eq!(g.px[0], 255);
+        assert!(g.px[(8 * w * 4) as usize] < 80);
+        // a flat texture gives no pattern
+        assert!(glow_map(&Image { w, h, px: vec![200; (w * h * 4) as usize] }).is_none());
+    }
+
+    #[test]
+    fn interior_of_a_lamp_is_a_lamp() {
+        assert!(exterior_lamp_part("GEO_light_interior"));
+        assert!(!exterior_lamp_part("INT_light_dash"));
+        assert!(!exterior_lamp_part("interior_display"));
+        assert!(!exterior_lamp_part("GEO_interior"));
+    }
+
+    #[test]
+    fn brake_tail_levels() {
+        // ks_toyota_gt86: RearLight_0 400 / 12, CENTRAL_light 300 / 0, RearLight_1 15 / 6
+        let raw: BTreeMap<String, (f32, f32)> = [("rearlight_0", (400.0, 12.0)), ("central_light", (300.0, 0.0)), ("rearlight_1", (15.0, 6.0))]
+            .into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+        let l = levels(&raw);
+        assert_eq!(l.get("rearlight_0"), None); // the brightest of both: full
+        assert_eq!(l.get("central_light"), None); // 300 / 400 rounds to 0 steps
+        assert_eq!(l.get("rearlight_1"), Some(&(5, 1)));
+        assert_eq!(mask_level(0), 255);
+        assert!(mask_level(1) > 180 && mask_level(1) < 195, "{}", mask_level(1));
+    }
 
     #[test]
     fn mask_channels() {

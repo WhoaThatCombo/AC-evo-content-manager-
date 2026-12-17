@@ -122,6 +122,9 @@ pub struct Inputs<'a> {
     pub meshes: Vec<MeshRef>,
     /// material archive path (lower case) -> info
     pub materials: HashMap<String, MatInfo>,
+    /// material archive path (lower case) -> base colour variation, for
+    /// the pigment map's ground (pigment.rs)
+    pub ground_maps: HashMap<String, super::pigment::VarMap>,
     /// world xz box of the drivable area (union of the layouts)
     pub drivable: ([f32; 2], [f32; 2]),
     /// extra occluder triangles (vegetation canopies), with their albedo
@@ -135,6 +138,8 @@ pub struct Inputs<'a> {
 pub struct Geo {
     pub pos: Vec<[f32; 3]>,
     pub nrm: Vec<[f32; 3]>,
+    /// uv0
+    pub uv: Vec<[f32; 2]>,
     pub idx: Vec<u32>,
     pub material: String,
 }
@@ -154,7 +159,8 @@ pub fn read_geo(file: &Path) -> Result<Geo> {
     let l0 = top.sub(5).unwrap_or_default();
     let material = l0.sub(4).and_then(|s| s.str(4)).unwrap_or_default();
     let idx: Vec<u32> = l0.bytes(11).map(pb::varints).unwrap_or_default().into_iter().map(|v| v as u32).collect();
-    Ok(Geo { pos: v3s(l0.bytes(5)), nrm: v3s(l0.bytes(6)), idx, material })
+    let uv = l0.bytes(7).map(|b| f32s(b).chunks_exact(2).map(|c| [c[0], c[1]]).collect()).unwrap_or_default();
+    Ok(Geo { pos: v3s(l0.bytes(5)), nrm: v3s(l0.bytes(6)), uv, idx, material })
 }
 
 fn boxes_meet(alo: [f32; 2], ahi: [f32; 2], blo: [f32; 2], bhi: [f32; 2]) -> bool {
@@ -233,8 +239,12 @@ pub fn run(inp: &Inputs, sw: Switches, scene: &mut super::scene::SceneBuilder, g
     }).collect();
     let mats: Vec<Option<(u32, MatInfo)>> = read.iter().map(|x| x.0).collect();
     // ---- tiles
-    let occ: Vec<usize> = (0..inp.meshes.len()).filter(|&i| mats[i].map(|x| x.1.opaque).unwrap_or(false)).collect();
-    let fol: Vec<usize> = if sw.probes { (0..inp.meshes.len()).filter(|&i| mats[i].map(|x| !x.1.opaque && x.1.foliage).unwrap_or(false)).collect() } else { Vec::new() };
+    // a drawn physics surface is solid ground even when its material is
+    // alpha-tested (AC1 ksGrass ground: Zolder's infield, left out, had its
+    // pigment filled in from the kerbs - red and white grass tufts)
+    let solid = |i: usize| mats[i].map(|x| x.1.opaque || inp.meshes[i].ground).unwrap_or(false);
+    let occ: Vec<usize> = (0..inp.meshes.len()).filter(|&i| solid(i)).collect();
+    let fol: Vec<usize> = if sw.probes { (0..inp.meshes.len()).filter(|&i| !solid(i) && mats[i].map(|x| x.1.foliage).unwrap_or(false)).collect() } else { Vec::new() };
     let (mut glo, mut ghi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     let mut ytop = f32::NEG_INFINITY;
     for m in inp.meshes.iter().filter(|m| m.drawn) {

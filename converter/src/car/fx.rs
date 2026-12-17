@@ -114,10 +114,36 @@ pub fn csp_config_at(dir: &std::path::Path, folder: &str) -> Option<(std::path::
     }
     for p in cands {
         if let Ok(b) = std::fs::read(&p) {
-            return Some((p, parse_csp(&String::from_utf8_lossy(&b))));
+            let secs = parse_csp(&String::from_utf8_lossy(&b));
+            let secs = match p.parent() {
+                Some(d) => with_includes(d, secs, 0),
+                None => secs,
+            };
+            return Some((p, secs));
         }
     }
     None
+}
+
+/// `[INCLUDE: x.ini]` sections replaced by the sections of x.ini when it sits
+/// beside the config (rtp_honda_integra_dc2_spoon2 declares all its lamps in
+/// an included emissives.ini). Includes from CSP's own library
+/// (`common/...`) are not in the car folder and stay out.
+fn with_includes(dir: &std::path::Path, secs: Vec<CspSection>, depth: usize) -> Vec<CspSection> {
+    let mut out = Vec::new();
+    for s in secs {
+        match s.name.strip_prefix("INCLUDE:").map(|f| f.trim().to_lowercase()) {
+            Some(f) => {
+                if depth < 4 {
+                    if let Ok(b) = std::fs::read(dir.join(&f)) {
+                        out.extend(with_includes(dir, parse_csp(&String::from_utf8_lossy(&b)), depth + 1));
+                    }
+                }
+            }
+            None => out.push(s),
+        }
+    }
+    out
 }
 
 pub fn parse_csp(text: &str) -> Vec<CspSection> {
@@ -236,6 +262,18 @@ pub fn section_bounds(files: &Files, mesh: &str) -> HashMap<String, ([f32; 3], [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csp_includes_beside_the_config_are_read() {
+        let d = std::env::temp_dir().join(format!("aceconv_csp_inc_{}", std::process::id()));
+        std::fs::create_dir_all(d.join("extension")).unwrap();
+        std::fs::write(d.join("extension").join("ext_config.ini"), "[INCLUDE: common/x.ini]\n[INCLUDE: emissives.ini]\n[BASIC]\nA=1\n").unwrap();
+        std::fs::write(d.join("extension").join("emissives.ini"), "[EMISSIVE_BRAKE_0]\nNAME=LAMP\n").unwrap();
+        let (_, secs) = csp_config_at(&d, "nosuchcar").unwrap();
+        let names: Vec<&str> = secs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["EMISSIVE_BRAKE_0", "BASIC"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn camera_angles() {

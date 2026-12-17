@@ -65,6 +65,8 @@ pub struct Country {
     pub timezones: Vec<String>,
     /// ISO 3166-1 alpha-3
     pub alpha3: String,
+    /// the country's representative point (latitude, longitude), degrees
+    pub point: Option<(f64, f64)>,
 }
 
 /// ISO 3166-1 countries with their UN M49 sub-region and continent.
@@ -76,7 +78,8 @@ pub fn countries() -> Vec<Country> {
             let c: Vec<&str> = l.split('\t').collect();
             (c.len() >= 5).then(|| Country { alpha2: c[0].into(), numeric: c[1].parse().unwrap_or(0), name: c[2].into(), subregion: c[3].into(), continent: c[4].into(),
                 timezones: c.get(5).map(|z| z.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default(),
-                alpha3: c.get(6).map(|s| s.to_string()).unwrap_or_default() })
+                alpha3: c.get(6).map(|s| s.to_string()).unwrap_or_default(),
+                point: c.get(7).and_then(|p| p.split_once(',')).and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))) })
         })
         .collect()
 }
@@ -90,5 +93,8 @@ mod tests {
         assert!(c.iter().any(|x| x.alpha2 == "IT" && x.continent == "Europe" && x.timezones == ["Europe/Rome"]));
         assert!(c.iter().any(|x| x.alpha2 == "IT" && x.alpha3 == "ITA"));
         assert!(c.iter().all(|x| x.alpha3.len() == 3));
+        assert!(c.iter().all(|x| x.point.is_some()));
+        let gb = c.iter().find(|x| x.alpha2 == "GB").and_then(|x| x.point).unwrap();
+        assert!((gb.0 - 54.0).abs() < 2.0 && gb.1 < 0.0);
     }
 }

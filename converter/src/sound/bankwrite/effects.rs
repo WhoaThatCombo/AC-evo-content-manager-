@@ -32,6 +32,8 @@ pub fn mapping(class: &str, prop: u32) -> Option<(u16, u16, &'static str, &'stat
         ("SingleSound" | "MultiSound" | "EventSound" | "SoundScatterer" | "ProgrammerSound", 4) => (4, 0, "{678d3693-0732-4013-83fc-6262aa4b587e}", &[(0.0, 0.0), (1.0, 1.0)]),
         ("SingleSound" | "MultiSound" | "EventSound" | "SoundScatterer" | "ProgrammerSound", 11) => (1, 0, "{7f2a7f25-64d1-4e57-90f6-27cfc24462fe}", &[(0.0, 0.0), (1.0, 100.0)]),
         ("EventMixerGroup" | "EventMixerMaster" | "EventMixerReturn", 0) => (2, 1, "{d65ba128-a6f5-41d9-b6a1-a7c402f329ac}", FADER),
+        // the event master's pitch (semitones; the mapping AC1's banks carry)
+        ("EventMixerMaster", 1) => (2, 0, "{a3954632-d7fa-45dc-838b-a64a1b271789}", &[(-1.0, -24.0), (1.0, 24.0)]),
         ("MixerSend", 0) => (2, 1, "{c021a555-2747-4628-a01b-b732941315e2}", FADER),
         ("Event", 30) => (3, 0, "{d762499c-381b-4585-b9ba-6e5d09a7315a}", &[(0.0, 0.0), (2.0, 1.0), (5.0, 5.0), (10.0, 10.0), (15.0, 100.0), (20.0, 1000.0), (27.0, 10000.0)]),
         ("Event", 31) => (3, 0, "{c79ba1fd-6e75-4873-a3a4-479b9f08ebd5}", &[(0.0, 0.0), (2.0, 1.0), (5.0, 5.0), (10.0, 10.0), (15.0, 100.0), (20.0, 1000.0), (27.0, 10000.0)]),
@@ -58,6 +60,9 @@ pub fn mapping(class: &str, prop: u32) -> Option<(u16, u16, &'static str, &'stat
             (4.0, 1250.0), (5.0, 2000.0), (6.0, 3200.0), (7.0, 5500.0), (8.0, 10000.0), (9.0, 18000.0), (10.0, 22000.0)]),
         ("ParamEqEffect", 1002) => (2, 0, "{1763d487-40e2-4bf2-ae75-63a72e6c1890}", &[(0.0, -30.0), (1.0, 0.0), (2.0, 30.0)]),
         ("LowpassEffect", 1000) => (0, 0, "{afb85753-9f2c-4304-86ca-dd51c48722c3}", FREQ22K),
+        // OURS: the highpass cutoff on the lowpass cutoff's scale (the same range in Studio); the
+        // mapping id is ours, not Studio's
+        ("HighpassEffect", 1000) => (0, 0, "{5d0c7f3e-2b9a-4c61-8e47-a1f3d6b29c80}", FREQ22K),
         ("LowpassSimpleEffect", 1000) => (1, 0, "{55132a92-d55d-4b98-857b-f57c52272edf}", FREQ22K),
         ("SpatialiserEffect", 1016) => (1, 0, "{c478cc5f-1a76-4553-b46e-384c5e9ce557}", &[(0.0, 0.0), (1.0, 360.0)]),
         ("ChannelMixEffect", 1001) => (2, 1, "{781c2456-510b-4a1d-8e10-77b10e673519}", FADER),
@@ -128,7 +133,7 @@ pub fn param_name(class: &str, index: u32) -> Option<String> {
 /// Built-in effect class of a DSP type (the pan DSP 27 is resolved by the caller).
 pub fn class_of_dsp(dsp: u32) -> Option<&'static str> {
     ["SFXReverbEffect", "ThreeEQEffect", "LowpassEffect", "ParamEqEffect", "HighpassEffect", "LowpassSimpleEffect", "DistortionEffect", "CompressorEffect",
-        "LoudnessMeter", "GainEffect", "ChannelMixEffect"].into_iter().find(|c| fx(c).map(|f| f.dsp) == Some(dsp))
+        "LoudnessMeter", "GainEffect", "ChannelMixEffect", "TremoloEffect"].into_iter().find(|c| fx(c).map(|f| f.dsp) == Some(dsp))
 }
 
 const CHANNEL_MIX: [P; 65] = {
@@ -164,6 +169,9 @@ pub fn fx(class: &str) -> Option<Fx> {
         "LoudnessMeter" => Fx { dsp: 30, params: &[I("", 1), D(&[]), D(&[])] },
         "GainEffect" => Fx { dsp: 7, params: &[F("gain", 0.0), D(&[])] },
         "ChannelMixEffect" => Fx { dsp: 33, params: &CHANNEL_MIX },
+        // FMOD_DSP_TREMOLO (OURS: the Studio property names follow its UI labels)
+        "TremoloEffect" => Fx { dsp: 22, params: &[F("frequency", 5.0), F("depth", 1.0), F("shape", 0.0), F("skew", 0.0), F("duty", 0.5),
+            F("square", 0.0), F("phase", 0.0), F("spread", 0.0)] },
         _ => return None,
     })
 }

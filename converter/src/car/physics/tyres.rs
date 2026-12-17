@@ -270,9 +270,11 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // compatible tyres: Mod_1.. in source order, each with the car's tyre textures
     let pre = format!("{}\\presets\\", c.base).to_lowercase();
     let ct: Vec<String> = c.files.map.keys().filter(|k| k.to_lowercase().starts_with(&pre) && k.to_lowercase().ends_with(".compatibletyres")).cloned().collect();
+    let mut dressed: Vec<String> = Vec::new();
     for p in ct {
         let mut m = Msg::parse(c.files.get(&p).unwrap())?;
         let tex = m.subs(3).first().and_then(|g| g.str(2));
+        dressed.extend(tex.clone());
         m.remove(2);
         m.remove(3);
         for (k, (pf, pr)) in physic.iter().enumerate() {
@@ -289,6 +291,29 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             m.push(3, Val::Msg(g));
         }
         c.files.put(&p, m.encode());
+    }
+    // the tyre textures also name the compounds they dress (f4, packed):
+    // a reader that picks the brand by compound id finds the car's own set
+    // (with only the donor's road compound listed, the car's 5001.. found
+    // none and the tyre fell back to a blank stock one)
+    for t in dressed {
+        let Some(b) = c.files.get(&t) else { continue };
+        let mut tt = Msg::parse(b)?;
+        let mut ids: Vec<u64> = tt.all(4).flat_map(|v| match v {
+            Val::Varint(x) => vec![*x],
+            Val::Bytes(b) => crate::io::pb::varints(b),
+            _ => vec![],
+        }).collect();
+        for k in 0..physic.len() {
+            let id = 5001 + k as u64;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let packed: Vec<u32> = ids.iter().map(|x| *x as u32).collect();
+        tt.remove(4);
+        tt.push(4, Val::Bytes(crate::io::pb::varint_bytes(&packed)));
+        c.files.put(&t, tt.encode());
     }
     // the mechanical preset's default compound
     let mp: Vec<String> = c.files.map.keys().filter(|k| k.to_lowercase().starts_with(&pre) && k.to_lowercase().ends_with(".mechanicalcarpreset")).cloned().collect();

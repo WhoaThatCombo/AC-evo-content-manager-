@@ -228,7 +228,7 @@ pub fn decode_any(b: &[u8]) -> Result<Image> {
 
 // ------------------------------------------------------------------- mips --
 
-fn srgb_to_lin(c: u8) -> f32 {
+pub fn srgb_to_lin(c: u8) -> f32 {
     let c = c as f32 / 255.0;
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
@@ -332,15 +332,16 @@ fn f16(v: f32) -> u16 {
 /// BC blocks are stored row-major, so the strips simply concatenate.
 fn encode_mip(img: &Image, fmt: Fmt) -> Vec<u8> {
     use rayon::prelude::*;
-    if fmt == Fmt::Ui {
+    // every uncompressed format (header enum 5 and 6) is stored B, G, R, A:
+    // the stock UI art, badges and splat masks read right only that way.
+    // Written as R, G, B, the lamp function masks had red and blue swapped
+    // (high beam read as daylight, tail as rain-fog, indicator as special).
+    if !fmt.block() {
         let mut px = img.px.clone();
         for p in px.chunks_exact_mut(4) {
             p.swap(0, 2);
         }
         return px;
-    }
-    if !fmt.block() {
-        return img.px.clone();
     }
     let p = pad4(img);
     const STRIP: u32 = 64;
@@ -691,6 +692,14 @@ mod tests {
             if !fmt.block() {
                 assert_eq!(imp.varint(13), h.varint(3));
             }
+        }
+    }
+
+    #[test]
+    fn uncompressed_is_stored_bgra() {
+        let img = Image { w: 4, h: 4, px: [10u8, 20, 30, 255].repeat(16) };
+        for fmt in [Fmt::Rgba8, Fmt::Rgba8b, Fmt::Ui] {
+            assert_eq!(&encode_mip(&img, fmt)[..4], &[30, 20, 10, 255]);
         }
     }
 

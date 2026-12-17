@@ -351,6 +351,44 @@ fn unit_uvs(g: &mut Geo) {
     }
 }
 
+/// Mirror glass UVs a render target can be stretched over: each axis spans
+/// something (w_datsun_240z's MIRROR_1 has every vertex on one UV) and fits
+/// one tile (its MIRROR_2 runs v 0.21..12).
+fn mirror_uvs_usable(g: &Geo) -> bool {
+    (0..2).all(|k| {
+        let lo = g.verts.iter().map(|v| v.uv[k]).fold(f32::INFINITY, f32::min);
+        let hi = g.verts.iter().map(|v| v.uv[k]).fold(f32::NEG_INFINITY, f32::max);
+        hi - lo > 0.02 && hi - lo <= 1.0 + 1e-3
+    })
+}
+
+/// UVs 0..1 from the glass's own plane: u across it (horizontal), v down it.
+fn planar_uvs(g: &mut Geo) {
+    let mut n = [0f64; 3];
+    for t in g.idx.chunks_exact(3) {
+        let p = |i: u32| g.verts[i as usize].pos.map(|x| x as f64);
+        let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+        let (e, f) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        n[0] += e[1] * f[2] - e[2] * f[1];
+        n[1] += e[2] * f[0] - e[0] * f[2];
+        n[2] += e[0] * f[1] - e[1] * f[0];
+    }
+    // u: horizontal in the plane (up x n), else car +X
+    let mut u = [n[2], 0.0, -n[0]];
+    let l = (u[0] * u[0] + u[2] * u[2]).sqrt();
+    u = if l > 1e-9 { [u[0] / l, 0.0, u[2] / l] } else { [1.0, 0.0, 0.0] };
+    // v: down the glass
+    let axes = [u, [0.0, -1.0, 0.0]];
+    for k in 0..2 {
+        let d: Vec<f64> = g.verts.iter().map(|v| (0..3).map(|i| v.pos[i] as f64 * axes[k][i]).sum()).collect();
+        let lo = d.iter().cloned().fold(f64::MAX, f64::min);
+        let span = (d.iter().cloned().fold(f64::MIN, f64::max) - lo).max(1e-6);
+        for (v, x) in g.verts.iter_mut().zip(d) {
+            v.uv[k] = ((x - lo) / span) as f32;
+        }
+    }
+}
+
 /// A mirror's render-target UVs (texcoords1). Each mirror renders into its
 /// own target (the renderer makes one `mirror_texture` per mirror) and
 /// stock mirrors map it with texcoords1: on all 202 stock MIRROR_0 / 1 / 2
@@ -402,6 +440,9 @@ pub fn mirror_uv1(g: &mut Geo, centre: bool) {
 /// render-target UVs) and the brake discs (0..1, as on all 71 stock EXT_DISC).
 pub fn fix_uvs(name: &str, g: &mut Geo) {
     if name.starts_with("MIRROR_") {
+        if !mirror_uvs_usable(g) {
+            planar_uvs(g);
+        }
         unit_uvs(g);
         mirror_uv1(g, name == "MIRROR_0");
     } else if name.starts_with("EXT_DISC") {
@@ -857,5 +898,20 @@ mod tests {
         let mut f = quad([[0.88, 0.99], [0.52, 0.99], [0.52, 0.01], [0.88, 0.01]]);
         mirror_uv1(&mut f, false);
         assert!(f.verts[1].uv1[0] > f.verts[0].uv1[0] && f.verts[2].uv1[1] < f.verts[1].uv1[1]);
+    }
+
+    #[test]
+    fn mirror_with_unusable_uvs_gets_planar_ones() {
+        // every vertex on one UV (w_datsun_240z MIRROR_1), and v over 12 tiles (MIRROR_2)
+        for uv in [[[0.3, 0.4]; 4], [[0.0, 0.21], [0.85, 0.21], [0.85, 12.0], [0.0, 12.0]]] {
+            let mut g = quad(uv);
+            fix_uvs("MIRROR_1", &mut g);
+            for k in 0..2 {
+                let lo = g.verts.iter().map(|v| v.uv1[k]).fold(f32::INFINITY, f32::min);
+                let hi = g.verts.iter().map(|v| v.uv1[k]).fold(f32::NEG_INFINITY, f32::max);
+                assert!(hi - lo > 0.4 && lo >= 0.0 && hi <= 1.0, "{k} {lo} {hi}");
+                assert!(g.verts.iter().all(|v| (0.0..=1.0).contains(&v.uv[k])));
+            }
+        }
     }
 }

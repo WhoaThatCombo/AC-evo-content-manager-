@@ -15,8 +15,9 @@
 //! # From AC1
 //!
 //! Per section: OBJECT_NAME, LUT (inline) or ZERO + (value - MIN_VALUE) x
-//! STEP; `analog_speed_curve.lut` / `analog_turbo_curve.lut` files replace
-//! the speed / turbo mapping. Channels: RPM_INDICATOR rpm, SPEED_INDICATOR
+//! STEP; `analog_speed_curve.lut` / `analog_rpm_curve.lut` /
+//! `analog_turbo_curve.lut` files replace the speed / rpm / turbo mapping
+//! (rpm: 8 cars of the 399-car fleet survey, all mods). Channels: RPM_INDICATOR rpm, SPEED_INDICATOR
 //! speed_kmh, FUEL_INDICATOR fuel_liters, WATER_TEMP water_temperature_c,
 //! OIL_TEMP oil_temperature_c, OIL_PRESSURE oil_pressure_bar,
 //! TURBO_INDICATOR turbo_pressure_bar (only with a turbo: a boost gauge
@@ -78,7 +79,15 @@ pub fn specs(ai: &Ini, data: &BTreeMap<String, String>, notes: &mut Vec<String>)
     let mut out = Vec::new();
     for (sec, kv) in ai.sections.iter() {
         let Some((field, ch)) = channel(sec) else { continue };
-        let Some(obj) = kv.get("OBJECT_NAME").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { continue };
+        // AC1 falls back to ARROW_RPM / ARROW_SPEED when the rpm / speed
+        // section names no object (181 such sections in the fleet survey)
+        let default = match sec.to_uppercase().as_str() {
+            "RPM_INDICATOR" => Some("ARROW_RPM"),
+            "SPEED_INDICATOR" => Some("ARROW_SPEED"),
+            _ => None,
+        };
+        let Some(obj) = kv.get("OBJECT_NAME").map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+            .or(default.map(String::from)) else { continue };
         if field == 8 && !turbo {
             notes.push(format!("needle [{sec}] {obj}: a boost gauge on a car without a turbo - left out"));
             continue;
@@ -86,6 +95,7 @@ pub fn specs(ai: &Ini, data: &BTreeMap<String, String>, notes: &mut Vec<String>)
         let num = |k: &str, d: f64| kv.get(k).and_then(|v| ini::num_of(v)).unwrap_or(d);
         let (zero, step, min) = (num("ZERO", 0.0), num("STEP", 1.0), num("MIN_VALUE", 0.0));
         let file_lut = match field {
+            1 => data.get("analog_rpm_curve.lut"),
             3 => data.get("analog_speed_curve.lut"),
             8 => data.get("analog_turbo_curve.lut"),
             _ => None,
@@ -151,6 +161,13 @@ pub fn analogic(needles: &[Needle]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_arrow_names() {
+        let ai = ini::parse("[RPM_INDICATOR]\nZERO=20\nSTEP=0.03\nOBJECT_NAME=\n[SPEED_INDICATOR]\nZERO=-8\nSTEP=1.1\n");
+        let v = specs(&ai, &BTreeMap::new(), &mut Vec::new());
+        assert_eq!(v.iter().map(|n| n.object.as_str()).collect::<Vec<_>>(), ["ARROW_RPM", "ARROW_SPEED"]);
+    }
 
     #[test]
     fn miata_needles() {

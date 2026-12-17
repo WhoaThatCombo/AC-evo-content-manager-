@@ -78,7 +78,12 @@ pub fn flatten<'k>(k: &'k Kn5<'k>, notes: &mut Vec<String>) -> Vec<Inst<'k>> {
         if !n.active && !is_blur && !root {
             return;
         }
-        if seg_eq(&n.name, "COCKPIT_LR") || up.starts_with("DAMAGE_") {
+        // DAMAGE_GLASS_*: the shattered glass AC1 shows after a crash. Other
+        // DAMAGE_ nodes are bodywork AC1 draws (ks_mercedes_amg_gt3's
+        // DAMAGE_HOOD holds the bonnet, w_datsun_240z's DAMAGE_BUMPER /
+        // DAMAGE_HOOD / DAMAGE_TRUNK the bumper, bonnet and boot lid): kept,
+        // like any active node
+        if seg_eq(&n.name, "COCKPIT_LR") || up.starts_with("DAMAGE_GLASS") {
             return;
         }
         let world = match &n.kind {

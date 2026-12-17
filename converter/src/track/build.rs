@@ -275,7 +275,38 @@ fn bake(scan: &Scan, id: &str, out: &Path, mo: &meshes::Output, mats: &super::ma
         lo = [lo[0].min(a[0]), lo[1].min(a[1])];
         hi = [hi[0].max(c[0]), hi[1].max(c[1])];
     }
-    let inp = bakes::Inputs { out, track: id, meshes: refs, materials, drivable: (lo, hi), extra_occluders: canopies.0, extra_foliage: canopies.1 };
+    // the pigment's ground: grass / sand / verge materials' base maps
+    let ground_maps: std::collections::HashMap<String, super::pigment::VarMap> = {
+        use rayon::prelude::*;
+        let want: Vec<(String, usize)> = mats.by_key.iter().filter(|(&(g, _, _), _)| {
+            let c = &looks.class[g];
+            c.grassy || (c.drivable && !c.tarmac)
+        }).filter_map(|(&(g, _, _), w)| scan.material_texture(g, "txDiffuse").map(|t| (w.path.to_lowercase(), t))).collect();
+        let want: Vec<(String, usize, usize)> = want.into_iter().map(|(p, t)| {
+            let g = mats.by_key.iter().find(|(_, w)| w.path.to_lowercase() == p).map(|(k, _)| k.0).unwrap_or(0);
+            (p, t, g)
+        }).collect();
+        want.par_iter().filter_map(|(path, t, g)| {
+            let dec = |t: usize| crate::io::texture::decode_any(&scan.texture_bytes(t)).ok();
+            let img = dec(*t)?;
+            let m = scan.material(*g);
+            let sh = m.shader.to_ascii_lowercase();
+            let prop = |n: &str| m.prop(n).map(|p| p.value);
+            let layer = |slot: &str| scan.material_texture(*g, slot).and_then(dec).and_then(|i| super::pigment::mean_linear(&i));
+            let v = if sh.starts_with("ksmultilayer") {
+                let mask = scan.material_texture(*g, "txMask").and_then(dec);
+                let magic = prop("magicMult").unwrap_or(1.0);
+                let layers = ["txDetailR", "txDetailG", "txDetailB", "txDetailA"].map(|s| layer(s).map(|l| l.map(|x| x * magic)));
+                super::pigment::VarMap::of_material(&img, mask.as_ref(), layers, None, 256)
+            } else if sh.contains("multimap") && prop("useDetail").unwrap_or(0.0) >= 0.5 {
+                super::pigment::VarMap::of_material(&img, None, [None; 4], layer("txDetail"), 256)
+            } else {
+                super::pigment::VarMap::new(&img, 256)
+            };
+            v.map(|v| (path.clone(), v))
+        }).collect()
+    };
+    let inp = bakes::Inputs { out, track: id, meshes: refs, materials, ground_maps, drivable: (lo, hi), extra_occluders: canopies.0, extra_foliage: canopies.1 };
     let mut gs = b.main.graphics.take().unwrap_or_default();
     let r = bakes::run(&inp, bakes::Switches::from_env(), b, &mut gs);
     b.main.graphics = Some(gs);
@@ -447,7 +478,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     let veg = match (&cat, &ground0, vopt.trees) {
         (Some(c), Some(g0), true) => {
             let v = super::vegetation::plan(&super::vegetation::Inputs {
-                scan: &scan, cat: c, ground: g0, kinds: &kinds, lines: &line_index, climate: super::vegcat::climate_of(geo0.latitude, geo0.located),
+                scan: &scan, cat: c, ground: g0, kinds: &kinds, lines: &line_index, climate: super::geo::climate_latitude(&geo0).map_or_else(|| super::vegcat::climate_of(0.0, false), |l| super::vegcat::climate_of(l, true)),
                 track_id: &id, grass_on: vopt.grass,
             });
             report.extend(v.report.iter().cloned());
@@ -523,7 +554,11 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     let g = geo::of(&scan.layouts.iter().map(|l| l.ui.country.clone()).find(|c| !c.is_empty()).unwrap_or_default(),
         scan.layouts.iter().find_map(|l| l.ui.geo));
     if !g.located {
-        notes.push("no geotags in ui_track.json: coordinates are the time zone's meridian at the equator".into());
+        notes.push(if g.country.as_ref().and_then(|c| c.point).is_some() {
+            "no geotags in ui_track.json: coordinates are the country's representative point".into()
+        } else {
+            "no geotags in ui_track.json: coordinates are the time zone's meridian at the equator".into()
+        });
     }
     if g.country.is_none() {
         notes.push("country not recognised: nation / continent left empty".into());

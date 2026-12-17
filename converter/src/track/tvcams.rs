@@ -66,7 +66,10 @@ pub fn read(ini: &Ini) -> Vec<Cam> {
             (n.len() >= 3 && n.iter().all(|x| x.is_finite())).then(|| [n[0] as f32, n[1] as f32, n[2] as f32])
         };
         let f = |k: &str| s.get(k).and_then(|v| crate::ac1::ini::num_of(v)).map(|x| x as f32);
-        let (Some(pos), Some(fwd)) = (v3("POSITION"), v3("FORWARD")) else { continue };
+        // FORWARD is optional (rt_suzuka's GP sets have none: AC1 TV cameras
+        // follow the car anyway); zero = aim at the line, see `write`
+        let Some(pos) = v3("POSITION") else { continue };
+        let fwd = v3("FORWARD").map(ai::norm).unwrap_or([0.0; 3]);
         let (Some(i), Some(o)) = (f("IN_POINT"), f("OUT_POINT")) else { continue };
         let a = f("MIN_FOV").unwrap_or(10.0).clamp(0.5, 120.0);
         let b = f("MAX_FOV").unwrap_or(a).clamp(0.5, 120.0);
@@ -100,6 +103,24 @@ fn segment(s: &ai::Sample, w: f32, h: f32) -> Msg {
         m.set_f32(4, a);
     }
     m
+}
+
+/// The camera's forward and up: its own, or without a FORWARD the
+/// direction to the nearest point of its stretch of the line, world up
+/// (the UP of such a camera is not one: rt_suzuka's lie flat).
+fn aim(c: &Cam, line: &Line) -> ([f32; 3], [f32; 3]) {
+    if c.fwd.iter().any(|v| v.abs() > 1e-3) {
+        return (c.fwd, c.up);
+    }
+    let (a, b) = (c.in_point * line.length, c.out_point * line.length);
+    let inside = |d: f32| if a <= b { d >= a && d <= b } else { d >= a || d <= b };
+    let t = line.samples.iter().filter(|s| inside(s.dist))
+        .min_by(|p, q| ai::dist3(p.pos, c.pos).total_cmp(&ai::dist3(q.pos, c.pos)))
+        .map(|s| s.pos)
+        .unwrap_or_else(|| line.at(a).pos);
+    let d = [t[0] - c.pos[0], t[1] - c.pos[1], t[2] - c.pos[2]];
+    let f = if d.iter().all(|v| v.abs() < 1e-3) { [0.0, 0.0, 1.0] } else { ai::norm(d) };
+    (f, [0.0, 1.0, 0.0])
 }
 
 /// Distances from the camera to its stretch of the line (min, max).
@@ -195,7 +216,8 @@ pub fn write(b: &mut SceneBuilder, track: &str, stem: &str, data: &std::collecti
             e.kinds.push("CameraTV".into());
             e.kinds.push(format!("TV_set{set}"));
             e.position = cam.pos;
-            e.rotation = euler_of([-cam.fwd[0], -cam.fwd[1], -cam.fwd[2]], cam.up);
+            let (fwd, up) = aim(cam, line);
+            e.rotation = euler_of([-fwd[0], -fwd[1], -fwd[2]], up);
             b.add(Some(&c), e);
             w.cameras += 1;
         }
@@ -221,5 +243,13 @@ mod tests {
         let cams = read(&ini);
         assert_eq!(cams.len(), 1);
         assert_eq!((cams[0].min_fov, cams[0].max_fov, cams[0].in_point), (2.0, 8.0, 0.95));
+        // no FORWARD (rt_suzuka GP): kept, aimed at its stretch of the line
+        let ini = crate::ac1::ini::parse("[CAMERA_0]\nPOSITION=10,5,50\nUP=0.94,0.001,0.33\nMIN_FOV=18\nMAX_FOV=18\nIN_POINT=0.4\nOUT_POINT=0.6\n");
+        let cams = read(&ini);
+        assert_eq!(cams.len(), 1);
+        let samples: Vec<ai::Sample> = (0..101).map(|i| ai::Sample { pos: [0.0, 0.0, i as f32], dist: i as f32, ..Default::default() }).collect();
+        let line = Line { samples, closed: false, length: 100.0, offset: 0.0, snapped: 1.0, ac1_speeds: false };
+        let (f, up) = aim(&cams[0], &line);
+        assert!(f[0] < -0.8 && f[2].abs() < 0.01 && up == [0.0, 1.0, 0.0], "{f:?}");
     }
 }

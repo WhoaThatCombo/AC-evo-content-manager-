@@ -37,7 +37,8 @@ pub struct Geo {
     pub latitude: f64,
     pub longitude: f64,
     /// false when the AC1 track gave no geotags (coordinates are then the
-    /// country's time-zone meridian at the equator, a neutral sun)
+    /// country's representative point, or without a country the time-zone
+    /// meridian at the equator)
     pub located: bool,
 }
 
@@ -119,8 +120,16 @@ pub fn of(country_text: &str, geo: Option<(f64, f64)>) -> Geo {
     let c = find_country(country_text);
     let (lat, lon, located) = match geo {
         Some((la, lo)) => (la, lo, true),
+        // no geotags (Kunos ui_track.json files carry the placeholder
+        // ["lat", "lon"]): the country's representative point, so the sun
+        // stands as high as it does there (at the equator it stood ~24 deg
+        // higher at Brands Hatch's 13:00); else the zone meridian at the
+        // equator
+        None if c.as_ref().and_then(|c| c.point).is_some() => {
+            let (la, lo) = c.as_ref().and_then(|c| c.point).unwrap();
+            (la, lo, false)
+        }
         None => {
-            // no geotags: the country's zone meridian, at the equator
             let tz = c.as_ref().map(|c| timezone(&c.alpha2, 0.0, 0.0)).unwrap_or(0);
             let off = TIME_ZONES[tz as usize].2;
             (0.0, if off.is_finite() { off as f64 * 15.0 } else { 0.0 }, false)
@@ -133,6 +142,42 @@ pub fn of(country_text: &str, geo: Option<(f64, f64)>) -> Geo {
         None => nearest_offset(lon),
     };
     Geo { country: c, nation, continent, timezone, latitude: lat, longitude: lon, located }
+}
+
+/// The latitude the vegetation's climate is read at: the geotags', else
+/// a typical one for the country's UN M49 sub-region (Kunos tracks carry
+/// placeholder geotags; Red Bull Ring's verge bushes became desert cotton
+/// under the neutral mix). None when the country is unknown too.
+pub fn climate_latitude(g: &Geo) -> Option<f64> {
+    if g.located {
+        return Some(g.latitude);
+    }
+    let lat = match g.country.as_ref()?.subregion.as_str() {
+        "154" => 57.0, // Northern Europe
+        "155" => 49.0, // Western Europe
+        "151" => 50.0, // Eastern Europe
+        "039" => 42.0, // Southern Europe
+        "021" => 38.0, // Northern America
+        "013" => 17.0, // Central America
+        "029" => 18.0, // Caribbean
+        "005" => -20.0, // South America
+        "030" => 35.0, // Eastern Asia
+        "035" => 8.0, // South-eastern Asia
+        "034" => 22.0, // Southern Asia
+        "145" => 32.0, // Western Asia
+        "143" => 43.0, // Central Asia
+        "015" => 30.0, // Northern Africa
+        "011" => 10.0, // Western Africa
+        "017" => 0.0, // Middle Africa
+        "014" => -2.0, // Eastern Africa
+        "018" => -27.0, // Southern Africa
+        "053" => -33.0, // Australia and New Zealand
+        "054" => -8.0, // Melanesia
+        "057" => 8.0, // Micronesia
+        "061" => -15.0, // Polynesia
+        _ => return None,
+    };
+    Some(lat)
 }
 
 #[cfg(test)]
@@ -156,5 +201,16 @@ mod tests {
         assert_eq!(of("Poland", Some((52.0, 17.0))).timezone, 3);
         assert_eq!(of("Malaysia", Some((2.76, 101.74))).timezone, 16);
         assert!(!of("Nowhere", None).located);
+        // no geotags: the country's point, not the equator
+        let g = of("Great Britain", None);
+        assert!(!g.located && g.latitude > 50.0 && g.timezone == 9);
+        assert_eq!(of("Nowhere", None).latitude, 0.0);
+    }
+
+    #[test]
+    fn climate_without_geotags() {
+        assert_eq!(climate_latitude(&of("Austria", None)), Some(49.0));
+        assert_eq!(climate_latitude(&of("Italy", Some((44.34, 11.71)))), Some(44.34));
+        assert_eq!(climate_latitude(&of("Nowhere", None)), None);
     }
 }

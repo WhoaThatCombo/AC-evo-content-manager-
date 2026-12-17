@@ -218,8 +218,43 @@ pub fn check_table(name: &str, recs: &[Record], nameless: usize, data_end: u64, 
             format!("{MISSING} (seen in game: a mixed-case id)"));
     }
     if unsorted > 0 && archive {
-        o.add(Sev::Fail, "pkg-sort", name, format!("{unsorted} record(s) out of id order"), format!("the binary search misses entries past the break - {MISSING}"));
+        o.add(Sev::Fail, "pkg-sort", name, sort_report(recs, unsorted), format!("the binary search misses entries past the break - {MISSING}"));
     }
+}
+
+/// What an unsorted table costs: the game finds a file by binary search on
+/// the id (unsigned, as Kunos's writer sorts), so a record is lost when the
+/// search walks past it. Stock content.kspkg is sorted (151838 records, Dec
+/// 2026); records another tool appends after the sorted run without
+/// re-sorting are lost themselves and also hide sorted ones whose search
+/// probes the appended tail.
+pub fn sort_report(recs: &[Record], unsorted: usize) -> String {
+    let ids: Vec<u64> = recs.iter().map(|r| r.id).collect();
+    let found = |x: u64| {
+        let i = ids.partition_point(|&v| v < x);
+        i < ids.len() && ids[i] == x
+    };
+    let run = ids.windows(2).position(|w| w[1] < w[0]).map(|i| i + 1).unwrap_or(ids.len());
+    let lost: Vec<usize> = (0..recs.len()).filter(|&i| !found(recs[i].id)).collect();
+    let lost_sorted: Vec<&str> = lost.iter().filter(|&&i| i < run).map(|&i| recs[i].path.as_str()).collect();
+    let tail = recs.len() - run;
+    let mut s = format!("{unsorted} record(s) out of id order: ids sorted up to record {run}, then {tail} more");
+    if tail > 0 {
+        s += &format!(" appended out of order (first: {}) - not how Kunos writes a table, another tool added them without re-sorting", recs[run].path);
+    }
+    s += &format!("; a binary search loses {} record(s), {} of them in the sorted run", lost.len(), lost_sorted.len());
+    if !lost_sorted.is_empty() {
+        s += &format!(", e.g. {}", lost_sorted.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+    }
+    let mut u = ids.clone();
+    u.sort_unstable();
+    u.dedup();
+    s += if u.len() == ids.len() {
+        "; every id is unique, so re-sorting the table by id (unsigned) repairs it - the payloads need not move"
+    } else {
+        "; some ids repeat, so a re-sort alone does not repair it"
+    };
+    s
 }
 
 /// Every protobuf file of a package parses after the decoding its record
@@ -856,5 +891,39 @@ mod tests {
         car_content(&files, "x", &shaders, &mut o);
         let checks: BTreeSet<&str> = o.findings.iter().map(|f| f.check).collect();
         assert!(checks.contains("shader") && checks.contains("phys-nan"), "{:?}", o.findings);
+    }
+
+    /// A table sorted by Kunos's rule, then records appended unsorted (how
+    /// the installed content.kspkg looked on 2026-12-16): the report names
+    /// the appended run and the sorted records the binary search loses.
+    #[test]
+    fn appended_records_are_named() {
+        let mut v: Vec<Record> = (0..200).map(|i| rec(&format!("content\\cars\\x\\f{i}.mesh"), 0x100)).collect();
+        v.sort_by_key(|r| r.id);
+        v.push(rec("uiresources\\images\\trackmaps\\added.texture", 0x100));
+        v.push(rec("uiresources\\images\\trackmaps\\added2.texture", 0x100));
+        let mut o = Outcome::default();
+        check_table("content.kspkg", &v, 0, 100, true, &mut o);
+        let f = o.findings.iter().find(|f| f.check == "pkg-sort").expect("pkg-sort");
+        assert!(f.reason.contains("sorted up to record 200, then 2 more appended"), "{}", f.reason);
+        assert!(f.reason.contains("re-sorting the table by id (unsigned) repairs it"), "{}", f.reason);
+    }
+
+    /// The writer orders the table by unsigned id, as stock does (stock has
+    /// one break if read as signed), and the table rules accept it.
+    #[test]
+    fn writer_sorts_by_unsigned_id() {
+        let d = std::env::temp_dir().join(format!("aceconv_sort_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut files: Vec<(String, Vec<u8>)> = (0..64).map(|i| (format!("content\\cars\\x\\f{i}.mesh"), vec![i as u8; 4])).collect();
+        assert!(files.iter().any(|(p, _)| entry_id(p) >> 63 == 1) && files.iter().any(|(p, _)| entry_id(p) >> 63 == 0));
+        let pkg = d.join("t.kspkg");
+        crate::io::kspkg::write(&pkg, &mut files).unwrap();
+        let (recs, nameless, end) = records(&pkg).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(recs.windows(2).all(|w| w[0].id < w[1].id));
+        let mut o = Outcome::default();
+        check_table("content.kspkg", &recs, nameless, end, true, &mut o);
+        assert!(o.findings.is_empty(), "{:?}", o.findings);
     }
 }

@@ -8,6 +8,7 @@ pub mod io {
     pub mod material;
     pub mod pb;
     pub mod texture;
+    pub mod ttf;
 }
 pub mod ac1 {
     pub mod acd;

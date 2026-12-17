@@ -18,7 +18,23 @@
 //! - `[LED_n]` OBJECT_NAME / RPM_SWITCH / EMISSIVE / BLINK_SWITCH / BLINK_HZ;
 //! - `[RPM_SERIE_n]` PREFIX + START_INDEX..END_INDEX meshes spread over
 //!   RPM_START..RPM_END;
-//! - `[FUEL_WARNING_n]` OBJECT_NAME / FUEL_SWITCH (litres; on below it).
+//! - `[FUEL_WARNING_n]` OBJECT_NAME / FUEL_SWITCH (litres; on below it);
+//! - `[TYRE_LOCK_SLIP_n]` TYRE_INDEX / SLIP_SWITCH / EMISSIVE (+ SHOW_LOCK,
+//!   WHEEL_SPEED_MULT, EMISSIVE_LOCK) -> slip_xx f5..8 / lock_xx f11..14
+//!   (stock: physics value 0.98 slip, 0.73 lock - the same scale);
+//! - `[DRS_AVAILABLE_n]` / `[DRS_ENABLED_n]` -> drs_available f52 / drs_open f53.
+//!
+//! AC1 lights an LED two ways. "First method" (`LED_n`, warnings): the mesh
+//! is always drawn and takes EMISSIVE when on - the look is the texture
+//! times that (HDR) colour, so a red EMISSIVE on a blue LED texture shows
+//! yellow-orange once it saturates. Ours: the base keeps the texture (the
+//! off look), the emissive map is the texture's luminance and the LED
+//! colour is the saturated hue of texture x EMISSIVE. "Second method"
+//! (`RPM_SERIE_n`): the mesh is hidden until on and then shows its own
+//! texture. Ours: a black base, the texture as the emissive map, white.
+//!
+//! Series with no EVO group (SPEED / TURBO_BOOST / KERS series, WATER_TEMP_n,
+//! FUEL_n bars, TURBO_BOOST_LED) are left as plain meshes, with a note.
 //!
 //! The limiter field is the car's own (engine.ini LIMITER), no shift light
 //! is set past it, and a car without AC1 LEDs keeps none of the donor's
@@ -33,6 +49,7 @@ use crate::car::body::Plan;
 use crate::car::fx;
 use crate::car::geometry::Inst;
 use crate::car::materials::{Hints, Kind};
+use crate::ac1::kn5::Kn5;
 use crate::files::Files;
 use crate::io::material::{get_slot, set_prop, set_slot};
 use crate::io::pb::{Field, Msg, Val};
@@ -44,6 +61,8 @@ pub struct Led {
     pub node: String,
     pub what: LedKind,
     pub colour: [f32; 3],
+    /// second method: dark until on, then its own texture
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +71,8 @@ pub enum LedKind {
     Rpm(f32, Option<f32>),
     /// on below litres
     Fuel(f32),
+    /// fires with an EVO group: (group field, physics value, colour) rules
+    Groups(Vec<(u32, f32, [f32; 3])>),
 }
 
 #[derive(Default)]
@@ -60,34 +81,121 @@ pub struct LedPlan {
     pub limiter: f32,
     /// the donor's VehicleLed material, read before the body overwrites it
     pub template: Option<Msg>,
+    /// the rpm the limiter rule (blinking) starts at: the lowest AC1
+    /// BLINK_SWITCH at or below the limiter, else the limiter
+    pub blink_rpm: Option<f32>,
+    /// AC1 texture name -> its luminance (first-method emissive maps)
+    pub lum: Vec<(String, crate::io::texture::Image)>,
+    /// LED node (lower case) -> its AC1 txDiffuse
+    pub tex_of: HashMap<String, String>,
     pub notes: Vec<String>,
 }
 
-/// AC1 shift-light colours by position along a series (ours: green,
-/// yellow, red thirds, like most AC1 and EVO shift lights).
-fn serie_colour(i: usize, n: usize) -> [f32; 3] {
-    let t = i as f32 / n.max(1) as f32;
-    if t < 0.4 { [0.0, 1.0, 0.0] } else if t < 0.75 { [1.0, 0.8, 0.0] } else { [1.0, 0.0, 0.0] }
+fn srgb_lin(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-pub fn prepare(car: &Car, insts: &[Inst], files: &Files, id: &str, hints: &mut Hints) -> LedPlan {
+/// The colour a first-method AC1 LED shows: texture (linear mean) times its
+/// EMISSIVE, exposed so its brightest channel is 1.5, each channel rolling
+/// off towards 1 (x / (1 + x), a tonemap's shoulder), as a hue (max 1).
+/// A fixed exposure: the raw product (ks_ferrari_sf70h's 8,13,90 on a grey
+/// LED texture is ~2,3,22) rolled every channel off to near white.
+pub fn lit_hue(tex_mean: [f32; 3], emissive: [f32; 3]) -> [f32; 3] {
+    let raw = [0, 1, 2].map(|i| (tex_mean[i] * emissive[i]).max(0.0));
+    let peak = raw.iter().cloned().fold(0.0f32, f32::max);
+    let c = raw.map(|x| {
+        let x = if peak > 0.0 { x * 1.5 / peak } else { 0.0 };
+        x / (1.0 + x)
+    });
+    let h = fx::hue(c);
+    if h == [0.0; 3] { fx::hue(emissive) } else { h }
+}
+
+/// Linear mean colour and luminance image of an AC1 texture.
+fn tex_info(k: &Kn5, name: &str) -> Option<([f32; 3], crate::io::texture::Image)> {
+    let t = k.textures.iter().find(|t| t.name.eq_ignore_ascii_case(name))?;
+    let img = crate::io::texture::decode_any(t.data).ok()?;
+    let n = (img.w * img.h) as usize;
+    if n == 0 {
+        return None;
+    }
+    let mut sum = [0f64; 3];
+    let mut lum = Vec::with_capacity(n);
+    for p in img.px.chunks_exact(4) {
+        let l = [0, 1, 2].map(|i| srgb_lin(p[i] as f32 / 255.0));
+        for i in 0..3 {
+            sum[i] += l[i] as f64;
+        }
+        lum.push(0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]);
+    }
+    // the luminance as AC1's EMISSIVE (tens) lights it: texels above 1/8
+    // linear (or the brightest, when darker) saturate; ks_ferrari_sf70h's
+    // grey LED glass came out a dull red scaled to its brightest texel.
+    // Stored as sRGB grey.
+    let top = lum.iter().cloned().fold(1e-4f32, f32::max).min(0.125);
+    let px: Vec<u8> = lum.iter().flat_map(|l| {
+        let v = (l / top).clamp(0.0, 1.0);
+        let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        let g = (s * 255.0).round() as u8;
+        [g, g, g, 255]
+    }).collect();
+    Some((sum.map(|s| (s / n as f64) as f32), crate::io::texture::Image { w: img.w, h: img.h, px }))
+}
+
+pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hints: &mut Hints) -> LedPlan {
     let mut p = LedPlan::default();
     p.limiter = car.ini("engine.ini").num("ENGINE_DATA", "LIMITER").unwrap_or(7000.0) as f32;
     p.template = files.get(&format!("content\\cars\\{id}\\materials\\INT_LED.material")).and_then(|b| Msg::parse(b).ok());
-    let nodes: HashMap<String, bool> = insts.iter().map(|i| (i.node.to_lowercase(), i.cockpit)).collect();
+    // node -> (cockpit, AC1 txDiffuse)
+    let nodes: HashMap<String, (bool, Option<String>)> = insts.iter().map(|i| {
+        let tex = k.materials.get(i.material).and_then(|m| m.texture("txDiffuse")).map(String::from);
+        (i.node.to_lowercase(), (i.cockpit, tex))
+    }).collect();
+    // a second-method LED's own glow (its material's ksEmissive)
+    let own_emissive: HashMap<String, [f32; 3]> = insts.iter().filter_map(|i| {
+        let e = k.materials.get(i.material)?.prop("ksEmissive")?.v3;
+        (e.iter().any(|x| *x > 0.0)).then(|| (i.node.to_lowercase(), e))
+    }).collect();
+    let mut tex_cache: HashMap<String, Option<([f32; 3], crate::io::texture::Image)>> = HashMap::new();
     let di = car.ini("digital_instruments.ini");
-    let mut want: Vec<(String, LedKind, [f32; 3])> = Vec::new();
+    let num = |kv: &indexmap::IndexMap<String, String>, k: &str| kv.get(k).and_then(|v| crate::ac1::ini::num_of(v)).map(|v| v as f32);
+    // (node, what, AC1 EMISSIVE (None: second method))
+    let mut want: Vec<(String, LedKind, Option<[f32; 3]>)> = Vec::new();
+    let mut unmapped: BTreeMap<String, usize> = BTreeMap::new();
+    let mut n_drop = 0;
     for (sec, kv) in di.sections.iter() {
         if sec.starts_with("LED_") {
             let Some(n) = kv.get("OBJECT_NAME") else { continue };
-            let rpm = kv.get("RPM_SWITCH").and_then(|v| crate::ac1::ini::num_of(v)).unwrap_or(0.0) as f32;
+            let rpm = num(kv, "RPM_SWITCH").unwrap_or(0.0);
             if rpm <= 0.0 {
                 continue;
             }
-            let blink = kv.get("BLINK_SWITCH").and_then(|v| crate::ac1::ini::num_of(v)).map(|v| v as f32);
-            let hz = kv.get("BLINK_HZ").and_then(|v| crate::ac1::ini::num_of(v)).map(|v| v as f32).unwrap_or(8.0);
-            let col = fx::hue(fx::rgb(kv.get("EMISSIVE")));
-            want.push((n.to_lowercase(), LedKind::Rpm(rpm, blink.filter(|b| *b > 0.0).map(|_| hz)), if col == [0.0; 3] { [1.0, 0.0, 0.0] } else { col }));
+            // AC1 blinks above BLINK_SWITCH; one at or past the limiter
+            // never fires (ks_audi_r8_lms: 18800 on an 8000 rpm engine)
+            let blink = num(kv, "BLINK_SWITCH").filter(|b| *b > 0.0 && *b <= p.limiter);
+            let hz = num(kv, "BLINK_HZ").unwrap_or(8.0);
+            if let Some(b) = blink {
+                p.blink_rpm = Some(p.blink_rpm.map_or(b, |x: f32| x.min(b)));
+            }
+            let e = fx::rgb(kv.get("EMISSIVE"));
+            // an EMISSIVE given as black is kept black (left plain below)
+            let e = if kv.get("EMISSIVE").is_none() { [1.0, 0.0, 0.0] } else { e };
+            want.push((n.to_lowercase(), LedKind::Rpm(rpm, blink.map(|_| hz)), Some(e)));
+        } else if sec.starts_with("TYRE_LOCK_SLIP_") {
+            let Some(n) = kv.get("OBJECT_NAME") else { continue };
+            let t = num(kv, "TYRE_INDEX").unwrap_or(0.0).clamp(0.0, 3.0) as u32;
+            let e = fx::rgb(kv.get("EMISSIVE"));
+            let mut g = vec![(5 + t, num(kv, "SLIP_SWITCH").unwrap_or(0.98), e)];
+            let lock = kv.get("SHOW_LOCK").map(|v| v.trim() != "0").unwrap_or(true);
+            if lock && kv.contains_key("EMISSIVE_LOCK") {
+                g.push((11 + t, num(kv, "WHEEL_SPEED_MULT").unwrap_or(0.73), fx::rgb(kv.get("EMISSIVE_LOCK"))));
+            }
+            want.push((n.to_lowercase(), LedKind::Groups(g), Some(e)));
+        } else if sec.starts_with("DRS_AVAILABLE_") || sec.starts_with("DRS_ENABLED_") {
+            let Some(n) = kv.get("OBJECT_NAME") else { continue };
+            let e = fx::rgb(kv.get("EMISSIVE"));
+            let f = if sec.starts_with("DRS_AVAILABLE_") { 52 } else { 53 };
+            want.push((n.to_lowercase(), LedKind::Groups(vec![(f, 0.0, e)]), Some(e)));
         } else if sec.starts_with("RPM_SERIE_") {
             let prefix = kv.get("PREFIX").cloned().unwrap_or_default();
             let a = kv.get("START_INDEX").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
@@ -97,18 +205,81 @@ pub fn prepare(car: &Car, insts: &[Inst], files: &Files, id: &str, hints: &mut H
             let n = (b - a + 1).max(0) as usize;
             for k in 0..n {
                 let rpm = if n > 1 { r0 + (r1 - r0) * k as f32 / (n - 1) as f32 } else { r0 };
-                want.push((format!("{}{}", prefix, a + k as i64).to_lowercase(), LedKind::Rpm(rpm, None), serie_colour(k, n)));
+                want.push((format!("{}{}", prefix, a + k as i64).to_lowercase(), LedKind::Rpm(rpm, None), None));
             }
         } else if sec.starts_with("FUEL_WARNING_") {
             let Some(n) = kv.get("OBJECT_NAME") else { continue };
-            let l = kv.get("FUEL_SWITCH").and_then(|v| crate::ac1::ini::num_of(v)).unwrap_or(5.0) as f32;
-            want.push((n.to_lowercase(), LedKind::Fuel(l), [1.0, 0.6, 0.0]));
+            let l = num(kv, "FUEL_SWITCH").unwrap_or(5.0);
+            let e = fx::rgb(kv.get("EMISSIVE"));
+            want.push((n.to_lowercase(), LedKind::Fuel(l), Some(if e == [0.0; 3] { [1.0, 0.6, 0.0] } else { e })));
+        } else {
+            let kind = sec.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
+            if ["SPEED_SERIE", "TURBO_BOOST_SERIE", "TURBO_BOOST_LED", "WATER_TEMP", "FUEL", "KERS_CHARGE_SERIE", "KERS_INPUT_SERIE",
+                "KERS_RECHARGE_SERIE", "KERS_LOAD_SERIE", "GFORCE_SERIE", "PM_SERIE", "DRS_SERIE", "PERF_LED", "KERS_ENABLED"].contains(&kind) {
+                *unmapped.entry(kind.to_string()).or_default() += 1;
+                // series AC1 shows only while their value is up (KERS, DRS,
+                // g-force, boost - zero at rest): left out, not always lit
+                if ["KERS_CHARGE_SERIE", "KERS_INPUT_SERIE", "KERS_RECHARGE_SERIE", "DRS_SERIE", "GFORCE_SERIE", "TURBO_BOOST_SERIE"].contains(&kind) {
+                    if let Some(prefix) = kv.get("PREFIX") {
+                        let a = kv.get("START_INDEX").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+                        let b = kv.get("END_INDEX").and_then(|v| v.trim().parse::<i64>().ok())
+                            .or_else(|| kv.get("LED_COUNT").and_then(|v| v.trim().parse::<i64>().ok()).map(|n| a + n - 1))
+                            .unwrap_or(a - 1);
+                        for i in a..=b.min(a + 200) {
+                            let n = format!("{prefix}{i}").to_lowercase();
+                            if nodes.contains_key(&n) && hints.drop.insert(n) {
+                                n_drop += 1;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    for (node, what, colour) in want {
-        match nodes.get(&node) {
-            Some(true) => {}
-            Some(false) => {
+    if !unmapped.is_empty() {
+        p.notes.push(format!("leds: no EVO LED group for {} - left as plain meshes ({n_drop} zero-at-rest series mesh(es) left out)",
+            unmapped.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")));
+    }
+    // CSP dash telltales ([EMISSIVE_*] on cockpit meshes): the ones with an
+    // EVO group. Keys: field, or field + 1000 x stage for the repeated
+    // light-stage groups (high beam = main light stage 3).
+    if let Some((_, secs)) = fx::csp_config(car) {
+        let mut n_tell = 0;
+        for s in &secs {
+            let Some(t) = s.name.strip_prefix("EMISSIVE_") else { continue };
+            let t = t.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
+            let key = match t {
+                "TURNSIGNAL_LEFT" => 24,
+                "TURNSIGNAL_RIGHT" => 25,
+                "HAZARD" => 26,
+                "HIGHBEAM" => 19 + 2000,
+                "ABS_INACTION" => 17,
+                "TRACTIONCONTROL_INACTION" => 18,
+                "HANDBRAKE" => 41,
+                "BATTERY" => 36,
+                "FUEL" => 4,
+                _ => continue,
+            };
+            let c = fx::nums(s.get("COLOR").unwrap_or("1,1,1"));
+            let i = c.get(3).copied().unwrap_or(1.0);
+            let e = [0, 1, 2].map(|k| c.get(k).copied().unwrap_or(0.0).max(0.0) * i);
+            let v = if key == 4 { s.get("INPUT_THRESHOLD").and_then(|x| crate::ac1::ini::num_of(x)).unwrap_or(5.0) as f32 } else { 0.0 };
+            for n in s.get("NAME").or(s.get("MESHES")).map(fx::name_list).unwrap_or_default() {
+                // dash lamps only: the body's own lamps are the lights stage's
+                if nodes.get(&n).is_some_and(|x| x.0) && !want.iter().any(|w| w.0 == n) {
+                    want.push((n, LedKind::Groups(vec![(key, v, e)]), Some(if e == [0.0; 3] { [1.0; 3] } else { e })));
+                    n_tell += 1;
+                }
+            }
+        }
+        if n_tell > 0 {
+            p.notes.push(format!("leds: {n_tell} CSP dash telltale(s) (turn signals, high beam, ABS / TC, handbrake, battery, fuel)"));
+        }
+    }
+    for (node, what, emissive) in want {
+        let tex = match nodes.get(&node) {
+            Some((true, tex)) => tex.clone(),
+            Some((false, _)) => {
                 p.notes.push(format!("leds: {node} is not in the cockpit - left as it is"));
                 continue;
             }
@@ -116,7 +287,7 @@ pub fn prepare(car: &Car, insts: &[Inst], files: &Files, id: &str, hints: &mut H
                 p.notes.push(format!("leds: {node} is not a mesh of the kn5"));
                 continue;
             }
-        }
+        };
         if p.leds.iter().any(|l| l.node == node) {
             continue;
         }
@@ -127,7 +298,42 @@ pub fn prepare(car: &Car, insts: &[Inst], files: &Files, id: &str, hints: &mut H
         let index = p.leds.len();
         hints.leds.insert(node.clone());
         hints.groups.insert(node.clone(), format!("led{index}"));
-        p.leds.push(Led { index, node, what, colour });
+        if let Some(t) = &tex {
+            p.tex_of.insert(node.clone(), t.clone());
+        }
+        let info = tex.as_ref().and_then(|t| tex_cache.entry(t.to_lowercase()).or_insert_with(|| tex_info(k, t)).as_ref());
+        let (colour, hidden) = match emissive {
+            // lit black in AC1 (ks_ferrari_sf70h LED_RPM_3): never brighter
+            Some(e) if e == [0.0; 3] => {
+                p.notes.push(format!("leds: {node} has a black EMISSIVE - left as a plain mesh"));
+                hints.leds.remove(&node);
+                hints.groups.remove(&node);
+                continue;
+            }
+            Some(e) => {
+                let mean = info.map(|i| i.0).unwrap_or([1.0; 3]);
+                if let (Some(t), Some(i)) = (&tex, info) {
+                    if !p.lum.iter().any(|(n, _)| n.eq_ignore_ascii_case(t)) {
+                        p.lum.push((t.clone(), i.1.clone()));
+                    }
+                }
+                (lit_hue(mean, e), false)
+            }
+            // shown only while on, in its texture times its own ksEmissive
+            // (ks_ferrari_488_gt3's limiter strip: 60,0,0 - red, not white)
+            None => match own_emissive.get(&node) {
+                Some(e) => (lit_hue(info.map(|i| i.0).unwrap_or([1.0; 3]), *e), true),
+                None => ([1.0; 3], true),
+            },
+        };
+        // group rules carry their own colours: the same saturation
+        let what = match what {
+            LedKind::Groups(g) => LedKind::Groups(g.into_iter().map(|(f, v, e)| {
+                (f, v, lit_hue(info.map(|i| i.0).unwrap_or([1.0; 3]), if e == [0.0; 3] { [1.0; 3] } else { e }))
+            }).collect()),
+            w => w,
+        };
+        p.leds.push(Led { index, node, what, colour, hidden });
     }
     p.notes.push(format!("leds: {} LED(s) ({} shift light(s)), limiter {:.0} rpm", p.leds.len(),
         p.leds.iter().filter(|l| matches!(l.what, LedKind::Rpm(..))).count(), p.limiter));
@@ -171,11 +377,18 @@ pub fn led_system(tmpl: &Msg, p: &LedPlan) -> Msg {
                     groups.entry(3).or_default().push(instance(l.index, 0.0, l.colour, Some(0.5 / hz.max(1.0)), 1.0));
                 }
             }
-            LedKind::Fuel(lt) => groups.entry(4).or_default().push(instance(l.index, lt, l.colour, None, 0.5)),
+            LedKind::Fuel(lt) => groups.entry(4).or_default().push(instance(l.index, lt, l.colour, None, 1.0)),
+            LedKind::Groups(ref g) => {
+                for &(f, v, c) in g {
+                    groups.entry(f).or_default().push(instance(l.index, v, c, None, 1.0));
+                }
+            }
         }
     }
+    let lim = p.blink_rpm.map_or(lim, |b| b.min(lim));
     let mut out = Msg::default();
     let mut limiter_done = false;
+    let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
     for f in &tmpl.fields {
         match (&f.val, f.num) {
             // the limiter (varint); the trailing fixed32 f33 is kept below
@@ -186,8 +399,12 @@ pub fn led_system(tmpl: &Msg, p: &LedPlan) -> Msg {
             (Val::F32(_), 33) | (_, 35) => out.fields.push(f.clone()),
             (Val::Bytes(_), n) | (Val::Msg(_), n) => {
                 let mut g = Msg::default();
-                // repeated groups (light stages, gearbox, performances) keep their count
-                if let Some(v) = groups.remove(&n) {
+                // repeated groups (light stages, gearbox, performances) keep
+                // their count; ours go to their stage
+                let occ = seen.entry(n).or_insert(0);
+                let key = n + 1000 * *occ;
+                *occ += 1;
+                if let Some(v) = groups.remove(&key) {
                     for i in v {
                         g.push(1, Val::Msg(i));
                     }
@@ -197,7 +414,15 @@ pub fn led_system(tmpl: &Msg, p: &LedPlan) -> Msg {
             _ => out.fields.push(f.clone()),
         }
     }
-    for (n, v) in groups {
+    for (key, v) in groups {
+        let n = key % 1000;
+        // a stage the template lacks: empty stages before it
+        for _ in seen.get(&n).copied().unwrap_or(0)..key / 1000 {
+            let at = out.fields.iter().position(|x| x.num == 35).unwrap_or(out.fields.len());
+            out.fields.insert(at, Field { num: n, val: Val::Msg(Msg::default()) });
+            *seen.entry(n).or_insert(0) += 1;
+        }
+        *seen.entry(n).or_insert(0) += 1;
         let mut g = Msg::default();
         for i in v {
             g.push(1, Val::Msg(i));
@@ -214,6 +439,33 @@ pub fn led_system(tmpl: &Msg, p: &LedPlan) -> Msg {
 
 /// After the body: LED materials (VehicleLed, one uniform LedMask each),
 /// the LED system, the actor's LED batches.
+/// The car's black LED base map (written once).
+fn black(files: &mut Files, base: &str) -> String {
+    let w = format!("{base}\\texture\\leds\\led_black.texture");
+    if files.get(&w).is_none() {
+        fx::uniform_texture(files, &w, [0, 0, 0, 255], true);
+    }
+    w
+}
+
+/// Flag texture slot `name` of a child material as its own (f22 {f1 name,
+/// f2 1}), not the parent's (f20). Stock children do the same for the slots
+/// they change (common_assets EXT_WINDOWS children: Rain_RSMask).
+fn own_slot(m: &mut Msg, name: &str) {
+    let mut o = Msg::default();
+    o.set_str(1, name);
+    o.set_varint(2, 1);
+    let at = m.fields.iter().position(|f| f.num == 22 && match &f.val {
+        Val::Msg(x) => x.str(1).as_deref() == Some(name),
+        Val::Bytes(b) => Msg::parse(b).ok().and_then(|x| x.str(1)).as_deref() == Some(name),
+        _ => false,
+    });
+    match at {
+        Some(i) => m.fields[i].val = Val::Msg(o),
+        None => m.push(22, Val::Msg(o)),
+    }
+}
+
 pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedPlan, written: &[(String, Kind, usize, bool, String)]) -> Result<Vec<String>> {
     let base = format!("content\\cars\\{id}");
     let mut notes = Vec::new();
@@ -226,22 +478,48 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
             notes.push("leds: the donor has no INT_LED material - LEDs left generic".into());
             break;
         };
-        // the AC1 diffuse is both the look and the emission
         let tex = get_slot(&generic, "Base_BaseColorMap");
         for slot in ["Base_NormalMap", "RoughnessMap", "txRoughness"] {
             set_slot(&mut m, slot, "");
         }
         set_prop(&mut m, "Base_HasNormalMap", &[0.0]);
+        // first method: the texture is the off look, its luminance the
+        // emission (the LED colour tints it); second method: dark until on,
+        // then the texture itself
+        let ac1_tex = s.parts.iter().find_map(|(ii, _)| lp.tex_of.get(&insts[*ii].node.to_lowercase()).cloned());
+        let lum = ac1_tex.as_ref().filter(|_| !led.hidden).and_then(|t| lp.lum.iter().position(|(n, _)| n.eq_ignore_ascii_case(t)));
         match &tex {
+            Some(t) if led.hidden => {
+                // black, not empty: an empty slot falls back to the parent's
+                // LED texture
+                set_slot(&mut m, "Base_BaseColorMap", &black(files, &base));
+                set_prop(&mut m, "Base_HasBaseColorMap", &[0.0]);
+                set_prop(&mut m, "Base_Basecolor", &[0.0, 0.0, 0.0, 1.0]);
+                set_slot(&mut m, "Base_EmissiveMap", t);
+                set_prop(&mut m, "Base_HasEmissiveMap", &[1.0]);
+            }
             Some(t) => {
                 set_slot(&mut m, "Base_BaseColorMap", t);
-                set_slot(&mut m, "Base_EmissiveMap", t);
+                let e = match lum {
+                    Some(li) => {
+                        let w = format!("{base}\\texture\\leds\\lum_{li:02}.texture");
+                        if files.get(&w).is_none() {
+                            let enc = crate::io::texture::encode(&lp.lum[li].1, crate::io::texture::Fmt::Bc7, true, w.rsplit('\\').next().unwrap_or(&w));
+                            files.put(&w, enc.header);
+                            files.put(&format!("{w}mips"), enc.mips);
+                        }
+                        w
+                    }
+                    None => t.clone(),
+                };
+                set_slot(&mut m, "Base_EmissiveMap", &e);
                 set_prop(&mut m, "Base_HasBaseColorMap", &[1.0]);
                 set_prop(&mut m, "Base_HasEmissiveMap", &[1.0]);
             }
             None => {
-                set_slot(&mut m, "Base_BaseColorMap", "");
+                set_slot(&mut m, "Base_BaseColorMap", &black(files, &base));
                 set_prop(&mut m, "Base_HasBaseColorMap", &[0.0]);
+                set_prop(&mut m, "Base_Basecolor", &[0.0, 0.0, 0.0, 1.0]);
                 let w = format!("{base}\\texture\\leds\\led_white.texture");
                 if files.get(&w).is_none() {
                     fx::uniform_texture(files, &w, [255, 255, 255, 255], false);
@@ -249,6 +527,12 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
                 set_slot(&mut m, "Base_EmissiveMap", &w);
                 set_prop(&mut m, "Base_HasEmissiveMap", &[1.0]);
             }
+        }
+        // the template is a child of the common INT_LEDS_RACING_1: a slot
+        // it does not flag as overridden (f22) is the parent's, so without
+        // the flags every LED showed the parent's strip mask and textures
+        for slot in ["Base_BaseColorMap", "Base_EmissiveMap", "LedMask", "Base_NormalMap", "RoughnessMap", "txRoughness"] {
+            own_slot(&mut m, slot);
         }
         let v = (led.index * 10).min(250) as u8;
         let mp = format!("{base}\\texture\\leds\\led_mask_{:02}.texture", led.index + 1);
@@ -279,7 +563,7 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
     }
     files.put(&ap, actor.encode());
     notes.push(format!("leds: {} LED material(s), LED system with {} rule(s), limiter {:.0}", batches.len(),
-        lp.leds.iter().map(|l| if matches!(l.what, LedKind::Rpm(_, Some(_))) { 2 } else { 1 }).sum::<usize>(), lp.limiter));
+        lp.leds.iter().map(|l| match &l.what { LedKind::Rpm(_, Some(_)) => 2, LedKind::Groups(g) => g.len(), _ => 1 }).sum::<usize>(), lp.limiter));
     Ok(notes)
 }
 
@@ -308,10 +592,53 @@ mod tests {
 
     #[test]
     fn shift_lights_stay_below_the_limiter() {
-        let p = LedPlan { limiter: 7000.0, leds: vec![Led { index: 0, node: "a".into(), what: LedKind::Rpm(7500.0, Some(8.0)), colour: [1.0, 0.0, 0.0] }], ..Default::default() };
+        let p = LedPlan { limiter: 7000.0, leds: vec![Led { index: 0, node: "a".into(), what: LedKind::Rpm(7500.0, Some(8.0)), colour: [1.0, 0.0, 0.0], hidden: false }], ..Default::default() };
         let m = led_system(&Msg::default(), &p);
         let r = m.sub(1).unwrap().subs(1)[0].f32(2).unwrap();
         assert!(r < 7000.0);
         assert_eq!(m.sub(3).unwrap().subs(1).len(), 1);
+    }
+
+    #[test]
+    fn own_slot_flags_the_override() {
+        let mut m = Msg::default();
+        let mut o = Msg::default();
+        o.set_str(1, "LedMask");
+        o.set_varint(2, 0);
+        m.push(22, Val::Msg(o));
+        own_slot(&mut m, "LedMask");
+        own_slot(&mut m, "Base_EmissiveMap");
+        let m = Msg::parse(&m.encode()).unwrap();
+        let fl: Vec<(String, u64)> = m.subs(22).iter().map(|s| (s.str(1).unwrap(), s.varint(2).unwrap_or(0))).collect();
+        assert_eq!(fl, [("LedMask".to_string(), 1), ("Base_EmissiveMap".to_string(), 1)]);
+    }
+
+    #[test]
+    fn high_beam_goes_to_the_third_light_stage() {
+        let mut t = Msg::default();
+        for _ in 0..4 {
+            t.push(19, Val::Msg(Msg::default()));
+        }
+        t.push(35, Val::Bytes(vec![0, 0, 0x48, 0x42]));
+        let led = Led { index: 4, node: "hb".into(), what: LedKind::Groups(vec![(2019, 0.0, [0.0, 0.3, 1.0])]), colour: [0.0, 0.3, 1.0], hidden: false };
+        let p = LedPlan { limiter: 7000.0, leds: vec![led], ..Default::default() };
+        let m = led_system(&t, &p);
+        let st = m.subs(19);
+        assert_eq!(st.len(), 4);
+        assert_eq!(st.iter().map(|s| s.subs(1).len()).collect::<Vec<_>>(), [0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn red_on_a_blue_led_saturates_to_yellow() {
+        // ks_audi_r8_lms: EMISSIVE 150,20,0 on a blue INT_Leds texture
+        let h = lit_hue([0.07, 0.27, 0.56], [150.0, 20.0, 0.0]);
+        assert!(h[0] > 0.99 && h[1] > 0.65 && h[2] < 0.01);
+        // ks_ferrari_sf70h: 8,13,90 stays blue, on a dark or a grey LED
+        for m in [0.05, 0.25] {
+            let b = lit_hue([m; 3], [8.0, 13.0, 90.0]);
+            assert!(b[2] > 0.99 && b[0] < 0.3 && b[1] < 0.4, "{b:?}");
+        }
+        let g = lit_hue([0.07, 0.27, 0.56], [0.0, 66.0, 0.0]);
+        assert_eq!(g, [0.0, 1.0, 0.0]);
     }
 }

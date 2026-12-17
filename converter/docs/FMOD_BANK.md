@@ -53,7 +53,7 @@ fmodstudiocl output is byte-identical across rebuilds and project paths. No time
 ## 4. Leaf layouts
 * IBSB/GBSB/RBSB/MBSB: guid, {guid output (0 for masters), u32 output speaker mode, i32 -1}.
 * BUS: u32 flags (1 mixer-level bus, 0 event bus/snapshot master), u32 input speaker mode, [guid] pre-fader effects,
-  [guid] post-fader effects (+ emitted panner last), {f32 volume, f32 0}, [guid] VCAs (masters rel order), u32
+  [guid] post-fader effects (+ emitted panner last), {f32 volume, f32 pitch}, [guid] VCAs (masters rel order), u32
   maxInstances (0x7fffffff), u32 stealing (MixerGroup/EventMixerGroup/EventMixerMaster 2, MixerMaster instanceStealing,
   MixerReturn/MixerInput/snapshot master 0), [u32] speaker mode at each pre effect input, [u32] post, i32 -1, u32 0;
   then LIST PRPS.
@@ -143,7 +143,9 @@ parameter that drives another parameter's cursor (GameParameter automators).
 SFXReverb (19) 13 floats; ThreeEQ (28) 5 f + i crossoverSlope (default 1); Lowpass (3) cutoff 2000, resonance 1;
 LowpassSimple (20); Highpass (5) cutoff 2000, resonance 1; ParamEq (12) centreFrequency 2000, bandwidth 1, gain 0;
 Gain (7 = fader) gain + empty data; Distortion (9); Compressor (18) threshold, ratio 2.5, attack 20, release 200, gain, data 4 zero, bool
-linked; LoudnessMeter (30) i 1, d, d; ChannelMix (33) i grouping + 32 f gains + 32 i channels; pan DSP 27 for
+linked; LoudnessMeter (30) i 1, d, d; ChannelMix (33) i grouping + 32 f gains + 32 i channels; Tremolo (22) 8 floats:
+frequency 5 (0.1..20 Hz), depth 1, shape 0, skew 0, duty 0.5, square 0, phase 0, spread 0 (Studio property names OURS:
+the UI labels; no game bank uses it); pan DSP 27 for
 MixerBusPanner (pan blend 0, override range true) and SpatialiserEffect (pan blend 1): 24 params (effects.rs).
 
 ## 8. FSB5 (PCM16)
@@ -226,7 +228,9 @@ items (sample indices, 7.1 platform and one exclusive-at-max region aside), and 
 Reader: `src/sound/ac1bank.rs` (into the 2.03 model of `bankread`). Worked out from AC1's own banks and their behaviour in
 AC1's fmodstudio64.dll (1.08.12), which `tools/fmodrender.py --rt ac1` renders offline. Same container and list names as
 2.03 (no PRTS, SSFX, CMDS, SLNS, LWVS, HASH, PLAT); items differ:
-* BUS: u8 flags, u32 input speaker mode, [pre], [post], {f32 volume, f32}, u32 max instances, u32 stealing (no VCA list).
+* BUS: u8 flags, u32 input speaker mode, [pre], [post], {f32 volume, f32 pitch}, u32 max instances, u32 stealing (no VCA list).
+  The pitch (semitones) is the event master's (Studio EventMixerMaster.pitch, PROP index 1 for its automation and
+  modulators); 0 on every game bank, +0.6 on both M3 G80 engine masters (rendered: 0.62 st flat without it, 0.00 with).
 * BEFB: guid, u32 speaker mode, u32 DSP type, u8 bypass (no EFFB). The pan DSP has 21 parameters (2.03: 24; the reader
   appends 2D height blend 0, attenuation range, override range on). PEFB: guid, u32 speaker mode, str identifier, str,
   u8; "FMOD Distortion" is a plugin there (built-in Distortion in 2.03).
@@ -241,15 +245,37 @@ AC1's fmodstudio64.dll (1.08.12), which `tools/fmodrender.py --rt ac1` renders o
   placement lives here, not in the instrument's trigger code (code length 0 on every AC1 car bank seen).
 * PRMB: guid, u8, u32 type (0 game, 1 distance, 2 event cone angle, 4 direction), str name, f32 min, f32 max,
   f32 initial, f32 velocity, f32 seek speed, [guid], u8.
-* CTRL: guid, guid target, guid driving parameter, guid curve, u32 property. CURV, MAP: as 2.03.
+* CTRL: guid, guid target, guid driving parameter, guid curve, u32 property. CURV, MAP: as 2.03. An instrument's
+  fade-in / fade-out (property 4) has its own CTRL, and 1.08 evaluates it on that parameter, which need not be the
+  instrument's sheet: the Hobson's transmission and engine layers sit on a throttle sheet [0, 1] and cross-fade by
+  drivetrain_speed / rpm (fade points 100..220). 2.03 puts a fade on the sheet, where those positions are out of range
+  and the layer is silent (-23 dB on the Hobson transmission); `mkfmod` turns such a fade into a volume automation on
+  its parameter (the linear gain sampled in 6 steps per fade, in dB).
+* Timeline curves: x is a u32 sample position (48 kHz), not f32 bits.
 * INST (123 bytes): as 2.03 but a u8 where 2.03 has its first reserved f32, the bus block ends with the output
   speaker mode, and the item ends with the f32 after the start offset: no trigger code. PLST weights are plain
   weights (2.03: percentages).
 * MODU (a bare chunk): guid, guid target, u32 property, u32 type, u16 size + data. ADSR: initial, peak, sustain,
   attack, hold, decay, release (seconds; 2.03: ms), 3 shapes; volume levels in the fader-mapped domain (-42 = -80 dB).
-  Randomizer: (-amount, +amount).
+  Randomizer: (-amount, +amount). On the event master (BUS pitch, PROP 1) it is the backfire's per-pop pitch spread
+  (every backfire bank of the 12 test cars: +-3.1 st, MX-5 / R8 / Lotus also +-4.2..4.7 on an instrument); no
+  volume randomizer in those banks (one stock instance in the game: MODB type 1 on PROP 0, a = 1, amount 3.6).
+* "FMOD Tremolo" (plugin) = the built-in tremolo DSP 22 with the same 8 parameters; values outside 2.03's ranges are
+  held to them (the Hobson's 0.01 Hz -> 0.1 Hz).
 * WAV: guid, {u32 FSB index, u32 sample index, u32}. SNDH: one (offset, size) per FSB5; banks can mix codecs
   (bdp_mazda_rx8: one Vorbis FSB5, one PCM16).
+
+### 0x38 banks (mg_mga1965, lightning_mcqueen)
+The same lists as 0x50, with these item differences (read from the two banks against 0x50 ones):
+* Speaker formats (bus output / input, INST bus block) are the Studio channel enum (0 mono, 1 stereo, 2 5.1),
+  not the speaker mode.
+* BNKI: guid + 8 bytes, no event count. MBSB: the guid only (no output block).
+* BUS (19 bytes): ends after the volume block (no max instances / stealing).
+* EVTB: a third list after the user properties (empty on both banks), then f32 doppler scale, u32 stealing (no last u32).
+* INST (111 bytes): ends after the stealing word (no timeline / start offset, no trigger code).
+* WAIB: guid, u32 0, guid audio. WAV: guid, {u32 FSB index, u32 sample index}.
+* PEFB: guid, u32 mode, str identifier, str name (no trailing u8). TRNB: 22 more bytes after the conditions.
+* The MGA bank has one event instrument (EVIS), which is not modelled.
 
 ## 13. The car sound stage
 `src/sound/map.rs` (+ `slots.rs`, `render.rs`): AC1 event -> EVO role, re-pointed at the game's parameters and buses,
@@ -258,24 +284,59 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
 (f103.f9: f1 event, f2 type, f6 bank) pointed at them.
 * Roles: engine_int / engine_ext / turbo / transmission whole; AC1 `limiter` merged into both engine events on the
   game's `limiter` parameter [0.5, 1]; gearbox = AC1 `gear_int` (else `gear_ext`) with its `state` sheet split onto
-  `gear_up` / `gear_dn` [0.5, 1]; backfire = AC1 `backfire_ext` (else `_int`) on a `throttle_position` lift [0, 0.25)
-  above half the AC1 limiter rpm, 60 % of the time (OURS), persistent like the game's; horn on `horn_sound` = 1,
-  looping, persistent. Silent AC1 events (no instruments, master <= -60 dB) keep the game's.
+  `gear_up` / `gear_dn` [0.5, 1]; backfire = AC1 `backfire_ext` (else `_int`) on a `throttle_position` lift: with a
+  sounds.ini [BACKFIRE], into [0, MAXGAS] between MINRPM and MAXRPM, the instruments' own probabilities, VOLUME_OUT as
+  a gain (20 log10); without, [0, 0.25) above half the AC1 limiter rpm, 60 % of the time (OURS); persistent like the
+  game's; horn on `horn_sound` = 1, looping, persistent. Silent AC1 events (no instruments, master <= -60 dB, or every
+  top-level instrument at <= -60 dB without a volume curve - Kunos' muted horns) keep the game's.
 * Parameters (same units on stock events): rpms, throttle -> throttle_position, boost, bov, drivetrain_speed, speed,
   brake -> brake_position, distance -> engine_distance, cone angle -> Event Cone Angle. Others stay the event's own.
+* Followers: an AC1 parameter with a seek speed (1.08 parameters are the event's own; the M3 G80's rpms 75000 /s) keeps
+  it as a built-in parameter `ac1_<name>` (flags 16 - without, the runtime sets the cursor straight) whose cursor
+  follows the game's parameter (PRPS PROP 2 curve, CTRL property 2, the curve on the driver's sheet CTRO in each event)
+  through the seek modulator - the game's own throttle_position_dn_rate construction. The same carries boost's unit
+  change: the game's boost is summed boost / the largest turbo cap (2 for a twin turbo), AC1's ends at 1 (Kunos' turbo
+  events span 0..1 or 1.5 whatever the bar). Not on backfire / gearbox / horn: AC1 starts those per pop or shift with
+  the cursors at the current values (a seeking throttle played a lift's pop at full throttle's volume curve).
+* Pops and shifts (backfire / gearbox): AC1 starts a new instance of the event per pop or shift (sounds.ini
+  [BACKFIRE] MAXGAS / MINRPM / MAXRPM / TRIGGERGAS gate it, VOLUME_OUT scales it), and every backfire bank of the test
+  cars is built for that: one pass of a non-looping timeline (0.05 s on the 350Z, 1.2 s MX-5, 1.9 s R8 / Lotus /
+  SF15-T), a pitch randomizer on the event master that differs per start, and on R8 / Lotus / SF15-T a group volume
+  ramp along the timeline (0 -> silent over 1.84 s, linear in the fader domain). The game's event is persistent and
+  its instruments start on the `throttle_position` sheet, so: the master's pitch randomizer is kept (it re-rolls per
+  instrument start); the timeline ramp becomes the instruments' volume AHDSR (OURS: the ramp is bent by its curve
+  shape, fader value m0 + (m1 - m0) u^p with p = e^(2.77 shape), fitted to AC1 renders - shape 0.42 holds within 1 dB
+  for 0.57 s and is -6 dB at 1 s; the AHDSR holds to the -1 dB point and falls at the ramp's -1 -> -20 dB slope, 3.7 s
+  to -80 dB); a looping or cut-off instrument is closed by its AHDSR at its timeline length (else it looped for the
+  whole lift: the 350Z's backfire went from 14.5 LU over its AC1 level to 0.8).
+* Autopitch off its sheet (AC1 banks pitch throttle-sheet instruments by rpm): INST keeps AC1's autopitch parameter;
+  the Studio XML carries it as a `parameter` relationship on the AutopitchModulator (not Studio's).
 * Engines get a volume curve by rpm (-80 dB below 100 rpm, 0 dB from 300: AC1 sheets often start at 0 rpm) (OURS).
 * Level (OURS): an automated volume ignores the bus value (curves set it, several add up), so offsets go onto a curve.
   The stage builds, renders a 1000 rpm -> limiter full-throttle sweep through the game's fmodstudio.dll (exterior 6 m
-  behind the car, interior 1 m), and rebuilds with the engine master offset so the RMS is the median of the 75 stock
-  cars measured the same way: exterior -15.6 dBFS, interior -17.2 dBFS (stock IQR -17.8..-13.7 / -18.4..-15.7). The
-  other roles take the exterior offset (AC1's own balance between them stays). Without the DLL: fixed role gains.
+  behind the car, interior 1 m), and rebuilds with the engine master offset so the loudness (ungated K-weighted LUFS,
+  BS.1770) is the stock cars': exterior -13.4 LUFS, interior -15.1 LUFS. Derived from the earlier RMS targets (the median
+  of the 75 stock cars on this sweep: -15.6 / -17.2 dBFS, IQR -17.8..-13.7 / -18.4..-15.7) + the stock median LUFS - RMS
+  of one render each (+2.19 / +2.13 dB, IQR 1.94..2.38 / 1.79..2.30). Plain RMS rated bright engines (the M3 G80) as
+  louder than they sound. The
+  other roles take the exterior offset plus their own (OURS, `Role::gain`): turbo +1, transmission -2, horn +2,
+  gearbox +5, backfire +7 dB. AC1 sends each role through a group bus of its own (common.bank: engine_ext -4,
+  backfire_ext -4, gear -9 / -10, turbo -10.5, transmission -11.5, horn -7.5 dB) and the game through its role buses,
+  which are 4.4-5.1 dB quieter than engine_ext's (the same event re-routed); the offsets are the median of conv - AC1
+  (role LUFS - engine_ext LUFS) on the 12 test cars, which also lands each role near the stock cars' median (gearbox
+  -24.4, turbo -15.6, backfire -13.7, horn +3.1 LU from engine_ext). The horn is then set on its own (OURS): held
+  2 s at 6 m to -10.9 LUFS, the stock horns' level (19 measured, -11.1..-10.0: one shared level), as AC1 horns sit
+  from 10 dB under to 11 dB over their engine (the M3 G80's clipped). Without the DLL: the same fixed gains.
+  A 2 s limiter hold is rendered too and kept within 6 LU of the target (OURS: stock limiters sit a median 1.9 dB over
+  their sweep, 7.7 dB at most; louder AC1 limiters clipped the mix).
 * GUIDs: every object that is not the game's is re-seeded from (car id, role, AC1 GUID).
 * Samples: PCM16, or Vorbis q 0.8 when every AC1 FSB5 is Vorbis or the PCM16 bank would pass 96 MB (OURS: stock car
   banks are 2-20 MB of Vorbis, and the game holds a car's samples in memory); ACECONV_BANK_VORBIS=<q> / 0 forces
   Vorbis / PCM16.
-* Left out, noted: AC1 effects the writer has no counterpart for (FMOD Tremolo, Pitch Shifter, Convolution Reverb,
+* Left out, noted: AC1 effects the writer has no counterpart for (Pitch Shifter, Convolution Reverb,
   Highpass Simple, echo ...; FMOD Lowpass Simple / Gain / Distortion become the built-in effects), automation without a
   known Studio mapping (the effect keeps its set value), modulators other than ADSR on volume and randomizers on
-  pitch / start offset, automation along an event's timeline, sounds an AC1 bank names but does not hold.
+  pitch / start offset (an instrument's) or pitch (an event master's), automation along an event's timeline other than
+  the one-shot volume ramp above, tremolo automation, sounds an AC1 bank names but does not hold.
 * The level offset sits on the event's mixer input (never automated); the runtime caps a bus at +10 dB, so a boost
   beyond that goes onto the event master (very quiet mod banks can stay a few dB under the target).

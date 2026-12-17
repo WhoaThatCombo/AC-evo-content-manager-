@@ -31,10 +31,13 @@
 //! (from 3 m above to 20 m below: AC1 drops cars from dummies that may
 //! float metres up; Barber's hotlap start is 6.7 m above the road), else
 //! to any surface there, and lifted 0.05 m; duplicates (within 0.5 m) appear once, in AC1 order. A
-//! track without `AC_PIT_n` gets its pit and box spawns on the grid slots;
-//! without `AC_START_n` its grid on the pit slots; with neither, both are
-//! laid along the AI line behind its start (two columns 5 m apart, 8 m per
-//! row). Without a hotlap dummy the hotlap start is grid slot 0. A gate is
+//! track without `AC_PIT_n` gets its pit and box spawns on the grid slots.
+//! Without `AC_START_n` (free-roam and touge tracks, whose `AC_PIT_n` are
+//! parking places facing anywhere) the grid is laid along the AI line
+//! behind the start / finish line (two columns 5 m apart, 8 m per row; as
+//! many slots as pit places, at most 24), the pit places kept as pit / box
+//! spawns; without an AI line, on the pit slots. With neither dummy, grid
+//! and pits are laid along the AI line. Without a hotlap dummy the hotlap start is grid slot 0. A gate is
 //! the AC1 line widened by 3 m each side, 0.9 m deep; without AC1 time
 //! lines one start / finish gate is laid across the AI line's first point,
 //! or, without an AI line, 10 m ahead of grid slot 0.
@@ -95,6 +98,31 @@ pub fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// Half the footprint a spawn's up vector is fitted over (ours: a car's
+/// wheel track and wheelbase, roughly).
+const HALF_TRACK: f32 = 0.8;
+const HALF_BASE: f32 = 1.3;
+
+/// The ground's up vector under a car at `p` facing `fwd`: the plane of
+/// the ground under its four corners (how the game itself sets a car down:
+/// four rays down from the corners of its box), else `fallback` (the
+/// normal of the one triangle under the centre: a kerb's or a drain's
+/// slope, which tilts the car).
+fn footprint_up(g: &Ground, p: [f32; 3], fwd: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    let f = norm3([fwd[0], 0.0, fwd[2]]);
+    let l = [f[2], 0.0, -f[0]];
+    let at = |a: f32, b: f32| -> Option<[f32; 3]> {
+        let (x, z) = (p[0] + f[0] * a + l[0] * b, p[2] + f[2] * a + l[2] * b);
+        g.below(x, p[1] + 1.0, z).filter(|h| (h.y - p[1]).abs() < 1.0).map(|h| [x, h.y, z])
+    };
+    let (Some(fl), Some(fr), Some(rl), Some(rr)) = (at(HALF_BASE, HALF_TRACK), at(HALF_BASE, -HALF_TRACK), at(-HALF_BASE, HALF_TRACK), at(-HALF_BASE, -HALF_TRACK)) else { return fallback };
+    let fw = [0, 1, 2].map(|k| (fl[k] + fr[k] - rl[k] - rr[k]) * 0.5);
+    let sd = [0, 1, 2].map(|k| (fl[k] + rl[k] - fr[k] - rr[k]) * 0.5);
+    // local +X (left) x +Y = +Z: up = forward x left
+    let up = norm3([fw[1] * sd[2] - fw[2] * sd[1], fw[2] * sd[0] - fw[0] * sd[2], fw[0] * sd[1] - fw[1] * sd[0]]);
+    if up[1] > 0.0 { up } else { fallback }
+}
+
 fn snap(g: &Ground, p: [f32; 3], fwd: [f32; 3]) -> Spot {
     // AC1 drops cars from their dummy: the drivable surface just under it
     // (up to DROP below, REACH above), else any surface under it
@@ -102,7 +130,10 @@ fn snap(g: &Ground, p: [f32; 3], fwd: [f32; 3]) -> Spot {
     let under = |drivable: bool| hs.iter().filter(|h| (!drivable || h.drivable) && h.y <= p[1] + REACH && h.y >= p[1] - DROP)
         .max_by(|a, b| a.y.partial_cmp(&b.y).unwrap()).copied();
     match under(true).or_else(|| under(false)) {
-        Some(h) => Spot { pos: [p[0], h.y + CLEARANCE, p[2]], fwd, up: h.normal, snapped: true },
+        Some(h) => {
+            let pos = [p[0], h.y + CLEARANCE, p[2]];
+            Spot { pos, fwd, up: footprint_up(g, [p[0], h.y, p[2]], fwd, h.normal), snapped: true }
+        }
         None => Spot { pos: p, fwd, up: [0.0, 1.0, 0.0], snapped: false },
     }
 }
@@ -117,27 +148,73 @@ fn dedup(v: Vec<Spot>) -> Vec<Spot> {
     out
 }
 
-/// Spots along the AI line behind its first point (synthetic grid).
-fn along_line(l: &Layout, g: &Ground, n: usize) -> Vec<Spot> {
+/// Grid rows along the AI line (ours): 8 m apart, the first 10 m behind
+/// the start, two columns 2.5 m either side of the line.
+const ROW: f32 = 8.0;
+const FIRST_ROW: f32 = 10.0;
+const COLUMN: f32 = 2.5;
+
+/// Spots along the AI line behind the start / finish (synthetic grid):
+/// `start` = the start's distance along the line (None = its first point).
+/// A closed line wraps past its first point; an open one (a hill climb, a
+/// touge) keeps every row on the line, the grid moved forward from the
+/// first point when it would not fit behind the start.
+fn along_line(l: &Layout, g: &Ground, n: usize, start: Option<f32>) -> Vec<Spot> {
     let Some(ai) = &l.fast_lane else { return Vec::new() };
     let pts: Vec<[f32; 3]> = ai.points.iter().map(|p| p.pos).collect();
-    if pts.len() < 4 {
+    if pts.len() < 4 || n == 0 {
         return Vec::new();
     }
-    // walk backwards from the end of the loop
-    let mut out = Vec::new();
     let total = ai.length();
+    let closed = dist3(pts[0], pts[pts.len() - 1]) < 50.0;
+    // two columns need 0.9 m of road beyond each of them (the narrowest
+    // point within 100 m of the start decides, AC1 line sides)
+    let s_ref = start.unwrap_or(0.0);
+    let narrow = ai.points.iter().zip(&ai.extra).filter(|(p, _)| {
+        let d = (s_ref - p.dist).rem_euclid(total.max(1.0));
+        d < 100.0 + FIRST_ROW
+    }).any(|(_, e)| e.side_left > 0.0 && e.side_right > 0.0 && e.side_left.min(e.side_right) < 1.2 + 0.9);
+    let single = narrow;
+    let rows = if single { n } else { n.div_ceil(2) };
+    let back = FIRST_ROW + ROW * (rows - 1) as f32;
+    let mut s0 = start.unwrap_or(0.0);
+    if !closed {
+        // the last row at least 5 m from the line's first point; and the
+        // grid must fit on the line at all
+        if back + 5.0 > total {
+            return Vec::new();
+        }
+        s0 = s0.max(back + 5.0);
+    }
+    let mut out = Vec::new();
     for k in 0..n {
-        let d = total - 10.0 - 8.0 * (k / 2) as f32;
+        let row = if single { k } else { k / 2 };
+        let d = (s0 - FIRST_ROW - ROW * row as f32).rem_euclid(total.max(1.0));
         let i = ai.points.iter().rposition(|p| p.dist <= d).unwrap_or(0);
+        let (a, b) = if i + 1 < pts.len() { (i, i + 1) } else { (i - 1, i) };
+        let f = norm3([pts[b][0] - pts[a][0], 0.0, pts[b][2] - pts[a][2]]);
         let j = (i + 1).min(pts.len() - 1);
-        let f = norm3([pts[j][0] - pts[i][0], 0.0, pts[j][2] - pts[i][2]]);
-        let side = if k % 2 == 0 { 2.5 } else { -2.5 };
+        let t = ((d - ai.points[i].dist) / (ai.points[j].dist - ai.points[i].dist).max(1e-3)).clamp(0.0, 1.0);
+        let c = [pts[i][0] + (pts[j][0] - pts[i][0]) * t, pts[i][1] + (pts[j][1] - pts[i][1]) * t, pts[i][2] + (pts[j][2] - pts[i][2]) * t];
+        // the columns stay on the road: a car's half width + 0.3 m inside
+        // the AC1 line's edges; a road too narrow for two side by side
+        // (a touge) takes the grid in single file
+        let (sl, sr) = ai.extra.get(i).map(|e| (e.side_left, e.side_right)).filter(|(a, b)| *a > 0.0 && *b > 0.0).unwrap_or((COLUMN + 1.2, COLUMN + 1.2));
+        let (cl, cr) = ((sl - 1.2).min(COLUMN), (sr - 1.2).min(COLUMN));
+        let side = if single { 0.0 } else if k % 2 == 0 { cl } else { -cr };
         // local +X = up x forward = (fz, 0, -fx)
-        let p = [pts[i][0] + side * f[2], pts[i][1] + 1.0, pts[i][2] - side * f[0]];
+        let p = [c[0] + side * f[2], c[1] + 1.0, c[2] - side * f[0]];
         out.push(snap(g, p, f));
     }
     out
+}
+
+/// The AI line's distance at the start / finish gate (its nearest point).
+fn start_distance(l: &Layout, gates: &[Gate]) -> Option<f32> {
+    let ai = l.fast_lane.as_ref()?;
+    let sf = gates.iter().find(|x| x.n == 0)?;
+    let c = sf.corners.iter().fold([0f32; 3], |a, p| [a[0] + p[0] / 4.0, a[1] + p[1] / 4.0, a[2] + p[2] / 4.0]);
+    ai.points.iter().min_by(|a, b| dist3(a.pos, c).partial_cmp(&dist3(b.pos, c)).unwrap()).map(|p| p.dist)
 }
 
 /// The spawns and gates of layout `l` on its ground.
@@ -147,16 +224,27 @@ pub fn build(l: &Layout, g: &Ground) -> Spawns {
     let mut grid = spots("AC_START_");
     let mut pits = spots("AC_PIT_");
     let hot = spots("AC_HOTLAP_START_");
+    let gates_ac1 = gates(l, g);
     if grid.is_empty() && !pits.is_empty() {
-        s.notes.push("no AC_START_n: the grid is laid on the pit slots".into());
-        grid = pits.clone();
+        // free-roam and touge tracks: AC_PIT_n are parking places (a car
+        // park, a lay-by), facing anywhere; a race grid on them starts
+        // cars sideways or backwards. The grid goes on the road behind the
+        // start / finish, as many slots as AC1 pit places (at most 24).
+        let n = pits.len().min(24);
+        grid = along_line(l, g, n, start_distance(l, &gates_ac1));
+        if grid.is_empty() {
+            s.notes.push("no AC_START_n and no AI line to lay a grid on: the grid is laid on the pit slots".into());
+            grid = pits.clone();
+        } else {
+            s.notes.push(format!("no AC_START_n: a {}-slot grid is laid along the AI line behind the start (the AC1 pit places stay pit / box spawns)", grid.len()));
+        }
     }
     if pits.is_empty() && !grid.is_empty() {
         s.notes.push("no AC_PIT_n: pit and box spawns are laid on the grid slots".into());
         pits = grid.clone();
     }
     if grid.is_empty() {
-        grid = along_line(l, g, 20);
+        grid = along_line(l, g, 20, start_distance(l, &gates_ac1));
         pits = grid.clone();
         if !grid.is_empty() {
             s.notes.push("no AC_START_n / AC_PIT_n: grid and pits laid along the AI line".into());
@@ -169,7 +257,7 @@ pub fn build(l: &Layout, g: &Ground) -> Spawns {
     }
     s.grid = grid;
     s.pits = pits;
-    s.gates = gates(l, g);
+    s.gates = gates_ac1;
     if s.gates.is_empty() {
         // no AC1 time lines and no AI line: one start / finish line 10 m
         // ahead of grid slot 0, 30 m wide, so every mode has a lap line
@@ -359,6 +447,68 @@ mod tests {
 
     fn layout(d: Vec<Dummy>) -> Layout {
         Layout { name: String::new(), ui: Default::default(), surfaces_ini: Default::default(), fast_lane: None, pit_lane: None, dummies: d, data: Default::default() }
+    }
+
+    /// A closed 400 m square loop on the flat ground, driven along +z first.
+    fn square_loop() -> crate::ac1::ai::AiLine {
+        let mut pts = Vec::new();
+        let corners = [[-50.0f32, -50.0], [-50.0, 50.0], [50.0, 50.0], [50.0, -50.0]];
+        let mut d = 0.0;
+        for k in 0..4 {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            for i in 0..50 {
+                let t = i as f32 / 50.0;
+                pts.push(crate::ac1::ai::AiPoint { pos: [a[0] + (b[0] - a[0]) * t, 2.3, a[1] + (b[1] - a[1]) * t], dist: d, id: pts.len() as i32 });
+                d += 2.0;
+            }
+        }
+        crate::ac1::ai::AiLine { version: 7, points: pts, extra: Vec::new() }
+    }
+
+    #[test]
+    fn parking_pits_get_a_grid_on_the_line() {
+        let g = flat();
+        // pit places across a car park, facing +x (across the line); no start
+        let mut d: Vec<Dummy> = (0..6).map(|i| {
+            let mut x = dummy(&format!("AC_PIT_{i}"), [-30.0 + 4.0 * i as f32, 2.5, -20.0]);
+            // local +Z = world +X
+            x.world[0] = 0.0;
+            x.world[2] = -1.0;
+            x.world[8] = 1.0;
+            x.world[10] = 0.0;
+            x
+        }).collect();
+        d.push(dummy("AC_TIME_0_L", [-56.0, 2.0, 0.0]));
+        d.push(dummy("AC_TIME_0_R", [-44.0, 2.0, 0.0]));
+        let mut l = layout(d);
+        l.fast_lane = Some(square_loop());
+        let s = build(&l, &g);
+        assert_eq!(s.grid.len(), 6);
+        assert_eq!(s.pits.len(), 6);
+        for (k, p) in s.grid.iter().enumerate() {
+            // on the first side (x = -50 +- 2.5), facing +z, behind the line at z = 0
+            assert!((p.pos[0] + 50.0).abs() < 2.6, "{k} {:?}", p.pos);
+            assert!(p.fwd[2] > 0.99, "{k} {:?}", p.fwd);
+            assert!(p.pos[2] < -9.0 && p.pos[2] > -30.0, "{k} {:?}", p.pos);
+        }
+        // the hotlap start is grid slot 0; the pit places stay where they are
+        assert_eq!(s.hotlap[0].pos, s.grid[0].pos);
+        assert!((s.pits[0].pos[2] + 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn open_line_grid_fits_ahead_of_the_first_point() {
+        let g = flat();
+        let mut line = square_loop();
+        line.points.truncate(100); // two sides, open
+        let mut l = layout(vec![dummy("AC_PIT_0", [0.0, 2.5, 0.0]), dummy("AC_PIT_1", [3.0, 2.5, 0.0])]);
+        l.fast_lane = Some(line);
+        let s = build(&l, &g);
+        assert_eq!(s.grid.len(), 2);
+        // first point at z = -50 on x = -50: the grid sits ahead of it, on the line
+        for p in &s.grid {
+            assert!(p.pos[2] > -50.0 && (p.pos[0] + 50.0).abs() < 2.6 && p.fwd[2] > 0.99, "{:?}", p);
+        }
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub struct Species {
     pub conifer: bool,
     pub palm: bool,
     pub dead: bool,
+    /// a clipped garden hedge (a box): only for AC1 plants named hedge
+    pub hedge: bool,
     /// tropical, subtropical / Mediterranean, temperate, boreal (0..1)
     pub climate: [f32; 4],
 }
@@ -323,7 +325,7 @@ pub fn load(pkg: &Pkg) -> Catalogue {
         let conifer = ["spruce", "fir", "pine", "cedar", "cypress", "larch"].iter().any(|w| rel.contains(w)) && !rel.contains("stonepine") && !rel.contains("aleppo");
         Some(Species {
             path: e.path.clone(), name, family: *f, height, width, lod_out: mf.lod_out, colour,
-            conifer, palm: rel.contains("palm"), dead: rel.contains("dead"), climate: affinity(rel),
+            conifer, palm: rel.contains("palm"), dead: rel.contains("dead"), hedge: rel.contains("hedge"), climate: affinity(rel),
         })
     }).collect();
     // duplicates (the same model exported twice) keep the first path

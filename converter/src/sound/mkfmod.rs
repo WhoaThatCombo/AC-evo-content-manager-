@@ -298,6 +298,8 @@ struct Gen<'a> {
     /// curve id -> driving GameParameter (from every bank's layouts)
     curve_param: HashMap<Guid, Guid>,
     params_used: BTreeSet<Guid>,
+    /// instruments of the current event whose fades became volume automation
+    off_sheet_fades: usize,
     ids: Ids,
     /// the Bank object's name (`master_bank_template` for the template)
     bank_name: String,
@@ -330,6 +332,7 @@ fn prop_name(class: &str, index: u32) -> Option<String> {
         ("SingleSound" | "MultiSound" | "SoundScatterer", 1) => "pitch".into(),
         ("SingleSound" | "MultiSound" | "SoundScatterer", 11) => "startOffset".into(),
         ("EventMixerGroup" | "EventMixerMaster" | "EventMixerReturn" | "MixerGroup" | "MixerReturn" | "MixerMaster", 0) => "volume".into(),
+        ("EventMixerMaster", 1) => "pitch".into(),
         ("MixerSend", 0) => "level".into(),
         ("Event", 30) => "minimumDistance".into(),
         ("Event", 31) => "maximumDistance".into(),
@@ -535,15 +538,20 @@ impl<'a> Gen<'a> {
                 };
                 let f = fx(class).unwrap();
                 let mut o = X::new(class, id);
+                let mut missing = Vec::new();
                 for (i, pd) in f.params.iter().enumerate() {
                     match (pd, params.get(i)) {
                         (P::F(n, _), Some(PVal::F(v))) if !n.is_empty() => o = o.p(n, ff(*v)),
                         (P::I(n, _), Some(PVal::I(v))) if !n.is_empty() => o = o.p(n, v.to_string()),
                         (P::B(n, _), Some(PVal::B(v))) if !n.is_empty() => o = o.p(n, v.to_string()),
                         (P::D(d), Some(PVal::D(v))) if v.as_slice() != *d => self.notes.push(format!("{class} {id}: data parameter {i} differs")),
-                        (_, None) => self.notes.push(format!("{class} {id}: parameter {i} missing")),
+                        (_, None) => missing.push(i),
                         _ => {}
                     }
+                }
+                // (a 1.08 effect has fewer parameters than its 2.03 class: ChannelMix 1.08 stops at 32 gains)
+                if let (Some(a), Some(b)) = (missing.first(), missing.last()) {
+                    self.notes.push(format!("{class} {id}: parameters {a}..={b} missing ({} at their defaults)", missing.len()));
                 }
                 let (autos, _) = self.automation(bk, class, id, props, objs);
                 o = o.r("automators", &autos);
@@ -672,6 +680,13 @@ impl<'a> Gen<'a> {
         if b.volume != 0.0 {
             o = o.p("volume", ff(b.volume));
         }
+        if b.pitch != 0.0 {
+            if class == "EventMixerMaster" {
+                o = o.p("pitch", ff(b.pitch));
+            } else {
+                self.note(format!("{class} {}: pitch {} left out (only an event master has one)", b.id, b.pitch));
+            }
+        }
         o = o.r1("effectChain", cid).r1("panner", pid).r("automators", &autos).r("modulators", &bmods);
         (o, track_autos)
     }
@@ -726,6 +741,10 @@ impl<'a> Gen<'a> {
         }
         // property 4 = the module's fade-in / fade-out curves
         let (fade, rest): (Vec<Prop>, Vec<Prop>) = ins.props.iter().cloned().partition(|p| p.index == 4);
+        // fades driven by another parameter than the instrument's sheet (AC1: transmission layers on a
+        // throttle sheet cross-faded by drivetrain_speed): 2.03 places a fade on the sheet, where those
+        // positions are out of range and silence the instrument - they become volume automation instead
+        let mut off: BTreeMap<Guid, Vec<(f32, f32)>> = BTreeMap::new();
         for p in fade {
             for c in &p.curves {
                 let Some(cv) = bk.curves.get(c) else { continue };
@@ -734,6 +753,18 @@ impl<'a> Gen<'a> {
                     continue;
                 }
                 let fade_in = cv.pts[0].1 < cv.pts[1].1;
+                if let Some(gp) = self.curve_param.get(c).copied().filter(|gp| Some(*gp) != sheet && !bk.timelines.contains_key(gp)) {
+                    let (x0, x1) = (f32::from_bits(cv.pts[0].0), f32::from_bits(cv.pts[1].0));
+                    // the fade's gain (linear amplitude) in dB, sampled
+                    const K: usize = 6;
+                    let v = off.entry(gp).or_default();
+                    for k in 0..=K {
+                        let t = k as f32 / K as f32;
+                        let g = if fade_in { t } else { 1.0 - t };
+                        v.push((x0 + (x1 - x0) * t, if g <= 0.0 { -80.0 } else { (20.0 * g.log10()).max(-80.0) }));
+                    }
+                    continue;
+                }
                 let mut pids = Vec::new();
                 for (k, (x, y, shape, fl)) in cv.pts.iter().enumerate() {
                     let pid = dg(&format!("fadepoint:{c}:{k}"));
@@ -751,15 +782,41 @@ impl<'a> Gen<'a> {
                 o = o.r1(if fade_in { "fadeInCurve" } else { "fadeOutCurve" }, *c);
             }
         }
-        let (autos, mut mods) = self.automation(bk, class, id, &rest, objs);
-        if !ins.ap_param.is_zero() {
-            if Some(ins.ap_param) != sheet {
-                self.notes.push(format!("{class} {id}: autopitch parameter is not its sheet parameter"));
+        let (mut autos, mut mods) = self.automation(bk, class, id, &rest, objs);
+        for (gp, mut pts) in off {
+            pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            pts.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+            let cid = dg(&format!("fadeauto:{id}:{gp}"));
+            let mut pids = Vec::new();
+            for (k, (x, y)) in pts.iter().enumerate() {
+                let pid = dg(&format!("fadeautopoint:{id}:{gp}:{k}"));
+                objs.push(X::new("AutomationPoint", pid).p("position", ff(*x)).p("value", ff(*y)));
+                pids.push(pid);
             }
+            objs.push(X::new("AutomationCurve", cid).r1("parameter", gp).r("automationPoints", &pids));
+            self.params_used.insert(gp);
+            let aid = dg(&format!("automator:{id}:0"));
+            match objs.iter_mut().find(|o| o.id == aid) {
+                Some(a) => a.push_rel("automationCurves", cid),
+                None => {
+                    objs.push(X::new("Automator", aid).p("nameOfPropertyBeingAutomated", "volume").r1("automationCurves", cid));
+                    autos.push(aid);
+                }
+            }
+            self.off_sheet_fades += 1;
+        }
+        if !ins.ap_param.is_zero() {
             let aid = dg(&format!("autopitch:{id}"));
             let mut a = X::new("AutopitchModulator", aid).p("nameOfPropertyBeingModulated", "pitch").p("root", ff(ins.ap_root));
             if ins.ap_min != 0.0 {
                 a = a.p("pitchAtMinimum", ff(ins.ap_min));
+            }
+            // Studio's autopitch follows the instrument's sheet parameter; the runtime takes any
+            // parameter (INST), and AC1 banks pitch instruments on a throttle sheet or the timeline
+            // by rpm: the parameter goes along (the in-house writer reads it; Studio does not know it)
+            if Some(ins.ap_param) != sheet {
+                a = a.r1("parameter", ins.ap_param);
+                self.params_used.insert(ins.ap_param);
             }
             objs.push(a);
             mods.insert(0, aid);
@@ -980,6 +1037,10 @@ impl<'a> Gen<'a> {
             if let Some(t) = tracks.iter_mut().find(|t| t.0 == *b) {
                 t.2.push_rel("modules", *i);
             }
+        }
+        if self.off_sheet_fades > 0 {
+            self.note(format!("event {name}: {} instrument(s) faded by another parameter than their sheet -> volume automation", self.off_sheet_fades));
+            self.off_sheet_fades = 0;
         }
         // ---- markers, regions, transitions
         let markers_by: HashMap<Guid, &br::Marker> = tl.markers.iter().map(|m| (m.id, m)).collect();
@@ -1794,7 +1855,7 @@ pub fn generate(src: &Src, events: &[(String, String, String, String)], game: Op
         plugins.insert("FMOD Distance Filter".into(), p);
     }
     let mut gn = Gen { params: &params, names: &names, plugins, files: BTreeMap::new(), assets: BTreeMap::new(), audio: BTreeMap::new(),
-        asset_dirs: BTreeSet::new(), feeds: Vec::new(), notes, curve_param, params_used: BTreeSet::new(), ids, bank_name: "master_bank_template".into(),
+        asset_dirs: BTreeSet::new(), feeds: Vec::new(), notes, curve_param, params_used: BTreeSet::new(), off_sheet_fades: 0, ids, bank_name: "master_bank_template".into(),
         folders: BTreeMap::new() };
     let mut banks: HashMap<String, Bank> = HashMap::new();
     let mut evs_out = Vec::new();
@@ -1882,7 +1943,7 @@ pub fn generate_foreign(src: &Src, gp: &GameParams, f: &Foreign, game: Option<&P
         plugins.insert("FMOD Distance Filter".into(), p);
     }
     let mut gn = Gen { params: &params, names: &names, plugins, files: BTreeMap::new(), assets: BTreeMap::new(), audio: BTreeMap::new(),
-        asset_dirs: BTreeSet::new(), feeds: Vec::new(), notes: Vec::new(), curve_param, params_used: BTreeSet::new(), ids, bank_name: f.bank_name.clone(),
+        asset_dirs: BTreeSet::new(), feeds: Vec::new(), notes: Vec::new(), curve_param, params_used: BTreeSet::new(), off_sheet_fades: 0, ids, bank_name: f.bank_name.clone(),
         folders: BTreeMap::new() };
     let mut evs_out = Vec::new();
     for (id, path, dir) in &f.events {

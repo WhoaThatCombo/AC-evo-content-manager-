@@ -62,8 +62,10 @@ fn corner_geo(insts: &[Inst], parts: &[usize], f: &Frame, c: &str, kind: Kind, k
     by
 }
 
-/// (axial |x|, radius) of every vertex of a corner's tyre, in the wheel frame.
-fn tyre_points(insts: &[Inst], parts: &[usize], f: &Frame, c: &str, k: &Kn5, h: &materials::Hints) -> Vec<(f64, f64)> {
+/// (axial x, radius) of every vertex of a corner's tyre, in the wheel frame,
+/// centred on the tyre's own mid-plane; and that mid-plane's axial offset
+/// from the WHEEL node (the ks AMG GT3 tyre sits 39 mm inboard of it).
+fn tyre_points(insts: &[Inst], parts: &[usize], f: &Frame, c: &str, k: &Kn5, h: &materials::Hints) -> (Vec<(f64, f64)>, f64) {
     let geos = corner_geo(insts, parts, f, c, Kind::Tyre, k, h);
     let mut pts = Vec::new();
     for g in geos.values() {
@@ -72,7 +74,13 @@ fn tyre_points(insts: &[Inst], parts: &[usize], f: &Frame, c: &str, k: &Kn5, h: 
             pts.push((x, (y * y + z * z).sqrt()));
         }
     }
-    pts
+    let lo = pts.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+    let hi = pts.iter().map(|p| p.0).fold(f64::MIN, f64::max);
+    let mid = if pts.is_empty() { 0.0 } else { (lo + hi) / 2.0 };
+    for p in &mut pts {
+        p.0 -= mid;
+    }
+    (pts, mid)
 }
 
 /// The outer profile of a tyre: (axial offset, radius) from the +x bead over
@@ -131,16 +139,191 @@ pub fn profile(pts: &[(f64, f64)], radius: f64, width: f64, rim_radius: f64) -> 
     let amax2 = ordered.iter().map(|p| p.0).fold(0.0, f64::max).max(1e-6);
     let rmax2 = ordered.iter().map(|p| p.1).fold(0.0, f64::max).max(1e-6);
     let scaled: Vec<(f64, f64)> = ordered.iter().map(|&(a, r)| (a * half / amax2, r * radius / rmax2)).collect();
-    // thin to about 10 points (the stock tyre has 19 for both halves)
-    let mut thin = vec![scaled[0]];
-    let step = (scaled.len() as f64 / 9.0).max(1.0);
-    let mut t = step;
-    while (t as usize) < scaled.len() - 1 {
-        thin.push(scaled[t as usize]);
-        t += step;
+    // thin to 10 points (the stock tyre has 19 for both halves), keeping
+    // the ones farthest off the line so far: the shoulder corner stays
+    // (every n-th point cut it and ballooned square tyres)
+    mirror(&thin(&scaled, 10))
+}
+
+/// The `n` points of a polyline that keep its shape best: the ends, then
+/// greedily the point farthest from the current simplified line.
+fn thin(pts: &[(f64, f64)], n: usize) -> Vec<(f64, f64)> {
+    if pts.len() <= n {
+        return pts.to_vec();
     }
-    thin.push(*scaled.last().unwrap());
-    mirror(&thin)
+    let mut keep = vec![0, pts.len() - 1];
+    while keep.len() < n {
+        let mut best = (0.0, 0usize, 0usize);
+        for (w, pair) in keep.windows(2).enumerate() {
+            let (a, b) = (pts[pair[0]], pts[pair[1]]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l = (dx * dx + dy * dy).sqrt().max(1e-12);
+            for i in pair[0] + 1..pair[1] {
+                let d = ((pts[i].0 - a.0) * dy - (pts[i].1 - a.1) * dx).abs() / l;
+                if d > best.0 {
+                    best = (d, i, w + 1);
+                }
+            }
+        }
+        if best.1 == 0 {
+            // the rest is straight: split the longest run (the ring count
+            // stays, for the shading)
+            let Some((w, pair)) = keep.windows(2).enumerate().max_by_key(|(_, p)| p[1] - p[0]) else { break };
+            if pair[1] - pair[0] < 2 {
+                break;
+            }
+            best = (0.0, (pair[0] + pair[1]) / 2, w + 1);
+        }
+        keep.insert(best.2, best.1);
+    }
+    keep.iter().map(|&i| pts[i]).collect()
+}
+
+/// The AC1 tyre's colour map re-laid onto the lathe tyre's UVs (u around
+/// the wheel, v along the profile from the +x bead): every AC1 triangle is
+/// drawn at its (angle, nearest profile point) with its own texture, the
+/// one nearest the profile surface winning (the inner liner never covers
+/// the sidewall). `sa`, `sr` scale the AC1 mesh to the fitted tyre. Without
+/// this the sidewall lettering (Pirelli, Michelin, Goodyear...) was lost to
+/// the stock blank tyre. None when the model covers too little of it.
+fn bake_tyre(geos: &BTreeMap<usize, Geo>, k: &Kn5, tex: &Tex, skin: Option<&std::path::Path>, prof: &[(f64, f64)], mid: f64, sa: f64, sr: f64) -> Option<crate::io::texture::Image> {
+    const W: usize = 2048;
+    const H: usize = 512;
+    let mut arc = vec![0f64];
+    for w in prof.windows(2) {
+        arc.push(arc.last().unwrap() + ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt());
+    }
+    let total = arc.last().copied().unwrap_or(0.0);
+    if total <= 0.0 {
+        return None;
+    }
+    // (profile fraction, distance to the profile)
+    let project = |a: f64, r: f64| -> (f64, f64) {
+        let mut best = (0.0, f64::MAX);
+        for (i, w) in prof.windows(2).enumerate() {
+            let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+            let l2 = (dx * dx + dy * dy).max(1e-12);
+            let t = (((a - w[0].0) * dx + (r - w[0].1) * dy) / l2).clamp(0.0, 1.0);
+            let (px, py) = (w[0].0 + t * dx, w[0].1 + t * dy);
+            let d = ((a - px).powi(2) + (r - py).powi(2)).sqrt();
+            if d < best.1 {
+                best = ((arc[i] + t * l2.sqrt()) / total, d);
+            }
+        }
+        best
+    };
+    let mut col = vec![[0u8; 3]; W * H];
+    let mut depth = vec![f32::MAX; W * H];
+    for (mi, g) in geos {
+        let Some(m) = k.materials.get(*mi) else { continue };
+        let Some(name) = m.texture("txDiffuse") else { continue };
+        let Some((img, _, _)) = tex.image(name, skin) else { continue };
+        let (iw, ih) = (img.w as usize, img.h as usize);
+        let sample = |uv: [f32; 2]| -> [u8; 3] {
+            let x = ((uv[0].rem_euclid(1.0) * iw as f32) as usize).min(iw - 1);
+            let y = ((uv[1].rem_euclid(1.0) * ih as f32) as usize).min(ih - 1);
+            let i = (y * iw + x) * 4;
+            [img.px[i], img.px[i + 1], img.px[i + 2]]
+        };
+        // per vertex: target pixel (x, y), distance to the profile
+        let tv: Vec<(f64, f64, f64)> = g.verts.iter().map(|v| {
+            let (a, y, z) = (v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64);
+            let th = y.atan2(z);
+            let (sv, d) = project((a - mid) * sa, (y * y + z * z).sqrt() * sr);
+            ((th + std::f64::consts::PI) / std::f64::consts::TAU * W as f64, sv * H as f64, d)
+        }).collect();
+        for t in g.idx.chunks_exact(3) {
+            let mut p = [tv[t[0] as usize], tv[t[1] as usize], tv[t[2] as usize]];
+            if p.iter().all(|q| q.2 > 0.02) {
+                continue;
+            }
+            let uv = [g.verts[t[0] as usize].uv, g.verts[t[1] as usize].uv, g.verts[t[2] as usize].uv];
+            // across the seam: unwrap, then draw at both ends
+            let lo = p.iter().map(|q| q.0).fold(f64::MAX, f64::min);
+            for q in p.iter_mut() {
+                if q.0 - lo > W as f64 / 2.0 {
+                    q.0 -= W as f64;
+                }
+            }
+            let den = (p[1].1 - p[2].1) * (p[0].0 - p[2].0) + (p[2].0 - p[1].0) * (p[0].1 - p[2].1);
+            if den.abs() < 1e-9 {
+                continue;
+            }
+            let (x0, x1) = (p.iter().map(|q| q.0).fold(f64::MAX, f64::min).floor() as i64, p.iter().map(|q| q.0).fold(f64::MIN, f64::max).ceil() as i64);
+            let (y0, y1) = (p.iter().map(|q| q.1).fold(f64::MAX, f64::min).floor().max(0.0) as i64, p.iter().map(|q| q.1).fold(f64::MIN, f64::max).ceil().min(H as f64 - 1.0) as i64);
+            if x1 - x0 > W as i64 / 4 {
+                continue;
+            }
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
+                    let b0 = ((p[1].1 - p[2].1) * (fx - p[2].0) + (p[2].0 - p[1].0) * (fy - p[2].1)) / den;
+                    let b1 = ((p[2].1 - p[0].1) * (fx - p[2].0) + (p[0].0 - p[2].0) * (fy - p[2].1)) / den;
+                    let b2 = 1.0 - b0 - b1;
+                    if b0 < -1e-6 || b1 < -1e-6 || b2 < -1e-6 {
+                        continue;
+                    }
+                    let d = (b0 * p[0].2 + b1 * p[1].2 + b2 * p[2].2) as f32;
+                    let i = y as usize * W + x.rem_euclid(W as i64) as usize;
+                    if d < depth[i] {
+                        let (b0, b1, b2) = (b0 as f32, b1 as f32, b2 as f32);
+                        depth[i] = d;
+                        col[i] = sample([uv[0][0] * b0 + uv[1][0] * b1 + uv[2][0] * b2, uv[0][1] * b0 + uv[1][1] * b1 + uv[2][1] * b2]);
+                    }
+                }
+            }
+        }
+    }
+    let filled = depth.iter().filter(|d| **d < f32::MAX).count();
+    if filled < W * H / 2 {
+        return None;
+    }
+    // holes: the nearest texel of the row, then the nearest filled row
+    let mut row_ok = vec![false; H];
+    for y in 0..H {
+        let Some(first) = (0..W).find(|&x| depth[y * W + x] < f32::MAX) else { continue };
+        row_ok[y] = true;
+        // carried round the wheel from the last filled texel
+        let mut last = col[y * W + first];
+        for i in 0..W {
+            let x = (first + i) % W;
+            if depth[y * W + x] < f32::MAX {
+                last = col[y * W + x];
+            } else {
+                col[y * W + x] = last;
+            }
+        }
+    }
+    for y in 0..H {
+        if !row_ok[y] {
+            if let Some(n) = (0..H).filter(|&r| row_ok[r]).min_by_key(|&r| (r as i64 - y as i64).abs()) {
+                for x in 0..W {
+                    col[y * W + x] = col[n * W + x];
+                }
+            }
+        }
+    }
+    let px = col.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+    Some(crate::io::texture::Image { w: W as u32, h: H as u32, px })
+}
+
+/// The motion-blurred tyre: every row averaged around the wheel.
+fn blur_tyre(img: &crate::io::texture::Image) -> crate::io::texture::Image {
+    let (w, h) = (img.w as usize, img.h as usize);
+    let mut px = Vec::with_capacity(64 * h * 4);
+    for y in 0..h {
+        let mut s = [0u64; 3];
+        for x in 0..w {
+            for c in 0..3 {
+                s[c] += img.px[(y * w + x) * 4 + c] as u64;
+            }
+        }
+        let m = [(s[0] / w as u64) as u8, (s[1] / w as u64) as u8, (s[2] / w as u64) as u8, 255];
+        for _ in 0..64 {
+            px.extend_from_slice(&m);
+        }
+    }
+    crate::io::texture::Image { w: 64, h: h as u32, px }
 }
 
 /// Half profile (bead -> centre, +x side) -> full (+x bead .. -x bead).
@@ -230,7 +413,11 @@ fn assign(groups: &BTreeMap<usize, Geo>, k: &Kn5, tex: &Tex, skin: Option<&(&str
     order.sort_by_key(|(mi, g)| (std::cmp::Reverse(g.tris()), **mi));
     let see_through = |mi: usize| -> bool {
         let m = &k.materials[mi];
-        let a = m.texture("txDiffuse").and_then(|d| tex.image(d, skin.map(|s| s.1.as_path()))).map(|(img, _, _)| materials::mean(&img)[3]).unwrap_or(1.0);
+        // a multimap's diffuse alpha is its detail mask, not coverage
+        // (ks_lamborghini_huracan_gt3 EXT_Rim: the spokes lost EXT_RIM to
+        // an 80-triangle hub part and showed its texture)
+        let a = m.texture("txDiffuse").filter(|_| !(m.texture("txDetail").is_some() && materials::uses_detail(m)))
+            .and_then(|d| tex.image(d, skin.map(|s| s.1.as_path()))).map(|(img, _, _)| materials::mean(&img)[3]).unwrap_or(1.0);
         m.blend_mode == 1 || m.alpha_tested || a < 0.9
     };
     let mut out: Vec<(RimSlot, usize, Geo)> = Vec::new();
@@ -357,11 +544,14 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
     let tyre_mat = "content\\cars\\common_assets\\parts\\tyres\\materials\\EXT_TYRE.material".to_string();
     let tyre_mat = if game.map(|g| g.has(&tyre_mat)).unwrap_or(true) { tyre_mat } else { format!("{base}\\materials\\EXT_TYRE.material") };
     let mut sizes = [(0.0, 0.0, 0.0); 2];
+    let mut baked: [Option<crate::io::texture::Image>; 2] = [None, None];
     for (ax, (c1, c2)) in [("LF", "RF"), ("LR", "RR")].iter().enumerate() {
         let ty = f.tyres[ax];
-        let mut pts = tyre_points(insts, parts, f, c1, k, h);
+        let (mut pts, mut mid) = tyre_points(insts, parts, f, c1, k, h);
+        let mut from = *c1;
         if pts.len() < 50 {
-            pts = tyre_points(insts, parts, f, c2, k, h);
+            (pts, mid) = tyre_points(insts, parts, f, c2, k, h);
+            from = *c2;
         }
         if !pts.is_empty() {
             let r = pts.iter().map(|p| p.1).fold(0.0, f64::max);
@@ -392,6 +582,12 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
             }
         }
         let prof = profile(&pts, ty.radius, ty.width, ty.rim_radius);
+        if pts.len() >= 50 {
+            let amax = pts.iter().map(|p| p.0.abs()).fold(0.0, f64::max).max(1e-3);
+            let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max).max(1e-3);
+            let geos = corner_geo(insts, parts, f, from, Kind::Tyre, k, h);
+            baked[ax] = bake_tyre(&geos, k, tex, default_skin.as_ref().map(|s| s.1.as_path()), &prof, mid, ty.width / 2.0 / amax, ty.radius / rmax);
+        }
         let g = lathe(&prof, 80);
         let rim_in = nominal(ty.rim_radius);
         let w_mm = (ty.width * 1000.0).round();
@@ -404,6 +600,34 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
         geometry::make_lods(&mut b, &geometry::WHEEL_LODS);
         files.put(&mp, b.encode(None));
         tyre_meshes[ax] = mp;
+    }
+    // the AC1 tyre's look in the car's own tyre textures (both axles share
+    // one texture set: the front's, else the rear's)
+    if let Some(img) = baked[0].as_ref().or(baked[1].as_ref()) {
+        let lists: Vec<String> = files.under(&base).into_iter().filter(|p| p.to_lowercase().ends_with(".tyretextures")).collect();
+        let mut n = 0;
+        for tt in lists {
+            let Some(m) = files.get(&tt).and_then(|b| Msg::parse(b).ok()) else { continue };
+            // f5 the colour map, f9 its motion-blurred twin; only the car's own
+            for (field, blur) in [(5, false), (9, true)] {
+                if let Some(c) = m.str(field).filter(|c| c.to_lowercase().starts_with(&base.to_lowercase())) {
+                    let im = if blur { blur_tyre(img) } else { img.clone() };
+                    tex.put_colour(files, &c, &im, "AC1 tyre (baked onto the lathe tyre)");
+                    n += 1;
+                }
+            }
+            // the normal maps (f6, f8, blurred f10, f12) flat: the stock road
+            // set's sidewall ribs and tread blocks are not the AC1 tyre's
+            // (an F1 slick wore a ribbed road sidewall)
+            for field in [6, 8, 10, 12] {
+                if let Some(c) = m.str(field).filter(|c| c.to_lowercase().starts_with(&base.to_lowercase())) {
+                    tex.put_flat_normal(files, &c, "flat tyre normal");
+                }
+            }
+        }
+        if n > 0 {
+            notes.push("wheels: the AC1 tyre's colour map baked onto the tyre (sidewall lettering kept)".into());
+        }
     }
     // the donor's tyremesh as the template (textures list, shadow texture)
     let donor_tm = files.under(&base).into_iter().find(|p| p.to_lowercase().ends_with(".tyremesh"));
@@ -529,5 +753,17 @@ mod tests {
         assert!(n[0] * v[0] + n[1] * v[1] + n[2] * v[2] > 0.0);
         // uv law
         assert!(g.verts.iter().all(|v| (0.0..=1.0).contains(&v.uv[1])));
+    }
+
+    #[test]
+    fn thinning_keeps_the_shoulder() {
+        // a square tyre half: sidewall straight up, then a flat tread
+        let mut pts: Vec<(f64, f64)> = (0..30).map(|i| (0.1, 0.2 + i as f64 * 0.1 / 29.0)).collect();
+        pts.extend((1..30).map(|i| (0.1 - i as f64 * 0.1 / 29.0, 0.3)));
+        let t = thin(&pts, 10);
+        assert_eq!(t.len(), 10);
+        assert!(t.contains(&pts[29]), "{t:?}");
+        assert_eq!(t[0], pts[0]);
+        assert_eq!(*t.last().unwrap(), *pts.last().unwrap());
     }
 }

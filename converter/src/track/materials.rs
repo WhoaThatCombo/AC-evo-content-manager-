@@ -319,7 +319,21 @@ fn set_render_state(m: &mut Msg, shade: &Shade, two: bool) {
         m.set_varint(6, 2);
         var(m, "cullMode", &[2.0]);
     }
-    var(m, "blendMode", &[m.varint(2).unwrap_or(0) as f32]);
+    // the shader variable numbers the modes the other way round from the
+    // MaterialData field: stock alpha-blended materials (f2 2: glass,
+    // decals, manholes, fences) carry blendMode 1 and alpha-to-coverage
+    // ones (f2 1: foliage, Subsurface trees) blendMode 2 (over the 5677
+    // stock track materials: f2 2 with blendMode 1 457 times, with 2 only 8;
+    // f2 1 with blendMode 2 353 times, with 1 twice; evoview reads the
+    // variable so too). Copying f2 made every
+    // AC1 blended decal a cutout (the Brands Hatch rubber groove drew as an
+    // opaque black band) and every alpha-tested card a blend
+    let v = match m.varint(2).unwrap_or(0) {
+        1 => 2.0,
+        2 => 1.0,
+        x => x as f32,
+    };
+    var(m, "blendMode", &[v]);
 }
 
 fn ok(tx: &Textures, p: &Option<String>) -> Option<String> {
@@ -575,15 +589,35 @@ pub const LAYER_GAIN_MAX: f32 = 8.0;
 /// DynamicTrack colour (stats/albedo.rs dynamic_track_albedo; stock road
 /// medians were 0.114..0.183 when the measurement read the Base_BaseColorMap
 /// that shader never samples) and parent materials resolved by their
-/// override flags (f21 / f22 entry f2).
-pub const STOCK_CLASS: [(&str, f32, f32, f32, f32); 6] = [
+/// override flags (f21 / f22 entry f2). Grass and sand: measured again
+/// over the 18 circuits once sand / gravel / dirt became a class of its own
+/// (stock traps 0.227..0.288, grass without them 0.106..0.197; as one
+/// class, 0.169..0.223, the fit lifted Brands Hatch's grass x1.52 and its
+/// trap with it, to 2.6 x the stock twin's). Sand is not scaled into its
+/// p25..p75 (see `fit` and SAND_TWIN_K), only held to p05..p95.
+pub const STOCK_CLASS: [(&str, f32, f32, f32, f32); 7] = [
     ("road", 0.052, 0.099, 0.019, 0.454),
-    ("grass", 0.169, 0.223, 0.084, 0.323),
+    ("grass", 0.106, 0.197, 0.073, 0.334),
+    ("sand", 0.227, 0.288, 0.118, 0.298),
     ("kerb", 0.213, 0.347, 0.079, 0.419),
     ("building", 0.254, 0.283, 0.097, 0.624),
     ("tree", 0.216, 0.216, 0.034, 0.321),
     ("other", 0.216, 0.237, 0.052, 0.568),
 ];
+/// Sand / gravel: converted level -> stock level (ours). The AC1 reference
+/// light maps traps brighter than their stock twins show them: stock trap
+/// median over the converted one before the fit, Brands Hatch 0.118 / 0.200,
+/// Imola 0.172 / 0.294, Red Bull Ring 0.223 / 0.287, Laguna Seca 0.255 /
+/// 0.235; this is their geometric mean. Traps keep their AC1 differences
+/// (no fit into the stock p25..p75), held to the stock p05..p95.
+pub const SAND_TWIN_K: f32 = 0.74;
+/// Lowest roughness a road (tarmac) material gets (stock: all 80 stock
+/// DynamicTrack / DynamicTrackMultilayer road materials carry Roughness
+/// 0.8, their Red layers 0.82 at the median). AC1 roads with a strong,
+/// tight Blinn-Phong highlight (Black Cat County: ksSpecular 1.5, exponent
+/// 20) came out at 0.55, and EVO's image-based reflection laid the clouds
+/// over the road as large light and dark patches.
+pub const ROAD_ROUGHNESS_MIN: f32 = 0.8;
 /// AC1 rendered linear value -> EVO albedo, before the class fit (ours,
 /// calibrated on the calibration pair ks_brands_hatch -> brands_hatch: the
 /// geometric mean, over the classes both have (building, grass, kerb,
@@ -624,7 +658,8 @@ fn build_all(scan: &Scan, looks: &Looks, tpl: &Templates, tx: &Textures, keys: &
                 // flat Base_Basecolor 1 (white in game). The multilayer
                 // shader samples Base_BaseColorMap and still takes the
                 // dynamic track's rubber (on Blue) and wetness.
-                Shade::Road(_) => (layered_material(&tpl.multi, tx, p, rough), looks.shade[g].clone()),
+                // never glossier than stock tarmac (see ROAD_ROUGHNESS_MIN)
+                Shade::Road(_) => (layered_material(&tpl.multi, tx, p, rough.max(ROAD_ROUGHNESS_MIN)), looks.shade[g].clone()),
                 s => (default_material(&tpl.default, tx, p, rough, v), s.clone()),
             }
         };
@@ -671,12 +706,18 @@ fn measured(m: &Msg, stem: &str, means: &HashMap<String, [f32; 4]>) -> Option<(&
 /// factor moves the median into the middle half of the stock p25..p75
 /// (ours: the half keeps the measurement's rounding inside); then each
 /// material stays inside the class's stock p05..p95. Returns the factor of
-/// every key and, per class, (median, class factor).
-fn fit(seen: &[Option<(&'static str, f32)>]) -> (Vec<f32>, Vec<(&'static str, f32, f32)>) {
+/// every key and, per class, (median, class factor). `first`: the first
+/// round (sand takes SAND_TWIN_K there only).
+fn fit(seen: &[Option<(&'static str, f32)>], area: &[f32], first: bool) -> (Vec<f32>, Vec<(&'static str, f32, f32)>) {
     let mut by: HashMap<&'static str, Vec<f32>> = HashMap::new();
-    for (c, e) in seen.iter().flatten() {
+    let mut road: Vec<(f32, f32)> = Vec::new();
+    for (i, f) in seen.iter().enumerate() {
+        let Some((c, e)) = f else { continue };
         if *e > 0.0 {
             by.entry(c).or_default().push(*e);
+            if *c == "road" {
+                road.push((*e, area.get(i).copied().unwrap_or(0.0)));
+            }
         }
     }
     let mut scale: HashMap<&'static str, f32> = HashMap::new();
@@ -684,9 +725,17 @@ fn fit(seen: &[Option<(&'static str, f32)>]) -> (Vec<f32>, Vec<(&'static str, f3
     for (class, lo, hi, _, _) in STOCK_CLASS {
         let Some(v) = by.get_mut(class) else { continue };
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let med = v[v.len() / 2];
-        // a zero-width stock p25..p75 (tree) is not a range to fit into
-        let s = if hi - lo > 1e-3 {
+        // road: the median by drawn area (the main surface, not a count
+        // of patches and pit-lane variants)
+        let med = if class == "road" { area_median(&mut road).unwrap_or(v[v.len() / 2]) } else { v[v.len() / 2] };
+        // a zero-width stock p25..p75 (tree) is not a range to fit into;
+        // sand follows the source (SAND_TWIN_K, then only the per-material
+        // p05..p95 below): stock traps are mostly pale (Imola, Watkins Glen
+        // 0.30), and fitting into them made Brands Hatch's brown trap beige
+        // (once: the rounds multiply their factors)
+        let s = if class == "sand" {
+            if first { SAND_TWIN_K } else { 1.0 }
+        } else if hi - lo > 1e-3 {
             let q = (hi - lo) / 4.0;
             med.clamp(lo + q, hi - q) / med
         } else {
@@ -705,6 +754,47 @@ fn fit(seen: &[Option<(&'static str, f32)>]) -> (Vec<f32>, Vec<(&'static str, f3
         (e * s).clamp(lo, hi) / e
     }).collect();
     (factors, rep)
+}
+
+/// Median of (value, weight) pairs by weight; None when no weight.
+fn area_median(v: &mut [(f32, f32)]) -> Option<f32> {
+    let total: f32 = v.iter().map(|x| x.1).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let mut acc = 0.0;
+    for &(e, w) in v.iter() {
+        acc += w;
+        if acc >= total * 0.5 {
+            return Some(e);
+        }
+    }
+    v.last().map(|x| x.0)
+}
+
+/// Drawn area (m², LOD0) of each tarmac material.
+fn road_area(scan: &Scan, looks: &Looks) -> HashMap<usize, f32> {
+    use rayon::prelude::*;
+    use super::scan::Role;
+    let parts: Vec<(usize, f32)> = scan.meshes.par_iter().filter(|m| {
+        looks.class[m.material].tarmac && matches!(m.role, Role::Visual | Role::Physics { drawn: true, .. }) && scan.mesh(m).lod_in <= 0.0
+    }).map(|m| {
+        let p = scan.positions(m);
+        let a: f32 = scan.triangles(m).iter().map(|t| {
+            let (a, b, c) = (p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]);
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let x = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            0.5 * (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
+        }).sum();
+        (m.material, a)
+    }).collect();
+    let mut out = HashMap::new();
+    for (g, a) in parts {
+        *out.entry(g).or_insert(0.0) += a;
+    }
+    out
 }
 
 /// Scale a written material's base colour (Basecolor with
@@ -759,6 +849,8 @@ pub fn write(scan: &Scan, id: &str, out: &Path, used: &HashSet<(usize, bool, u16
     keys.sort();
     // ---- brightness: probe at the reference light, fit, re-plan, repeat
     let mut lifts = vec![RENDER_TO_ALBEDO; keys.len()];
+    let areas = road_area(scan, looks);
+    let area: Vec<f32> = keys.iter().map(|(g, _, _)| areas.get(g).copied().unwrap_or(0.0)).collect();
     let mut first_report: Option<String> = None;
     let mut rounds = 0;
     let mut last = String::new();
@@ -768,7 +860,7 @@ pub fn write(scan: &Scan, id: &str, out: &Path, used: &HashSet<(usize, bool, u16
         let planned: Vec<Planned> = keys.iter().zip(&lifts).map(|(&(g, _, v), &lift)| plan_textures(scan, id, looks, &mut probe, g, &looks.variants[v as usize], lift)).collect();
         let means = probe.probe_means(scan);
         let seen: Vec<Option<(&'static str, f32)>> = build_all(scan, looks, tpl, &probe, &keys, &planned).iter().map(|(m, _, stem)| measured(m, stem, &means)).collect();
-        let (factors, rep) = fit(&seen);
+        let (factors, rep) = fit(&seen, &area, rounds == 1);
         first_report.get_or_insert_with(|| rep.iter().map(|(c, med, s)| format!("{c} rendered median {:.3} x{s:.2}", med / RENDER_TO_ALBEDO)).collect::<Vec<_>>().join(", "));
         // done when every class median sits in its range (a material held
         // at its p05 / p95 bound may keep a small residue from clipping)
@@ -818,6 +910,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fit_moves_grass_not_sand() {
+        // grass below the stock p25 is lifted; sand takes the twin factor
+        // unless that leaves p05..p95
+        let seen = [Some(("grass", 0.09)), Some(("sand", 0.2)), Some(("sand", 0.05))];
+        let (f, _) = fit(&seen, &[], true);
+        assert!(f[0] > 1.2);
+        assert_eq!(f[1], SAND_TWIN_K);
+        assert_eq!(fit(&seen, &[], false).0[1], 1.0);
+        // road: the median by area: one big dark surface and three small
+        // bright patches stays as it is, by count it would be darkened
+        let roads = [Some(("road", 0.07)), Some(("road", 0.2)), Some(("road", 0.2)), Some(("road", 0.2))];
+        assert_eq!(fit(&roads, &[1000.0, 10.0, 10.0, 10.0], true).0[0], 1.0);
+        assert!(fit(&roads, &[], true).0[0] < 0.6);
+        assert!((0.05 * f[2] - 0.118).abs() < 1e-4);
+    }
+
+    #[test]
     fn templates_and_state() {
         let t = Templates::load(None);
         assert_eq!(t.default.str(1).as_deref(), Some("DefaultMaterial"));
@@ -832,6 +941,13 @@ mod tests {
         let mut d = base_of(&t.default);
         set_render_state(&mut d, &Shade::Decal, false);
         assert_eq!(d.varint(18), Some((-5i64) as u64));
+        // the shader variable is numbered the other way round from f2
+        let mut b = builtin("DefaultMaterial", &["blendMode", "cullMode"]);
+        set_render_state(&mut b, &Shade::Decal, false);
+        assert_eq!((b.varint(2), get_prop(&b, "blendMode", 1)), (Some(2), Some(vec![1.0])));
+        let mut a = builtin("DefaultMaterial", &["blendMode", "cullMode"]);
+        set_render_state(&mut a, &Shade::AlphaTest, false);
+        assert_eq!((a.varint(2), get_prop(&a, "blendMode", 1)), (Some(1), Some(vec![2.0])));
     }
 
     #[test]

@@ -534,6 +534,22 @@ fn event(cx: &mut Ctx, e: &Obj, audio: &mut HashSet<Guid>) -> Result<()> {
     cx.push(b"EVTS", e.id, w.b);
     // ---- sheets (after all curves of the event are known)
     let insts_here: HashSet<Guid> = ev.inst_bus.keys().copied().collect();
+    // a parameter whose cursor other parameters drive (GameParameter automators): the cursor curves
+    // sit on the driving parameter's sheet of every event that has both (the game's banks:
+    // throttle_position_dn_rate's curve on throttle_position)
+    for gp in &gps {
+        for a in cx.obj(gp)?.r("automators").to_vec() {
+            for c in cx.obj(&a)?.r("automationCurves").to_vec() {
+                let drv = param_of(cx, cx.obj(&c)?.r1("parameter").unwrap_or(Guid::ZERO))?;
+                if gps.contains(&drv) {
+                    let v = cx.event_ctrls.entry((e.id, drv)).or_default();
+                    if !v.contains(&c) {
+                        v.push(c);
+                    }
+                }
+            }
+        }
+    }
     for (gp, mods) in &sheet_insts {
         let mut ins = mods.clone();
         for (o, cgp) in &cx.cond_params {
@@ -721,6 +737,7 @@ fn event_bus_props(cx: &mut Ctx, b: &Obj) -> Result<Vec<Prop>> {
         let name = au.p("nameOfPropertyBeingAutomated").unwrap_or("");
         let i = match name {
             "volume" => 0,
+            "pitch" if b.class == "EventMixerMaster" => 1,
             n => return unsupported(format!("automation of {}.{n}", b.class)),
         };
         let cs = au.r("automationCurves").to_vec();
@@ -732,25 +749,34 @@ fn event_bus_props(cx: &mut Ctx, b: &Obj) -> Result<Vec<Prop>> {
             None => by_prop.push((i, cs)),
         }
     }
-    // volume ADSR on an event bus (MODB type 0 on the bus, PROP 0)
-    let mut mods: Vec<Guid> = Vec::new();
+    // volume ADSR on an event bus (MODB type 0 on the bus, PROP 0); a pitch randomizer on the event
+    // master (MODB type 1, PROP 1)
+    let mut mods: Vec<(u32, Guid)> = Vec::new();
     for m in b.r("modulators") {
         let mo = cx.obj(m)?;
-        if mo.class != "ADSRModulator" || mo.p("nameOfPropertyBeingModulated").unwrap_or("volume") != "volume" {
-            return unsupported(format!("{} on {}", mo.class, b.class));
+        match (mo.class.as_str(), mo.p("nameOfPropertyBeingModulated").unwrap_or("volume")) {
+            ("ADSRModulator", "volume") => {
+                adsr(cx, mo, b.id, 0)?;
+                mods.push((0, mo.id));
+            }
+            ("RandomizerModulator", "pitch") if b.class == "EventMixerMaster" => {
+                randomizer(cx, mo, b.id, 1);
+                mods.push((1, mo.id));
+            }
+            _ => return unsupported(format!("{} on {}", mo.class, b.class)),
         }
-        adsr(cx, mo, b.id, 0)?;
-        mods.push(mo.id);
     }
-    if !mods.is_empty() && !by_prop.iter().any(|x| x.0 == 0) {
-        by_prop.push((0, Vec::new()));
+    for (i, _) in &mods {
+        if !by_prop.iter().any(|x| x.0 == *i) {
+            by_prop.push((*i, Vec::new()));
+        }
     }
     by_prop.sort_by_key(|x| x.0);
     for (i, cs) in by_prop {
         for c in &cs {
             curve(cx, c, &b.id, i)?;
         }
-        let ms = if i == 0 { mods.clone() } else { Vec::new() };
+        let ms = mods.iter().filter(|m| m.0 == i).map(|m| m.1).collect();
         props.push(cx.prop(&b.class, i, cs, ms)?);
     }
     Ok(props)
@@ -785,7 +811,8 @@ fn instrument_x(cx: &mut Ctx, ev: &Ev, o: &Obj, audio: &mut HashSet<Guid>, membe
         let mo = cx.obj(m)?;
         match mo.class.as_str() {
             "AutopitchModulator" => {
-                ap_param = sheet.unwrap_or(Guid::ZERO);
+                // (`parameter`: not Studio's - an autopitch off the sheet parameter, see mkfmod)
+                ap_param = mo.r1("parameter").or(sheet).unwrap_or(Guid::ZERO);
                 ap_root = mo.f("root", 1.0) as f32;
                 ap_min = mo.f("pitchAtMinimum", 0.0) as f32;
             }

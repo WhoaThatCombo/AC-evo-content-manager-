@@ -212,11 +212,23 @@ struct Renamer {
 }
 
 impl Renamer {
+    #[cfg(test)]
     fn new() -> Renamer {
+        Renamer::with_aliases(&[])
+    }
+
+    /// `aliases`: (stock path the layout names, the path the game now ships
+    /// it under) - a renamed stock file maps to the same donor-local path.
+    fn with_aliases(aliases: &[(String, String)]) -> Renamer {
         let mut local_map = HashMap::new();
         for l in LOCAL.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty()) {
             let (a, b) = l.split_once('\t').unwrap();
             local_map.insert(a.to_lowercase(), b.to_string());
+        }
+        for (old, new) in aliases {
+            if let Some(b) = local_map.get(&old.to_lowercase()).cloned() {
+                local_map.insert(new.to_lowercase(), b);
+            }
         }
         let mut keys: Vec<&String> = local_map.keys().collect();
         keys.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
@@ -602,9 +614,29 @@ fn index(pkg: &Pkg) -> HashMap<String, usize> {
     pkg.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect()
 }
 
+/// The path a layout source is shipped under now: itself, else (a game
+/// update renamed it) the one file of the same folder named
+/// `<stem>_li<digits>.<ext>` - the December 2026 update added the tyre load
+/// index to every stock tyre file (`eco_215_35_18.tyre` ->
+/// `eco_215_35_18_li84.tyre`).
+fn resolve(idx: &HashMap<String, usize>, path: &str) -> Option<String> {
+    let l = path.to_lowercase();
+    if idx.contains_key(&l) {
+        return Some(l);
+    }
+    let (stem, ext) = l.rsplit_once('.')?;
+    let pre = format!("{stem}_li");
+    let mut hits: Vec<&String> = idx.keys().filter(|k| {
+        k.strip_prefix(&pre).and_then(|r| r.strip_suffix(&format!(".{ext}")))
+            .map_or(false, |n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    }).collect();
+    hits.sort();
+    (hits.len() == 1).then(|| hits[0].clone())
+}
+
 fn read(pkg: &Pkg, idx: &HashMap<String, usize>, path: &str) -> Result<Vec<u8>> {
-    let i = idx.get(&path.to_lowercase()).ok_or_else(|| anyhow!("content.kspkg has no {path} (game update?)"))?;
-    pkg.read(&pkg.entries[*i])
+    let p = resolve(idx, path).ok_or_else(|| anyhow!("content.kspkg has no {path} (game update?)"))?;
+    pkg.read(&pkg.entries[idx[&p]])
 }
 
 pub struct Built {
@@ -618,7 +650,11 @@ pub struct Built {
 pub fn build(content: &Path) -> Result<Built> {
     let pkg = Pkg::open(content)?;
     let idx = index(&pkg);
-    let r = Renamer::new();
+    let aliases: Vec<(String, String)> = LOCAL.lines().filter_map(|l| l.split_once('\t')).filter_map(|(a, _)| {
+        let a = a.trim().to_lowercase();
+        resolve(&idx, &a).filter(|n| *n != a).map(|n| (a, n))
+    }).collect();
+    let r = Renamer::with_aliases(&aliases);
     let mut files = Vec::new();
     for line in LAYOUT.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty()) {
         let mut it = line.split('\t');
@@ -792,5 +828,17 @@ mod tests {
         let out = encode(&p);
         assert!(memchr::memmem::find(&out, b"content\\cars\\ks_modded_car\\data\\header_power.curve").is_some());
         assert!(parse(&out, 0).is_some());
+    }
+
+    #[test]
+    fn renamed_stock_file_resolves() {
+        let idx: HashMap<String, usize> = ["content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_18_li84.tyre", "content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_17.tyre"]
+            .iter().enumerate().map(|(i, p)| (p.to_string(), i)).collect();
+        assert_eq!(resolve(&idx, "content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_18.tyre").as_deref(), Some("content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_18_li84.tyre"));
+        assert_eq!(resolve(&idx, "content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_17.tyre").as_deref(), Some("content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_17.tyre"));
+        assert_eq!(resolve(&idx, "content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_16.tyre"), None);
+        let r = Renamer::with_aliases(&[("content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_18.tyre".into(), "content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_18_li84.tyre".into())]);
+        let out = r.ren(b"content\\cars\\common_phsx\\tyres\\eco\\eco_215_35_18_li84.tyre", false);
+        assert_eq!(out, b"content\\cars\\ks_modded_car\\tyres\\eco\\eco_215_35_18.tyre".to_vec());
     }
 }

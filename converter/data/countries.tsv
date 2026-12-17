@@ -3,253 +3,254 @@
 # Source: the ISO 3166-1 / UN M49 code lists as reported by the Windows geographical-location API (EnumSystemGeoNames / GetGeoInfoEx);
 # Time zones: IANA tz database zone1970.tab (public domain), zones whose region includes the country.
 # sub-regions for the ten territories that API files under "World" or a parent country follow the UN M49 table.
-alpha2	numeric	name	subregion	continent	timezones	alpha3
-AD	020	Andorra	039	Europe	Europe/Andorra	AND
-AE	784	United Arab Emirates	145	Asia	Asia/Dubai	ARE
-AF	004	Afghanistan	034	Asia	Asia/Kabul	AFG
-AG	028	Antigua and Barbuda	029	North America	America/Puerto_Rico	ATG
-AI	660	Anguilla	029	North America	America/Puerto_Rico	AIA
-AL	008	Albania	039	Europe	Europe/Tirane	ALB
-AM	051	Armenia	145	Asia	Asia/Yerevan	ARM
-AO	024	Angola	017	Africa	Africa/Lagos	AGO
-AQ	010	Antarctica	010	Antarctica	Antarctica/Casey,Antarctica/Davis,Antarctica/Mawson,Antarctica/Palmer,Antarctica/Rothera,Antarctica/Troll,Antarctica/Vostok,Pacific/Auckland,Pacific/Port_Moresby,Asia/Riyadh,Asia/Singapore	ATA
-AR	032	Argentina	005	South America	America/Argentina/Buenos_Aires,America/Argentina/Cordoba,America/Argentina/Salta,America/Argentina/Jujuy,America/Argentina/Tucuman,America/Argentina/Catamarca,America/Argentina/La_Rioja,America/Argentina/San_Juan,America/Argentina/Mendoza,America/Argentina/San_Luis,America/Argentina/Rio_Gallegos,America/Argentina/Ushuaia	ARG
-AS	016	American Samoa	061	Oceania	Pacific/Pago_Pago	ASM
-AT	040	Austria	155	Europe	Europe/Vienna	AUT
-AU	036	Australia	053	Oceania	Australia/Lord_Howe,Antarctica/Macquarie,Australia/Hobart,Australia/Melbourne,Australia/Sydney,Australia/Broken_Hill,Australia/Brisbane,Australia/Lindeman,Australia/Adelaide,Australia/Darwin,Australia/Perth,Australia/Eucla,Asia/Tokyo	AUS
-AW	533	Aruba	029	North America	America/Puerto_Rico	ABW
-AX	248	Åland Islands	154	Europe	Europe/Helsinki	ALA
-AZ	031	Azerbaijan	145	Asia	Asia/Baku	AZE
-BA	070	Bosnia and Herzegovina	039	Europe	Europe/Belgrade	BIH
-BB	052	Barbados	029	North America	America/Barbados	BRB
-BD	050	Bangladesh	034	Asia	Asia/Dhaka	BGD
-BE	056	Belgium	155	Europe	Europe/Brussels	BEL
-BF	854	Burkina Faso	011	Africa	Africa/Abidjan	BFA
-BG	100	Bulgaria	151	Europe	Europe/Sofia	BGR
-BH	048	Bahrain	145	Asia	Asia/Qatar	BHR
-BI	108	Burundi	014	Africa	Africa/Maputo	BDI
-BJ	204	Benin	011	Africa	Africa/Lagos	BEN
-BL	652	Saint Barthélemy	029	North America	America/Puerto_Rico	BLM
-BM	060	Bermuda	021	North America	Atlantic/Bermuda	BMU
-BN	096	Brunei	035	Asia	Asia/Kuching	BRN
-BO	068	Bolivia	005	South America	America/La_Paz	BOL
-BQ	535	Bonaire, Sint Eustatius and Saba	029	North America	America/Puerto_Rico	BES
-BR	076	Brazil	005	South America	America/Noronha,America/Belem,America/Fortaleza,America/Recife,America/Araguaina,America/Maceio,America/Bahia,America/Sao_Paulo,America/Campo_Grande,America/Cuiaba,America/Santarem,America/Porto_Velho,America/Boa_Vista,America/Manaus,America/Eirunepe,America/Rio_Branco	BRA
-BS	044	Bahamas, The	029	North America	America/Toronto	BHS
-BT	064	Bhutan	034	Asia	Asia/Thimphu	BTN
-BV	074	Bouvet Island	005	South America		BVT
-BW	072	Botswana	018	Africa	Africa/Maputo	BWA
-BY	112	Belarus	151	Europe	Europe/Minsk	BLR
-BZ	084	Belize	013	North America	America/Belize	BLZ
-CA	124	Canada	021	North America	America/St_Johns,America/Halifax,America/Glace_Bay,America/Moncton,America/Goose_Bay,America/Toronto,America/Iqaluit,America/Winnipeg,America/Resolute,America/Rankin_Inlet,America/Regina,America/Swift_Current,America/Edmonton,America/Cambridge_Bay,America/Inuvik,America/Dawson_Creek,America/Fort_Nelson,America/Whitehorse,America/Dawson,America/Vancouver,America/Panama,America/Puerto_Rico,America/Phoenix	CAN
-CC	166	Cocos (Keeling) Islands	053	Oceania	Asia/Yangon	CCK
-CD	180	Congo (DRC)	017	Africa	Africa/Maputo,Africa/Lagos	COD
-CF	140	Central African Republic	017	Africa	Africa/Lagos	CAF
-CG	178	Congo	017	Africa	Africa/Lagos	COG
-CH	756	Switzerland	155	Europe	Europe/Zurich	CHE
-CI	384	Côte d'Ivoire	011	Africa	Africa/Abidjan	CIV
-CK	184	Cook Islands	061	Oceania	Pacific/Rarotonga	COK
-CL	152	Chile	005	South America	America/Santiago,America/Coyhaique,America/Punta_Arenas,Pacific/Easter	CHL
-CM	120	Cameroon	017	Africa	Africa/Lagos	CMR
-CN	156	China	030	Asia	Asia/Shanghai,Asia/Urumqi	CHN
-CO	170	Colombia	005	South America	America/Bogota	COL
-CR	188	Costa Rica	013	North America	America/Costa_Rica	CRI
-CU	192	Cuba	029	North America	America/Havana	CUB
-CV	132	Cabo Verde	011	Africa	Atlantic/Cape_Verde	CPV
-CW	531	Curaçao	029	North America	America/Puerto_Rico	CUW
-CX	162	Christmas Island	053	Oceania	Asia/Bangkok	CXR
-CY	196	Cyprus	145	Asia	Asia/Nicosia,Asia/Famagusta	CYP
-CZ	203	Czech Republic	151	Europe	Europe/Prague	CZE
-DE	276	Germany	155	Europe	Europe/Zurich,Europe/Berlin	DEU
-DJ	262	Djibouti	014	Africa	Africa/Nairobi	DJI
-DK	208	Denmark	154	Europe	Europe/Berlin	DNK
-DM	212	Dominica	029	North America	America/Puerto_Rico	DMA
-DO	214	Dominican Republic	029	North America	America/Santo_Domingo	DOM
-DZ	012	Algeria	015	Africa	Africa/Algiers	DZA
-EC	218	Ecuador	005	South America	America/Guayaquil,Pacific/Galapagos	ECU
-EE	233	Estonia	154	Europe	Europe/Tallinn	EST
-EG	818	Egypt	015	Africa	Africa/Cairo	EGY
-ER	232	Eritrea	014	Africa	Africa/Nairobi	ERI
-ES	724	Spain	039	Europe	Europe/Madrid,Africa/Ceuta,Atlantic/Canary	ESP
-ET	231	Ethiopia	014	Africa	Africa/Nairobi	ETH
-FI	246	Finland	154	Europe	Europe/Helsinki	FIN
-FJ	242	Fiji	054	Oceania	Pacific/Fiji	FJI
-FK	238	Falkland Islands	005	South America	Atlantic/Stanley	FLK
-FM	583	Micronesia	057	Oceania	Pacific/Kosrae,Pacific/Port_Moresby,Pacific/Guadalcanal	FSM
-FO	234	Faroe Islands	154	Europe	Atlantic/Faroe	FRO
-FR	250	France	155	Europe	Europe/Paris	FRA
-GA	266	Gabon	017	Africa	Africa/Lagos	GAB
-GB	826	United Kingdom	154	Europe	Europe/London	GBR
-GD	308	Grenada	029	North America	America/Puerto_Rico	GRD
-GE	268	Georgia	145	Asia	Asia/Tbilisi	GEO
-GF	254	French Guiana	005	South America	America/Cayenne	GUF
-GG	831	Guernsey	154	Europe	Europe/London	GGY
-GH	288	Ghana	011	Africa	Africa/Abidjan	GHA
-GI	292	Gibraltar	039	Europe	Europe/Gibraltar	GIB
-GL	304	Greenland	021	North America	America/Nuuk,America/Danmarkshavn,America/Scoresbysund,America/Thule	GRL
-GM	270	Gambia	011	Africa	Africa/Abidjan	GMB
-GN	324	Guinea	011	Africa	Africa/Abidjan	GIN
-GP	312	Guadeloupe	029	North America	America/Puerto_Rico	GLP
-GQ	226	Equatorial Guinea	017	Africa	Africa/Lagos	GNQ
-GR	300	Greece	039	Europe	Europe/Athens	GRC
-GS	239	South Georgia and the South Sandwich Islands	005	South America	Atlantic/South_Georgia	SGS
-GT	320	Guatemala	013	North America	America/Guatemala	GTM
-GU	316	Guam	057	Oceania	Pacific/Guam	GUM
-GW	624	Guinea-Bissau	011	Africa	Africa/Bissau	GNB
-GY	328	Guyana	005	South America	America/Guyana	GUY
-HK	344	Hong Kong SAR	030	Asia	Asia/Hong_Kong	HKG
-HM	334	Heard Island and McDonald Islands	053	Oceania		HMD
-HN	340	Honduras	013	North America	America/Tegucigalpa	HND
-HR	191	Croatia	039	Europe	Europe/Belgrade	HRV
-HT	332	Haiti	029	North America	America/Port-au-Prince	HTI
-HU	348	Hungary	151	Europe	Europe/Budapest	HUN
-ID	360	Indonesia	035	Asia	Asia/Jakarta,Asia/Pontianak,Asia/Makassar,Asia/Jayapura	IDN
-IE	372	Ireland	154	Europe	Europe/Dublin	IRL
-IL	376	Israel	145	Asia	Asia/Jerusalem	ISR
-IM	833	Isle of Man	154	Europe	Europe/London	IMN
-IN	356	India	034	Asia	Asia/Kolkata	IND
-IO	086	British Indian Ocean Territory	014	Africa	Indian/Chagos	IOT
-IQ	368	Iraq	145	Asia	Asia/Baghdad	IRQ
-IR	364	Iran	034	Asia	Asia/Tehran	IRN
-IS	352	Iceland	154	Europe	Africa/Abidjan	ISL
-IT	380	Italy	039	Europe	Europe/Rome	ITA
-JE	832	Jersey	154	Europe	Europe/London	JEY
-JM	388	Jamaica	029	North America	America/Jamaica	JAM
-JO	400	Jordan	145	Asia	Asia/Amman	JOR
-JP	392	Japan	030	Asia	Asia/Tokyo	JPN
-KE	404	Kenya	014	Africa	Africa/Nairobi	KEN
-KG	417	Kyrgyzstan	143	Asia	Asia/Bishkek	KGZ
-KH	116	Cambodia	035	Asia	Asia/Bangkok	KHM
-KI	296	Kiribati	057	Oceania	Pacific/Tarawa,Pacific/Kanton,Pacific/Kiritimati	KIR
-KM	174	Comoros	014	Africa	Africa/Nairobi	COM
-KN	659	Saint Kitts and Nevis	029	North America	America/Puerto_Rico	KNA
-KP	408	North Korea	030	Asia	Asia/Pyongyang	PRK
-KR	410	Korea	030	Asia	Asia/Seoul	KOR
-KW	414	Kuwait	145	Asia	Asia/Riyadh	KWT
-KY	136	Cayman Islands	029	North America	America/Panama	CYM
-KZ	398	Kazakhstan	143	Asia	Asia/Almaty,Asia/Qyzylorda,Asia/Qostanay,Asia/Aqtobe,Asia/Aqtau,Asia/Atyrau,Asia/Oral	KAZ
-LA	418	Laos	035	Asia	Asia/Bangkok	LAO
-LB	422	Lebanon	145	Asia	Asia/Beirut	LBN
-LC	662	Saint Lucia	029	North America	America/Puerto_Rico	LCA
-LI	438	Liechtenstein	155	Europe	Europe/Zurich	LIE
-LK	144	Sri Lanka	034	Asia	Asia/Colombo	LKA
-LR	430	Liberia	011	Africa	Africa/Monrovia	LBR
-LS	426	Lesotho	018	Africa	Africa/Johannesburg	LSO
-LT	440	Lithuania	154	Europe	Europe/Vilnius	LTU
-LU	442	Luxembourg	155	Europe	Europe/Brussels	LUX
-LV	428	Latvia	154	Europe	Europe/Riga	LVA
-LY	434	Libya	015	Africa	Africa/Tripoli	LBY
-MA	504	Morocco	015	Africa	Africa/Casablanca	MAR
-MC	492	Monaco	155	Europe	Europe/Paris	MCO
-MD	498	Moldova	151	Europe	Europe/Chisinau	MDA
-ME	499	Montenegro	039	Europe	Europe/Belgrade	MNE
-MF	663	Saint Martin	029	North America	America/Puerto_Rico	MAF
-MG	450	Madagascar	014	Africa	Africa/Nairobi	MDG
-MH	584	Marshall Islands	057	Oceania	Pacific/Tarawa,Pacific/Kwajalein	MHL
-MK	807	North Macedonia	039	Europe	Europe/Belgrade	MKD
-ML	466	Mali	011	Africa	Africa/Abidjan	MLI
-MM	104	Myanmar	035	Asia	Asia/Yangon	MMR
-MN	496	Mongolia	030	Asia	Asia/Ulaanbaatar,Asia/Hovd	MNG
-MO	446	Macao SAR	030	Asia	Asia/Macau	MAC
-MP	580	Northern Mariana Islands	057	Oceania	Pacific/Guam	MNP
-MQ	474	Martinique	029	North America	America/Martinique	MTQ
-MR	478	Mauritania	011	Africa	Africa/Abidjan	MRT
-MS	500	Montserrat	029	North America	America/Puerto_Rico	MSR
-MT	470	Malta	039	Europe	Europe/Malta	MLT
-MU	480	Mauritius	014	Africa	Indian/Mauritius	MUS
-MV	462	Maldives	034	Asia	Indian/Maldives	MDV
-MW	454	Malawi	014	Africa	Africa/Maputo	MWI
-MX	484	Mexico	013	North America	America/Mexico_City,America/Cancun,America/Merida,America/Monterrey,America/Matamoros,America/Chihuahua,America/Ciudad_Juarez,America/Ojinaga,America/Mazatlan,America/Bahia_Banderas,America/Hermosillo,America/Tijuana	MEX
-MY	458	Malaysia	035	Asia	Asia/Kuching,Asia/Singapore	MYS
-MZ	508	Mozambique	014	Africa	Africa/Maputo	MOZ
-NA	516	Namibia	018	Africa	Africa/Windhoek	NAM
-NC	540	New Caledonia	054	Oceania	Pacific/Noumea	NCL
-NE	562	Niger	011	Africa	Africa/Lagos	NER
-NF	574	Norfolk Island	053	Oceania	Pacific/Norfolk	NFK
-NG	566	Nigeria	011	Africa	Africa/Lagos	NGA
-NI	558	Nicaragua	013	North America	America/Managua	NIC
-NL	528	Netherlands	155	Europe	Europe/Brussels	NLD
-NO	578	Norway	154	Europe	Europe/Berlin	NOR
-NP	524	Nepal	034	Asia	Asia/Kathmandu	NPL
-NR	520	Nauru	057	Oceania	Pacific/Nauru	NRU
-NU	570	Niue	061	Oceania	Pacific/Niue	NIU
-NZ	554	New Zealand	053	Oceania	Pacific/Auckland,Pacific/Chatham	NZL
-OM	512	Oman	145	Asia	Asia/Dubai	OMN
-PA	591	Panama	013	North America	America/Panama	PAN
-PE	604	Peru	005	South America	America/Lima	PER
-PF	258	French Polynesia	061	Oceania	Pacific/Tahiti,Pacific/Marquesas,Pacific/Gambier	PYF
-PG	598	Papua New Guinea	054	Oceania	Pacific/Port_Moresby,Pacific/Bougainville	PNG
-PH	608	Philippines	035	Asia	Asia/Manila	PHL
-PK	586	Pakistan	034	Asia	Asia/Karachi	PAK
-PL	616	Poland	151	Europe	Europe/Warsaw	POL
-PM	666	Saint Pierre and Miquelon	021	North America	America/Miquelon	SPM
-PN	612	Pitcairn Islands	061	Oceania	Pacific/Pitcairn	PCN
-PR	630	Puerto Rico	029	North America	America/Puerto_Rico	PRI
-PS	275	Palestinian Authority	145	Asia	Asia/Gaza,Asia/Hebron	PSE
-PT	620	Portugal	039	Europe	Europe/Lisbon,Atlantic/Madeira,Atlantic/Azores	PRT
-PW	585	Palau	057	Oceania	Pacific/Palau	PLW
-PY	600	Paraguay	005	South America	America/Asuncion	PRY
-QA	634	Qatar	145	Asia	Asia/Qatar	QAT
-RE	638	Reunion	014	Africa	Asia/Dubai	REU
-RO	642	Romania	151	Europe	Europe/Bucharest	ROU
-RS	688	Serbia	039	Europe	Europe/Belgrade	SRB
-RU	643	Russia	151	Europe	Europe/Kaliningrad,Europe/Moscow,Europe/Simferopol,Europe/Kirov,Europe/Volgograd,Europe/Astrakhan,Europe/Saratov,Europe/Ulyanovsk,Europe/Samara,Asia/Yekaterinburg,Asia/Omsk,Asia/Novosibirsk,Asia/Barnaul,Asia/Tomsk,Asia/Novokuznetsk,Asia/Krasnoyarsk,Asia/Irkutsk,Asia/Chita,Asia/Yakutsk,Asia/Khandyga,Asia/Vladivostok,Asia/Ust-Nera,Asia/Magadan,Asia/Sakhalin,Asia/Srednekolymsk,Asia/Kamchatka,Asia/Anadyr	RUS
-RW	646	Rwanda	014	Africa	Africa/Maputo	RWA
-SA	682	Saudi Arabia	145	Asia	Asia/Riyadh	SAU
-SB	090	Solomon Islands	054	Oceania	Pacific/Guadalcanal	SLB
-SC	690	Seychelles	014	Africa	Asia/Dubai	SYC
-SD	736	Sudan	015	Africa	Africa/Khartoum	SDN
-SE	752	Sweden	154	Europe	Europe/Berlin	SWE
-SG	702	Singapore	035	Asia	Asia/Singapore	SGP
-SH	654	St Helena, Ascension and Tristan da Cunha	011	Africa	Africa/Abidjan	SHN
-SI	705	Slovenia	039	Europe	Europe/Belgrade	SVN
-SJ	744	Svalbard	154	Europe	Europe/Berlin	SJM
-SK	703	Slovakia	151	Europe	Europe/Prague	SVK
-SL	694	Sierra Leone	011	Africa	Africa/Abidjan	SLE
-SM	674	San Marino	039	Europe	Europe/Rome	SMR
-SN	686	Senegal	011	Africa	Africa/Abidjan	SEN
-SO	706	Somalia	014	Africa	Africa/Nairobi	SOM
-SR	740	Suriname	005	South America	America/Paramaribo	SUR
-SS	728	South Sudan	015	Africa	Africa/Juba	SSD
-ST	678	São Tomé and Príncipe	017	Africa	Africa/Sao_Tome	STP
-SV	222	El Salvador	013	North America	America/El_Salvador	SLV
-SX	534	Sint Maarten	029	North America	America/Puerto_Rico	SXM
-SY	760	Syria	145	Asia	Asia/Damascus	SYR
-SZ	748	Eswatini	018	Africa	Africa/Johannesburg	SWZ
-TC	796	Turks and Caicos Islands	029	North America	America/Grand_Turk	TCA
-TD	148	Chad	017	Africa	Africa/Ndjamena	TCD
-TF	260	French Southern Territories	014	Africa	Asia/Dubai,Indian/Maldives	ATF
-TG	768	Togo	011	Africa	Africa/Abidjan	TGO
-TH	764	Thailand	035	Asia	Asia/Bangkok	THA
-TJ	762	Tajikistan	143	Asia	Asia/Dushanbe	TJK
-TK	772	Tokelau	061	Oceania	Pacific/Fakaofo	TKL
-TL	626	Timor-Leste	035	Asia	Asia/Dili	TLS
-TM	795	Turkmenistan	143	Asia	Asia/Ashgabat	TKM
-TN	788	Tunisia	015	Africa	Africa/Tunis	TUN
-TO	776	Tonga	061	Oceania	Pacific/Tongatapu	TON
-TR	792	Türkiye	145	Asia	Europe/Istanbul	TUR
-TT	780	Trinidad and Tobago	029	North America	America/Puerto_Rico	TTO
-TV	798	Tuvalu	061	Oceania	Pacific/Tarawa	TUV
-TW	158	Taiwan	030	Asia	Asia/Taipei	TWN
-TZ	834	Tanzania	014	Africa	Africa/Nairobi	TZA
-UA	804	Ukraine	151	Europe	Europe/Simferopol,Europe/Kyiv	UKR
-UG	800	Uganda	014	Africa	Africa/Nairobi	UGA
-UM	581	U.S. Minor Outlying Islands	057	Oceania	Pacific/Pago_Pago,Pacific/Tarawa	UMI
-US	840	United States	021	North America	America/New_York,America/Detroit,America/Kentucky/Louisville,America/Kentucky/Monticello,America/Indiana/Indianapolis,America/Indiana/Vincennes,America/Indiana/Winamac,America/Indiana/Marengo,America/Indiana/Petersburg,America/Indiana/Vevay,America/Chicago,America/Indiana/Tell_City,America/Indiana/Knox,America/Menominee,America/North_Dakota/Center,America/North_Dakota/New_Salem,America/North_Dakota/Beulah,America/Denver,America/Boise,America/Phoenix,America/Los_Angeles,America/Anchorage,America/Juneau,America/Sitka,America/Metlakatla,America/Yakutat,America/Nome,America/Adak,Pacific/Honolulu	USA
-UY	858	Uruguay	005	South America	America/Montevideo	URY
-UZ	860	Uzbekistan	143	Asia	Asia/Samarkand,Asia/Tashkent	UZB
-VA	336	Vatican City	039	Europe	Europe/Rome	VAT
-VC	670	Saint Vincent and the Grenadines	029	North America	America/Puerto_Rico	VCT
-VE	862	Venezuela	005	South America	America/Caracas	VEN
-VG	092	British Virgin Islands	029	North America	America/Puerto_Rico	VGB
-VI	850	U.S. Virgin Islands	029	North America	America/Puerto_Rico	VIR
-VN	704	Vietnam	035	Asia	Asia/Bangkok,Asia/Ho_Chi_Minh	VNM
-VU	548	Vanuatu	054	Oceania	Pacific/Efate	VUT
-WF	876	Wallis and Futuna	061	Oceania	Pacific/Tarawa	WLF
-WS	882	Samoa	061	Oceania	Pacific/Apia	WSM
-XK	906	Kosovo	039	Europe		XKS
-YE	887	Yemen	145	Asia	Asia/Riyadh	YEM
-YT	175	Mayotte	014	Africa	Africa/Nairobi	MYT
-ZA	710	South Africa	018	Africa	Africa/Johannesburg	ZAF
-ZM	894	Zambia	014	Africa	Africa/Maputo	ZMB
-ZW	716	Zimbabwe	014	Africa	Africa/Maputo	ZWE
+# Column 8: the country's representative point "latitude,longitude" (degrees, the same API: GetGeoInfoEx GEO_LATITUDE / GEO_LONGITUDE).
+alpha2	numeric	name	subregion	continent	timezones	alpha3	point
+AD	020	Andorra	039	Europe	Europe/Andorra	AND	42.551,1.576
+AE	784	United Arab Emirates	145	Asia	Asia/Dubai	ARE	23.685,54.204
+AF	004	Afghanistan	034	Asia	Asia/Kabul	AFG	33.833,66.025
+AG	028	Antigua and Barbuda	029	North America	America/Puerto_Rico	ATG	17.146,-61.821
+AI	660	Anguilla	029	North America	America/Puerto_Rico	AIA	18.150,-63.100
+AL	008	Albania	039	Europe	Europe/Tirane	ALB	41.111,20.027
+AM	051	Armenia	145	Asia	Asia/Yerevan	ARM	40.292,44.937
+AO	024	Angola	017	Africa	Africa/Lagos	AGO	-12.333,17.539
+AQ	010	Antarctica	010	Antarctica	Antarctica/Casey,Antarctica/Davis,Antarctica/Mawson,Antarctica/Palmer,Antarctica/Rothera,Antarctica/Troll,Antarctica/Vostok,Pacific/Auckland,Pacific/Port_Moresby,Asia/Riyadh,Asia/Singapore	ATA	-90.000,0.000
+AR	032	Argentina	005	South America	America/Argentina/Buenos_Aires,America/Argentina/Cordoba,America/Argentina/Salta,America/Argentina/Jujuy,America/Argentina/Tucuman,America/Argentina/Catamarca,America/Argentina/La_Rioja,America/Argentina/San_Juan,America/Argentina/Mendoza,America/Argentina/San_Luis,America/Argentina/Rio_Gallegos,America/Argentina/Ushuaia	ARG	-35.630,-65.159
+AS	016	American Samoa	061	Oceania	Pacific/Pago_Pago	ASM	-12.435,-169.965
+AT	040	Austria	155	Europe	Europe/Vienna	AUT	47.589,14.140
+AU	036	Australia	053	Oceania	Australia/Lord_Howe,Antarctica/Macquarie,Australia/Hobart,Australia/Melbourne,Australia/Sydney,Australia/Broken_Hill,Australia/Brisbane,Australia/Lindeman,Australia/Adelaide,Australia/Darwin,Australia/Perth,Australia/Eucla,Asia/Tokyo	AUS	-25.585,134.504
+AW	533	Aruba	029	North America	America/Puerto_Rico	ABW	12.300,-69.580
+AX	248	Åland Islands	154	Europe	Europe/Helsinki	ALA	60.120,19.900
+AZ	031	Azerbaijan	145	Asia	Asia/Baku	AZE	40.356,47.869
+BA	070	Bosnia and Herzegovina	039	Europe	Europe/Belgrade	BIH	44.169,17.783
+BB	052	Barbados	029	North America	America/Barbados	BRB	13.178,-59.549
+BD	050	Bangladesh	034	Asia	Asia/Dhaka	BGD	24.309,90.058
+BE	056	Belgium	155	Europe	Europe/Brussels	BEL	50.649,4.642
+BF	854	Burkina Faso	011	Africa	Africa/Abidjan	BFA	12.285,-1.746
+BG	100	Bulgaria	151	Europe	Europe/Sofia	BGR	42.767,25.282
+BH	048	Bahrain	145	Asia	Asia/Qatar	BHR	26.094,50.543
+BI	108	Burundi	014	Africa	Africa/Maputo	BDI	-3.365,29.887
+BJ	204	Benin	011	Africa	Africa/Lagos	BEN	9.624,2.338
+BL	652	Saint Barthélemy	029	North America	America/Puerto_Rico	BLM	17.900,-62.800
+BM	060	Bermuda	021	North America	Atlantic/Bermuda	BMU	32.303,-64.752
+BN	096	Brunei	035	Asia	Asia/Kuching	BRN	4.570,114.748
+BO	068	Bolivia	005	South America	America/La_Paz	BOL	-16.712,-64.666
+BQ	535	Bonaire, Sint Eustatius and Saba	029	North America	America/Puerto_Rico	BES	17.480,-62.980
+BR	076	Brazil	005	South America	America/Noronha,America/Belem,America/Fortaleza,America/Recife,America/Araguaina,America/Maceio,America/Bahia,America/Sao_Paulo,America/Campo_Grande,America/Cuiaba,America/Santarem,America/Porto_Velho,America/Boa_Vista,America/Manaus,America/Eirunepe,America/Rio_Branco	BRA	-10.808,-52.975
+BS	044	Bahamas, The	029	North America	America/Toronto	BHS	23.986,-77.635
+BT	064	Bhutan	034	Asia	Asia/Thimphu	BTN	27.417,90.435
+BV	074	Bouvet Island	005	South America		BVT	-54.260,3.240
+BW	072	Botswana	018	Africa	Africa/Maputo	BWA	-22.189,23.814
+BY	112	Belarus	151	Europe	Europe/Minsk	BLR	53.543,28.055
+BZ	084	Belize	013	North America	America/Belize	BLZ	17.330,-88.630
+CA	124	Canada	021	North America	America/St_Johns,America/Halifax,America/Glace_Bay,America/Moncton,America/Goose_Bay,America/Toronto,America/Iqaluit,America/Winnipeg,America/Resolute,America/Rankin_Inlet,America/Regina,America/Swift_Current,America/Edmonton,America/Cambridge_Bay,America/Inuvik,America/Dawson_Creek,America/Fort_Nelson,America/Whitehorse,America/Dawson,America/Vancouver,America/Panama,America/Puerto_Rico,America/Phoenix	CAN	62.833,-95.914
+CC	166	Cocos (Keeling) Islands	053	Oceania	Asia/Yangon	CCK	-12.300,96.500
+CD	180	Congo (DRC)	017	Africa	Africa/Maputo,Africa/Lagos	COD	-2.880,23.656
+CF	140	Central African Republic	017	Africa	Africa/Lagos	CAF	6.574,20.487
+CG	178	Congo	017	Africa	Africa/Lagos	COG	-0.641,15.638
+CH	756	Switzerland	155	Europe	Europe/Zurich	CHE	46.806,8.226
+CI	384	Côte d'Ivoire	011	Africa	Africa/Abidjan	CIV	7.599,-5.553
+CK	184	Cook Islands	061	Oceania	Pacific/Rarotonga	COK	-21.140,-159.460
+CL	152	Chile	005	South America	America/Santiago,America/Coyhaique,America/Punta_Arenas,Pacific/Easter	CHL	-39.117,-72.441
+CM	120	Cameroon	017	Africa	Africa/Lagos	CMR	5.685,12.723
+CN	156	China	030	Asia	Asia/Shanghai,Asia/Urumqi	CHN	36.554,104.056
+CO	170	Colombia	005	South America	America/Bogota	COL	3.998,-73.278
+CR	188	Costa Rica	013	North America	America/Costa_Rica	CRI	10.000,-83.881
+CU	192	Cuba	029	North America	America/Havana	CUB	22.103,-79.014
+CV	132	Cabo Verde	011	Africa	Atlantic/Cape_Verde	CPV	16.315,-24.035
+CW	531	Curaçao	029	North America	America/Puerto_Rico	CUW	12.180,-69.000
+CX	162	Christmas Island	053	Oceania	Asia/Bangkok	CXR	-10.300,105.400
+CY	196	Cyprus	145	Asia	Asia/Nicosia,Asia/Famagusta	CYP	35.051,33.295
+CZ	203	Czech Republic	151	Europe	Europe/Prague	CZE	49.739,15.333
+DE	276	Germany	155	Europe	Europe/Zurich,Europe/Berlin	DEU	51.202,10.382
+DJ	262	Djibouti	014	Africa	Africa/Nairobi	DJI	11.743,42.632
+DK	208	Denmark	154	Europe	Europe/Berlin	DNK	56.102,9.556
+DM	212	Dominica	029	North America	America/Puerto_Rico	DMA	15.399,-61.339
+DO	214	Dominican Republic	029	North America	America/Santo_Domingo	DOM	19.051,-70.337
+DZ	012	Algeria	015	Africa	Africa/Algiers	DZA	28.214,2.655
+EC	218	Ecuador	005	South America	America/Guayaquil,Pacific/Galapagos	ECU	-1.422,-78.871
+EE	233	Estonia	154	Europe	Europe/Tallinn	EST	58.694,25.253
+EG	818	Egypt	015	Africa	Africa/Cairo	EGY	26.747,29.869
+ER	232	Eritrea	014	Africa	Africa/Nairobi	ERI	15.638,38.851
+ES	724	Spain	039	Europe	Europe/Madrid,Africa/Ceuta,Atlantic/Canary	ESP	40.396,-3.551
+ET	231	Ethiopia	014	Africa	Africa/Nairobi	ETH	8.622,39.635
+FI	246	Finland	154	Europe	Europe/Helsinki	FIN	64.290,25.992
+FJ	242	Fiji	054	Oceania	Pacific/Fiji	FJI	-16.514,179.454
+FK	238	Falkland Islands	005	South America	Atlantic/Stanley	FLK	-51.450,-59.000
+FM	583	Micronesia	057	Oceania	Pacific/Kosrae,Pacific/Port_Moresby,Pacific/Guadalcanal	FSM	5.865,151.521
+FO	234	Faroe Islands	154	Europe	Atlantic/Faroe	FRO	61.954,-6.857
+FR	250	France	155	Europe	Europe/Paris	FRA	46.642,2.338
+GA	266	Gabon	017	Africa	Africa/Lagos	GAB	-0.635,11.739
+GB	826	United Kingdom	154	Europe	Europe/London	GBR	54.071,-2.784
+GD	308	Grenada	029	North America	America/Puerto_Rico	GRD	12.196,-61.640
+GE	268	Georgia	145	Asia	Asia/Tbilisi	GEO	42.190,43.456
+GF	254	French Guiana	005	South America	America/Cayenne	GUF	4.000,-53.000
+GG	831	Guernsey	154	Europe	Europe/London	GGY	49.280,-2.350
+GH	288	Ghana	011	Africa	Africa/Abidjan	GHA	7.921,-1.204
+GI	292	Gibraltar	039	Europe	Europe/Gibraltar	GIB	36.136,-5.349
+GL	304	Greenland	021	North America	America/Nuuk,America/Danmarkshavn,America/Scoresbysund,America/Thule	GRL	74.350,-41.090
+GM	270	Gambia	011	Africa	Africa/Abidjan	GMB	13.440,-15.491
+GN	324	Guinea	011	Africa	Africa/Abidjan	GIN	10.967,-10.922
+GP	312	Guadeloupe	029	North America	America/Puerto_Rico	GLP	16.150,-61.350
+GQ	226	Equatorial Guinea	017	Africa	Africa/Lagos	GNQ	1.533,10.373
+GR	300	Greece	039	Europe	Europe/Athens	GRC	38.301,23.741
+GS	239	South Georgia and the South Sandwich Islands	005	South America	Atlantic/South_Georgia	SGS	-54.300,-37.000
+GT	320	Guatemala	013	North America	America/Guatemala	GTM	15.478,-90.156
+GU	316	Guam	057	Oceania	Pacific/Guam	GUM	13.280,144.470
+GW	624	Guinea-Bissau	011	Africa	Africa/Bissau	GNB	11.904,-15.163
+GY	328	Guyana	005	South America	America/Guyana	GUY	5.097,-59.048
+HK	344	Hong Kong SAR	030	Asia	Asia/Hong_Kong	HKG	22.500,114.167
+HM	334	Heard Island and McDonald Islands	053	Oceania		HMD	-53.060,72.310
+HN	340	Honduras	013	North America	America/Tegucigalpa	HND	14.974,-86.267
+HR	191	Croatia	039	Europe	Europe/Belgrade	HRV	45.743,17.099
+HT	332	Haiti	029	North America	America/Port-au-Prince	HTI	19.090,-72.438
+HU	348	Hungary	151	Europe	Europe/Budapest	HUN	47.166,19.418
+ID	360	Indonesia	035	Asia	Asia/Jakarta,Asia/Pontianak,Asia/Makassar,Asia/Jayapura	IDN	-2.956,119.521
+IE	372	Ireland	154	Europe	Europe/Dublin	IRL	53.183,-8.199
+IL	376	Israel	145	Asia	Asia/Jerusalem	ISR	31.608,34.818
+IM	833	Isle of Man	154	Europe	Europe/London	IMN	54.225,-4.562
+IN	356	India	034	Asia	Asia/Kolkata	IND	22.671,79.144
+IO	086	British Indian Ocean Territory	014	Africa	Indian/Chagos	IOT	-6.108,71.889
+IQ	368	Iraq	145	Asia	Asia/Baghdad	IRQ	33.045,43.797
+IR	364	Iran	034	Asia	Asia/Tehran	IRN	32.496,54.295
+IS	352	Iceland	154	Europe	Africa/Abidjan	ISL	64.929,-18.962
+IT	380	Italy	039	Europe	Europe/Rome	ITA	42.768,12.492
+JE	832	Jersey	154	Europe	Europe/London	JEY	49.150,-2.100
+JM	388	Jamaica	029	North America	America/Jamaica	JAM	18.236,-77.364
+JO	400	Jordan	145	Asia	Asia/Amman	JOR	31.212,36.385
+JP	392	Japan	030	Asia	Asia/Tokyo	JPN	35.156,136.060
+KE	404	Kenya	014	Africa	Africa/Nairobi	KEN	0.511,37.878
+KG	417	Kyrgyzstan	143	Asia	Asia/Bishkek	KGZ	41.464,74.556
+KH	116	Cambodia	035	Asia	Asia/Bangkok	KHM	12.570,104.814
+KI	296	Kiribati	057	Oceania	Pacific/Tarawa,Pacific/Kanton,Pacific/Kiritimati	KIR	-0.539,174.228
+KM	174	Comoros	014	Africa	Africa/Nairobi	COM	-11.830,43.821
+KN	659	Saint Kitts and Nevis	029	North America	America/Puerto_Rico	KNA	17.244,-62.643
+KP	408	North Korea	030	Asia	Asia/Pyongyang	PRK	40.279,126.663
+KR	410	Korea	030	Asia	Asia/Seoul	KOR	36.097,127.513
+KW	414	Kuwait	145	Asia	Asia/Riyadh	KWT	29.427,47.452
+KY	136	Cayman Islands	029	North America	America/Panama	CYM	19.300,-80.300
+KZ	398	Kazakhstan	143	Asia	Asia/Almaty,Asia/Qyzylorda,Asia/Qostanay,Asia/Aqtobe,Asia/Aqtau,Asia/Atyrau,Asia/Oral	KAZ	48.146,67.179
+LA	418	Laos	035	Asia	Asia/Bangkok	LAO	19.074,103.361
+LB	422	Lebanon	145	Asia	Asia/Beirut	LBN	33.946,35.809
+LC	662	Saint Lucia	029	North America	America/Puerto_Rico	LCA	13.889,-60.965
+LI	438	Liechtenstein	155	Europe	Europe/Zurich	LIE	47.145,9.554
+LK	144	Sri Lanka	034	Asia	Asia/Colombo	LKA	7.789,80.681
+LR	430	Liberia	011	Africa	Africa/Monrovia	LBR	6.412,-9.323
+LS	426	Lesotho	018	Africa	Africa/Johannesburg	LSO	-29.580,28.254
+LT	440	Lithuania	154	Europe	Europe/Vilnius	LTU	55.338,23.874
+LU	442	Luxembourg	155	Europe	Europe/Brussels	LUX	49.778,6.095
+LV	428	Latvia	154	Europe	Europe/Riga	LVA	56.869,24.841
+LY	434	Libya	015	Africa	Africa/Tripoli	LBY	27.236,18.044
+MA	504	Morocco	015	Africa	Africa/Casablanca	MAR	31.889,-6.351
+MC	492	Monaco	155	Europe	Europe/Paris	MCO	43.740,7.434
+MD	498	Moldova	151	Europe	Europe/Chisinau	MDA	47.203,28.473
+ME	499	Montenegro	039	Europe	Europe/Belgrade	MNE	42.500,19.300
+MF	663	Saint Martin	029	North America	America/Puerto_Rico	MAF	18.070,-63.050
+MG	450	Madagascar	014	Africa	Africa/Nairobi	MDG	-19.272,46.698
+MH	584	Marshall Islands	057	Oceania	Pacific/Tarawa,Pacific/Kwajalein	MHL	10.786,169.134
+MK	807	North Macedonia	039	Europe	Europe/Belgrade	MKD	41.603,21.715
+ML	466	Mali	011	Africa	Africa/Abidjan	MLI	17.358,-3.526
+MM	104	Myanmar	035	Asia	Asia/Yangon	MMR	21.406,96.108
+MN	496	Mongolia	030	Asia	Asia/Ulaanbaatar,Asia/Hovd	MNG	46.836,103.067
+MO	446	Macao SAR	030	Asia	Asia/Macau	MAC	22.120,113.570
+MP	580	Northern Mariana Islands	057	Oceania	Pacific/Guam	MNP	15.120,145.450
+MQ	474	Martinique	029	North America	America/Martinique	MTQ	14.400,-61.000
+MR	478	Mauritania	011	Africa	Africa/Abidjan	MRT	20.259,-10.364
+MS	500	Montserrat	029	North America	America/Puerto_Rico	MSR	16.450,-62.120
+MT	470	Malta	039	Europe	Europe/Malta	MLT	35.933,14.381
+MU	480	Mauritius	014	Africa	Indian/Mauritius	MUS	-20.220,57.589
+MV	462	Maldives	034	Asia	Indian/Maldives	MDV	3.092,73.056
+MW	454	Malawi	014	Africa	Africa/Maputo	MWI	-13.350,33.754
+MX	484	Mexico	013	North America	America/Mexico_City,America/Cancun,America/Merida,America/Monterrey,America/Matamoros,America/Chihuahua,America/Ciudad_Juarez,America/Ojinaga,America/Mazatlan,America/Bahia_Banderas,America/Hermosillo,America/Tijuana	MEX	23.909,-102.634
+MY	458	Malaysia	035	Asia	Asia/Kuching,Asia/Singapore	MYS	3.192,114.215
+MZ	508	Mozambique	014	Africa	Africa/Maputo	MOZ	-17.906,35.347
+NA	516	Namibia	018	Africa	Africa/Windhoek	NAM	-22.149,17.180
+NC	540	New Caledonia	054	Oceania	Pacific/Noumea	NCL	-21.300,165.300
+NE	562	Niger	011	Africa	Africa/Lagos	NER	17.424,9.401
+NF	574	Norfolk Island	053	Oceania	Pacific/Norfolk	NFK	-29.020,167.570
+NG	566	Nigeria	011	Africa	Africa/Lagos	NGA	9.559,8.078
+NI	558	Nicaragua	013	North America	America/Managua	NIC	12.904,-84.922
+NL	528	Netherlands	155	Europe	Europe/Brussels	NLD	52.342,5.528
+NO	578	Norway	154	Europe	Europe/Berlin	NOR	65.398,13.242
+NP	524	Nepal	034	Asia	Asia/Kathmandu	NPL	28.264,83.931
+NR	520	Nauru	057	Oceania	Pacific/Nauru	NRU	-0.615,166.935
+NU	570	Niue	061	Oceania	Pacific/Niue	NIU	-19.020,-169.520
+NZ	554	New Zealand	053	Oceania	Pacific/Auckland,Pacific/Chatham	NZL	-40.306,172.669
+OM	512	Oman	145	Asia	Asia/Dubai	OMN	21.010,56.854
+PA	591	Panama	013	North America	America/Panama	PAN	8.599,-80.410
+PE	604	Peru	005	South America	America/Lima	PER	-9.213,-75.112
+PF	258	French Polynesia	061	Oceania	Pacific/Tahiti,Pacific/Marquesas,Pacific/Gambier	PYF	-15.000,-140.000
+PG	598	Papua New Guinea	054	Oceania	Pacific/Port_Moresby,Pacific/Bougainville	PNG	-6.121,146.858
+PH	608	Philippines	035	Asia	Asia/Manila	PHL	12.023,122.714
+PK	586	Pakistan	034	Asia	Asia/Karachi	PAK	29.316,68.765
+PL	616	Poland	151	Europe	Europe/Warsaw	POL	52.147,19.378
+PM	666	Saint Pierre and Miquelon	021	North America	America/Miquelon	SPM	46.906,-56.337
+PN	612	Pitcairn Islands	061	Oceania	Pacific/Pitcairn	PCN	-25.040,-130.060
+PR	630	Puerto Rico	029	North America	America/Puerto_Rico	PRI	18.247,-66.648
+PS	275	Palestinian Authority	145	Asia	Asia/Gaza,Asia/Hebron	PSE	31.499,35.000
+PT	620	Portugal	039	Europe	Europe/Lisbon,Atlantic/Madeira,Atlantic/Azores	PRT	39.642,-8.346
+PW	585	Palau	057	Oceania	Pacific/Palau	PLW	7.317,134.403
+PY	600	Paraguay	005	South America	America/Asuncion	PRY	-23.244,-58.394
+QA	634	Qatar	145	Asia	Asia/Qatar	QAT	25.414,51.260
+RE	638	Reunion	014	Africa	Asia/Dubai	REU	-21.146,55.631
+RO	642	Romania	151	Europe	Europe/Bucharest	ROU	45.839,25.009
+RS	688	Serbia	039	Europe	Europe/Belgrade	SRB	44.000,21.000
+RU	643	Russia	151	Europe	Europe/Kaliningrad,Europe/Moscow,Europe/Simferopol,Europe/Kirov,Europe/Volgograd,Europe/Astrakhan,Europe/Saratov,Europe/Ulyanovsk,Europe/Samara,Asia/Yekaterinburg,Asia/Omsk,Asia/Novosibirsk,Asia/Barnaul,Asia/Tomsk,Asia/Novokuznetsk,Asia/Krasnoyarsk,Asia/Irkutsk,Asia/Chita,Asia/Yakutsk,Asia/Khandyga,Asia/Vladivostok,Asia/Ust-Nera,Asia/Magadan,Asia/Sakhalin,Asia/Srednekolymsk,Asia/Kamchatka,Asia/Anadyr	RUS	63.140,103.890
+RW	646	Rwanda	014	Africa	Africa/Maputo	RWA	-2.003,29.923
+SA	682	Saudi Arabia	145	Asia	Asia/Riyadh	SAU	23.888,44.442
+SB	090	Solomon Islands	054	Oceania	Pacific/Guadalcanal	SLB	-9.149,160.987
+SC	690	Seychelles	014	Africa	Asia/Dubai	SYC	-5.416,54.563
+SD	736	Sudan	015	Africa	Africa/Khartoum	SDN	13.933,30.152
+SE	752	Sweden	154	Europe	Europe/Berlin	SWE	62.915,16.237
+SG	702	Singapore	035	Asia	Asia/Singapore	SGP	1.322,103.821
+SH	654	St Helena, Ascension and Tristan da Cunha	011	Africa	Africa/Abidjan	SHN	-15.560,-5.420
+SI	705	Slovenia	039	Europe	Europe/Belgrade	SVN	46.120,14.821
+SJ	744	Svalbard	154	Europe	Europe/Berlin	SJM	78.129,20.097
+SK	703	Slovakia	151	Europe	Europe/Prague	SVK	48.707,19.487
+SL	694	Sierra Leone	011	Africa	Africa/Abidjan	SLE	8.521,-11.844
+SM	674	San Marino	039	Europe	Europe/Rome	SMR	43.944,12.459
+SN	686	Senegal	011	Africa	Africa/Abidjan	SEN	14.900,-14.599
+SO	706	Somalia	014	Africa	Africa/Nairobi	SOM	9.460,47.167
+SR	740	Suriname	005	South America	America/Paramaribo	SUR	4.217,-55.889
+SS	728	South Sudan	015	Africa	Africa/Juba	SSD	6.891,30.634
+ST	678	São Tomé and Príncipe	017	Africa	Africa/Sao_Tome	STP	0.820,7.002
+SV	222	El Salvador	013	North America	America/El_Salvador	SLV	13.669,-88.866
+SX	534	Sint Maarten	029	North America	America/Puerto_Rico	SXM	18.020,-63.050
+SY	760	Syria	145	Asia	Asia/Damascus	SYR	35.030,38.469
+SZ	748	Eswatini	018	Africa	Africa/Johannesburg	SWZ	-26.565,31.501
+TC	796	Turks and Caicos Islands	029	North America	America/Grand_Turk	TCA	21.450,-71.350
+TD	148	Chad	017	Africa	Africa/Ndjamena	TCD	15.943,18.943
+TF	260	French Southern Territories	014	Africa	Asia/Dubai,Indian/Maldives	ATF	-43.000,67.000
+TG	768	Togo	011	Africa	Africa/Abidjan	TGO	8.513,0.980
+TH	764	Thailand	035	Asia	Asia/Bangkok	THA	15.229,101.100
+TJ	762	Tajikistan	143	Asia	Asia/Dushanbe	TJK	38.814,71.479
+TK	772	Tokelau	061	Oceania	Pacific/Fakaofo	TKL	-9.000,-172.000
+TL	626	Timor-Leste	035	Asia	Asia/Dili	TLS	-8.580,126.000
+TM	795	Turkmenistan	143	Asia	Asia/Ashgabat	TKM	39.201,59.082
+TN	788	Tunisia	015	Africa	Africa/Tunis	TUN	34.356,9.754
+TO	776	Tonga	061	Oceania	Pacific/Tongatapu	TON	-18.985,-174.586
+TR	792	Türkiye	145	Asia	Europe/Istanbul	TUR	39.051,34.930
+TT	780	Trinidad and Tobago	029	North America	America/Puerto_Rico	TTO	10.701,-61.152
+TV	798	Tuvalu	061	Oceania	Pacific/Tarawa	TUV	-7.904,178.574
+TW	158	Taiwan	030	Asia	Asia/Taipei	TWN	23.686,120.897
+TZ	834	Tanzania	014	Africa	Africa/Nairobi	TZA	-6.307,34.854
+UA	804	Ukraine	151	Europe	Europe/Simferopol,Europe/Kyiv	UKR	48.927,31.478
+UG	800	Uganda	014	Africa	Africa/Nairobi	UGA	1.282,32.388
+UM	581	U.S. Minor Outlying Islands	057	Oceania	Pacific/Pago_Pago,Pacific/Tarawa	UMI	16.750,-169.520
+US	840	United States	021	North America	America/New_York,America/Detroit,America/Kentucky/Louisville,America/Kentucky/Monticello,America/Indiana/Indianapolis,America/Indiana/Vincennes,America/Indiana/Winamac,America/Indiana/Marengo,America/Indiana/Petersburg,America/Indiana/Vevay,America/Chicago,America/Indiana/Tell_City,America/Indiana/Knox,America/Menominee,America/North_Dakota/Center,America/North_Dakota/New_Salem,America/North_Dakota/Beulah,America/Denver,America/Boise,America/Phoenix,America/Los_Angeles,America/Anchorage,America/Juneau,America/Sitka,America/Metlakatla,America/Yakutat,America/Nome,America/Adak,Pacific/Honolulu	USA	39.450,-98.908
+UY	858	Uruguay	005	South America	America/Montevideo	URY	-32.863,-56.007
+UZ	860	Uzbekistan	143	Asia	Asia/Samarkand,Asia/Tashkent	UZB	41.772,63.146
+VA	336	Vatican City	039	Europe	Europe/Rome	VAT	41.908,12.447
+VC	670	Saint Vincent and the Grenadines	029	North America	America/Puerto_Rico	VCT	13.185,-61.229
+VE	862	Venezuela	005	South America	America/Caracas	VEN	7.674,-66.150
+VG	092	British Virgin Islands	029	North America	America/Puerto_Rico	VGB	18.200,-64.500
+VI	850	U.S. Virgin Islands	029	North America	America/Puerto_Rico	VIR	17.753,-64.735
+VN	704	Vietnam	035	Asia	Asia/Bangkok,Asia/Ho_Chi_Minh	VNM	16.803,106.993
+VU	548	Vanuatu	054	Oceania	Pacific/Efate	VUT	-16.651,168.022
+WF	876	Wallis and Futuna	061	Oceania	Pacific/Tarawa	WLF	-13.180,-176.120
+WS	882	Samoa	061	Oceania	Pacific/Apia	WSM	-13.492,-172.890
+XK	906	Kosovo	039	Europe		XKS	42.613,20.898
+YE	887	Yemen	145	Asia	Asia/Riyadh	YEM	15.341,47.908
+YT	175	Mayotte	014	Africa	Africa/Nairobi	MYT	-12.500,45.100
+ZA	710	South Africa	018	Africa	Africa/Johannesburg	ZAF	-29.046,25.063
+ZM	894	Zambia	014	Africa	Africa/Maputo	ZMB	-14.197,27.996
+ZW	716	Zimbabwe	014	Africa	Africa/Maputo	ZWE	-19.000,29.869

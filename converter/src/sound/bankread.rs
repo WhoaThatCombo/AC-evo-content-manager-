@@ -174,6 +174,8 @@ pub struct Bus {
     pub pre: Vec<Guid>,
     pub post: Vec<Guid>,
     pub volume: f32,
+    /// the volume block's second word: the event master's pitch (semitones; 0 on the game's banks)
+    pub pitch: f32,
     pub vcas: Vec<Guid>,
     pub max_inst: u32,
     pub steal: u32,
@@ -491,11 +493,11 @@ fn bus(list: [u8; 4], it: &Node, head: &[u8; 4]) -> Result<Bus> {
     let in_mode = r.u32()?;
     let pre = r.guids()?;
     let post = r.guids()?;
-    let volume = r.sub(|s| s.f32())?;
+    let (volume, pitch) = r.sub(|s| Ok((s.f32()?, s.f32().unwrap_or(0.0))))?;
     let vcas = r.guids()?;
     let max_inst = r.u32()?;
     let steal = r.u32()?;
-    Ok(Bus { list, id, output, out_mode, flags, in_mode, pre, post, volume, vcas, max_inst, steal, props: prps(it)? })
+    Ok(Bus { list, id, output, out_mode, flags, in_mode, pre, post, volume, pitch, vcas, max_inst, steal, props: prps(it)? })
 }
 
 /// Parse a compiled bank (with its samples).

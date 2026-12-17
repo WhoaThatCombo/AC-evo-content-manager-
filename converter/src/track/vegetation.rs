@@ -23,16 +23,23 @@
 //!   height ranges are less than 2.5 m apart and the lower one is at least
 //!   a quarter of the other's height or floats 1 m above its foot:
 //!   crossed cards, a crown above its trunk and stacked crown pieces
-//!   become one tree, the grass cards around its foot do not. A fragment longer
-//!   than 2.5 x its height and 12 m is a forest wall: trees every
-//!   0.6 x height (3..10 m) along it. A cluster wider than 1.3 x its height
-//!   and 10 m (merged neighbours) is re-cut on the same spacing.
+//!   become one tree, the grass cards around its foot do not. A fragment
+//!   wider than 2 m that is low (under a tenth of its width) or lies along
+//!   the ground (area-weighted |normal.y| over [`LYING`]: a ribbon draped
+//!   over a bank) is a ground sheet, not a plant. A fragment longer
+//!   than 2.5 x its height and 12 m is a forest wall: a tree per
+//!   0.6 x height (3..10 m) cell of its own footprint, at its bottom and
+//!   top there. A cluster wider than 1.3 x its height and 10 m (merged
+//!   neighbours) is re-cut on the same spacing; when none of its cards
+//!   reaches grass height (tufts chained over a slope) it stays grass.
 //! - **Ground.** A plant stands on the highest physics or upward-facing
 //!   drawn surface at most 1.5 m above the cluster's lowest point (so never
 //!   on a trunk or a crown), 0.12 m sunk; one whose footprint (trunk radius
 //!   0.8 m, bushes a quarter of their width) touches drivable ground
-//!   within [`ROAD_NEAR`] of an AI line, or a wall, is pushed away from it
-//!   in 1 m steps (up to 8 m) or dropped.
+//!   within [`ROAD_NEAR`] of an AI line (looked for from [`PROBE_UP`]
+//!   above the foot), a wall, or any ground within [`LINE_CLEAR`] of an AI
+//!   line, is pushed away from it in 1 m steps (up to 8 m) or dropped. A
+//!   tree's crown is narrowed to the free ground around it.
 //! - **Species** ([`pick`]): the catalogue entries of the plant's family
 //!   (tree from 4.5 m, bush from 1.0 m; lower cards are grass, replaced by
 //!   the carpet) scored on height (log ratio), crown width / height,
@@ -93,6 +100,9 @@ const SINK: f32 = 0.12;
 /// Drivable ground farther than this from every AI line does not keep
 /// plants away (ours).
 pub const ROAD_NEAR: f32 = 30.0;
+/// No plant stands (or reaches) within this distance (m) of an AI line
+/// point, on any ground.
+pub const LINE_CLEAR: f32 = 3.0;
 /// Tallest plant drawn (ours: stock tree heights reach p90 20..24 m;
 /// taller AC1 cards are forest walls on a slope).
 pub const MAX_HEIGHT: f32 = 30.0;
@@ -230,8 +240,34 @@ pub struct Plan {
     pub notes: Vec<String>,
 }
 
-/// Bins of a forest strip's height profile along its axis.
-const PROFILE: usize = 16;
+/// A fragment whose area-weighted |normal.y| is above this lies on the
+/// ground (ours: plant cards stand, crossed quads read about 0; a ribbon
+/// draped over a bank reads 0.9 and more).
+const LYING: f32 = 0.8;
+/// A card mesh stays drawn when at least this share of its card area is
+/// flat fragments (ground-hugging cards no plant replaces).
+const FLAT_KEEP: f32 = 0.5;
+
+/// A forest strip at least this tall (m) gets a row of seeds either side
+/// of its own, [`DEPTH_ROW`] spacings off.
+const DEEP_WALL: f32 = 12.0;
+const DEPTH_ROW: f32 = 0.9;
+
+/// Area-weighted |normal.y| at or below which a fragment's faces stand.
+const STANDING: f32 = 0.3;
+
+/// Height (m) above a plant's foot the road test looks down from. AC1
+/// card bottoms reach below a road deck onto the terrain under it, so a
+/// look from just above the foot missed Ebisu's road 2..3 m higher and
+/// left trunks standing in it (the car hit them every lap).
+const PROBE_UP: f32 = 4.0;
+
+/// How far (m) the free ground around a tree is looked for: its crown is
+/// narrowed to the room it has before a road.
+const CROWN_ROOM_CAP: f32 = 12.0;
+
+/// Cell edge (m) of a long fragment's footprint (`Fragment::cells`).
+const STRIP_CELL: f32 = 2.0;
 
 /// A connected piece of card geometry.
 #[derive(Clone, Debug)]
@@ -244,11 +280,14 @@ struct Fragment {
     /// area-weighted centroid (xz)
     c: [f32; 2],
     area: f32,
-    /// principal xz direction and extent along it
-    axis: [f32; 2],
+    /// xz bbox diagonal
     len: f32,
-    /// long fragments: (bottom, top) per bin along the axis
-    prof: Option<Box<[[f32; 2]; PROFILE]>>,
+    /// long fragments: their footprint, per STRIP_CELL xz cell the
+    /// vertices' mean x, z and lowest / highest y (a strip that bends along
+    /// a road is seeded where it is, not along its bbox diagonal)
+    cells: Option<Vec<[f32; 4]>>,
+    /// area-weighted |normal.y|: 0 a standing card, 1 lying on the ground
+    up: f32,
 }
 
 impl Fragment {
@@ -261,9 +300,16 @@ impl Fragment {
     fn strip(&self) -> bool {
         self.kind == CardKind::Foliage && self.height() >= 2.0 && self.len > (2.5 * self.height()).max(12.0)
     }
-    /// a sheet lying on the ground (forest floor, grass sheet), not a plant
+    /// a sheet lying on the ground (forest floor, grass sheet), not a plant:
+    /// low and wide, or wide and lying along the ground whatever the slope
+    /// adds to its height (Brands Hatch's `gras_brd_ext` ribbons along the
+    /// barrier bases, 6 m of fall over 50 m, became rows of trees)
+    /// The low-and-wide test needs the faces to lean too: a standing
+    /// forest ribbon 300 m long and 33 m tall is "low" for its length
+    /// (Brands Hatch's `treeline` walls right of the track were dropped and
+    /// left the ground bare where AC1 is all trees).
     fn flat(&self) -> bool {
-        self.width() > 2.0 && self.height() < (0.1 * self.width()).max(0.5)
+        self.width() > 2.0 && (self.up > LYING || self.height() < 0.5 || (self.height() < 0.1 * self.width() && self.up > STANDING))
     }
 }
 
@@ -304,14 +350,14 @@ fn fragments(scan: &Scan, mi: usize, kind: CardKind) -> Vec<Fragment> {
         union(&mut par, t[0], t[1]);
         union(&mut par, t[0], t[2]);
     }
-    // per root: bbox, area centroid, xz moments
+    // per root: bbox, area centroid, lean
     struct Acc {
         lo: [f32; 3],
         hi: [f32; 3],
         cx: f64,
         cz: f64,
         a: f64,
-        s: [f64; 6],
+        ny: f64,
     }
     let mut acc: BTreeMap<u32, Acc> = BTreeMap::new();
     for t in &tris {
@@ -321,56 +367,59 @@ fn fragments(scan: &Scan, mi: usize, kind: CardKind) -> Vec<Fragment> {
         let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
         let area = 0.5 * (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt() as f64;
-        let e = acc.entry(r).or_insert(Acc { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], cx: 0.0, cz: 0.0, a: 0.0, s: [0.0; 6] });
+        let e = acc.entry(r).or_insert(Acc { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], cx: 0.0, cz: 0.0, a: 0.0, ny: 0.0 });
         for v in [a, b, c] {
             for k in 0..3 {
                 e.lo[k] = e.lo[k].min(v[k]);
                 e.hi[k] = e.hi[k].max(v[k]);
             }
-            let (x, z) = (v[0] as f64, v[2] as f64);
-            e.s[0] += 1.0;
-            e.s[1] += x;
-            e.s[2] += z;
-            e.s[3] += x * x;
-            e.s[4] += z * z;
-            e.s[5] += x * z;
         }
         let w = area.max(1e-6);
         e.cx += w * (a[0] + b[0] + c[0]) as f64 / 3.0;
         e.cz += w * (a[2] + b[2] + c[2]) as f64 / 3.0;
         e.a += w;
+        e.ny += 0.5 * cr[1].abs() as f64;
     }
-    // a planar strip runs along one of its xz bbox diagonals: the one whose
-    // sign matches the x-z covariance of its vertices
     let mut out: Vec<(u32, Fragment)> = acc.into_iter().filter(|(_, e)| e.lo[0].is_finite()).map(|(root, e)| {
         let (ex, ez) = (e.hi[0] - e.lo[0], e.hi[2] - e.lo[2]);
-        let n = e.s[0].max(1.0);
-        let cov = e.s[5] / n - (e.s[1] / n) * (e.s[2] / n);
         let len = (ex * ex + ez * ez).sqrt();
-        let axis = if len > 1e-3 { [ex / len, if cov >= 0.0 { ez / len } else { -ez / len }] } else { [1.0, 0.0] };
-        (root, Fragment { mesh: mi, material: m.material, kind, lo: e.lo, hi: e.hi, c: [(e.cx / e.a) as f32, (e.cz / e.a) as f32], area: e.a as f32, axis, len, prof: None })
+        (root, Fragment { mesh: mi, material: m.material, kind, lo: e.lo, hi: e.hi, c: [(e.cx / e.a) as f32, (e.cz / e.a) as f32], area: e.a as f32, len, cells: None, up: (e.ny / e.a.max(1e-6)).min(1.0) as f32 })
     }).collect();
-    // height profiles of the long ones (forest walls on a slope)
+    // footprints of the long ones (forest walls on a slope, bending ones)
     let long: FxHashMap<u32, usize> = out.iter().enumerate().filter(|(_, (_, f))| f.len > 12.0 && f.height() >= 2.0).map(|(i, (r, _))| (*r, i)).collect();
     if !long.is_empty() {
-        let mut profs: FxHashMap<usize, [[f32; 2]; PROFILE]> = FxHashMap::default();
+        // (fragment, cell) -> (sum x, sum z, n, lo y, hi y)
+        let mut cells: FxHashMap<(usize, i32, i32), (f64, f64, f64, f32, f32)> = FxHashMap::default();
         for t in &tris {
             let r = find(&mut par, t[0]);
             let Some(&i) = long.get(&r) else { continue };
-            let f = &out[i].1;
-            // the axis runs from the corner its direction starts at
-            let start = [if f.axis[0] >= 0.0 { f.lo[0] } else { f.hi[0] }, if f.axis[1] >= 0.0 { f.lo[2] } else { f.hi[2] }];
-            let pr = profs.entry(i).or_insert([[f32::INFINITY, f32::NEG_INFINITY]; PROFILE]);
-            for &vi in t {
-                let v = pos[vi as usize];
-                let u = ((v[0] - start[0]) * f.axis[0] + (v[2] - start[1]) * f.axis[1]) / f.len.max(1e-3);
-                let b = ((u * PROFILE as f32) as isize).clamp(0, PROFILE as isize - 1) as usize;
-                pr[b][0] = pr[b][0].min(v[1]);
-                pr[b][1] = pr[b][1].max(v[1]);
+            let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
+            // sampled every STRIP_CELL / 2 at most (a 30 m treeline quad has
+            // only four corners), its whole height wherever it stands
+            let edge = |p: [f32; 3], q: [f32; 3]| (p[0] - q[0]).hypot(p[2] - q[2]).max((p[1] - q[1]).abs());
+            let n = ((edge(a, b).max(edge(b, c)).max(edge(a, c)) / (0.5 * STRIP_CELL)).ceil() as usize).clamp(1, 64);
+            let pts = (0..=n).flat_map(|i| (0..=n - i).map(move |j| (i, j))).map(|(i, j)| {
+                let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                let w = 1.0 - u - v;
+                [a[0] * w + b[0] * u + c[0] * v, a[1] * w + b[1] * u + c[1] * v, a[2] * w + b[2] * u + c[2] * v]
+            });
+            for v in pts {
+                let k = (i, (v[0] / STRIP_CELL).floor() as i32, (v[2] / STRIP_CELL).floor() as i32);
+                let e = cells.entry(k).or_insert((0.0, 0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY));
+                e.0 += v[0] as f64;
+                e.1 += v[2] as f64;
+                e.2 += 1.0;
+                e.3 = e.3.min(v[1]);
+                e.4 = e.4.max(v[1]);
             }
         }
-        for (i, p) in profs {
-            out[i].1.prof = Some(Box::new(p));
+        let mut per: FxHashMap<usize, Vec<[f32; 4]>> = FxHashMap::default();
+        for ((i, _, _), (sx, sz, n, lo, hi)) in cells {
+            per.entry(i).or_default().push([(sx / n) as f32, (sz / n) as f32, lo, hi]);
+        }
+        for (i, mut v) in per {
+            v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+            out[i].1.cells = Some(v);
         }
     }
     out.into_iter().map(|(_, f)| f).collect()
@@ -388,6 +437,10 @@ struct Seed {
     hints: String,
     csp: bool,
     yaw: Option<f32>,
+    /// a carpet of grass cards (every card lower than GRASS_MAX, spread
+    /// wider than it rises): grass whatever height the slope under it
+    /// adds to the cluster
+    carpet: bool,
 }
 
 /// What the species pick knows about one AC1 plant.
@@ -399,7 +452,14 @@ pub struct Feat {
     pub conifer: Option<bool>,
     pub palm: bool,
     pub dead: bool,
+    pub hedge: bool,
+    /// a tree kind named in the source's hints and found in species names
+    pub genus: Option<&'static str>,
 }
+
+/// Tree kinds matched by name between AC1 hints and stock species
+/// ("plane" and "fir" left out: AC1 names flat planes and "first" so).
+const GENERA: [&str; 12] = ["cypress", "spruce", "pine", "birch", "beech", "oak", "poplar", "maple", "willow", "palm", "olive", "larch"];
 
 impl Feat {
     fn from_hints(height: f32, width: f32, colour: [f32; 3], hints: &str) -> Feat {
@@ -412,8 +472,12 @@ impl Feat {
         } else {
             None
         };
-        Feat { height, ratio: width / height.max(0.1), colour, conifer, palm: any(&["palm"]), dead: any(&["dead", "dry_tree", "deadtree"]) }
+        Feat { height, ratio: width / height.max(0.1), colour, conifer, palm: any(&["palm"]), dead: any(&["dead", "dry_tree", "deadtree"]), hedge: any(&["hedge", "siepe"]), genus: GENERA.iter().find(|g| h.contains(*g)).copied() }
     }
+}
+
+fn fmt3(c: [f32; 3]) -> String {
+    format!("{:.3},{:.3},{:.3}", c[0], c[1], c[2])
 }
 
 fn chroma(c: [f32; 3]) -> ([f32; 3], f32) {
@@ -427,19 +491,35 @@ pub fn score(f: &Feat, s: &super::vegcat::Species, climate: [f32; 4]) -> f32 {
     v += 1.0 * (f.ratio - s.ratio()).abs().min(1.5);
     let (ca, la) = chroma(f.colour);
     let (cb, lb) = chroma(s.colour);
-    v += 2.0 * ((ca[0] - cb[0]).abs() + (ca[1] - cb[1]).abs() + (ca[2] - cb[2]).abs()) + 0.4 * (la.max(1e-3) / lb.max(1e-3)).ln().abs().min(2.0);
+    // lightness counts: Imola's bright broadleaf cards took the darkest
+    // species when only the hue was weighed
+    v += 2.0 * ((ca[0] - cb[0]).abs() + (ca[1] - cb[1]).abs() + (ca[2] - cb[2]).abs()) + 1.0 * (la.max(1e-3) / lb.max(1e-3)).ln().abs().min(2.0);
     let cw: f32 = climate.iter().sum::<f32>().max(1e-3);
     let fit = (0..4).map(|i| climate[i] * s.climate[i]).sum::<f32>() / cw;
     v += 1.5 * (1.0 - fit);
-    if let Some(c) = f.conifer {
-        if c != s.conifer {
-            v += 1.5;
-        }
+    // the same tree kind by name: Imola's "it_pines" are umbrella pines,
+    // which the catalogue (rightly) does not count as conifers
+    let same_genus = f.genus.is_some_and(|g| s.name.to_lowercase().contains(g));
+    if same_genus {
+        v -= 1.0;
+    }
+    match f.conifer {
+        _ if same_genus => {}
+        Some(c) if c != s.conifer => v += 1.5,
+        // unnamed: a crown wider than half its height is not a conifer
+        // (Imola's trees_new2 became spruces and cypresses)
+        None if s.conifer && f.ratio > 0.5 => v += 1.0,
+        _ => {}
     }
     if f.palm != s.palm {
         v += 3.0;
     }
     if f.dead != s.dead {
+        v += 3.0;
+    }
+    // a clipped hedge is a box: on dune scrub it read as crates (Zandvoort
+    // took 8,367 of them)
+    if f.hedge != s.hedge {
         v += 3.0;
     }
     v
@@ -520,12 +600,17 @@ pub fn plan(inp: &Inputs) -> Plan {
     let colours = material_colours(scan, &mats);
     // dev: ACECONV_VEG_FRAGS=<file> lists every fragment
     if let Ok(f) = std::env::var("ACECONV_VEG_FRAGS") {
-        let mut rows = vec!["mesh\tmaterial\tlo_x\tlo_y\tlo_z\thi_x\thi_y\thi_z\tarea\tlen\tstrip\tflat".to_string()];
+        let mut rows = vec!["mesh\tmaterial\tlo_x\tlo_y\tlo_z\thi_x\thi_y\thi_z\tarea\tlen\tstrip\tflat\tup".to_string()];
         for fr in &frs {
-            rows.push(format!("{}\t{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}\t{}", fr.mesh, scan.material(fr.material).name,
-                fr.lo[0], fr.lo[1], fr.lo[2], fr.hi[0], fr.hi[1], fr.hi[2], fr.area, fr.len, fr.strip() as u8, fr.flat() as u8));
+            rows.push(format!("{}\t{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}\t{}\t{:.2}", fr.mesh, scan.material(fr.material).name,
+                fr.lo[0], fr.lo[1], fr.lo[2], fr.hi[0], fr.hi[1], fr.hi[2], fr.area, fr.len, fr.strip() as u8, fr.flat() as u8, fr.up));
         }
-        let _ = std::fs::write(f, rows.join("\n"));
+        let _ = std::fs::write(&f, rows.join("\n"));
+        // and the footprint cells of the long ones (x, z, lo y, hi y)
+        let cells: Vec<String> = frs.iter().filter_map(|fr| fr.cells.as_ref().map(|c| (fr, c)))
+            .flat_map(|(fr, c)| c.iter().map(move |k| format!("{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}", fr.mesh, scan.material(fr.material).name, k[0], k[1], k[2], k[3])))
+            .collect();
+        let _ = std::fs::write(format!("{f}.cells"), cells.join("\n"));
     }
     let hint_of = |g: usize| -> String {
         let m = scan.material(g);
@@ -589,20 +674,57 @@ pub fn plan(inp: &Inputs) -> Plan {
             continue;
         }
         strips += 1;
+        let Some(cells) = f.cells.as_ref() else { continue };
+        // the footprint cells merged on half the spacing of the wall's
+        // height, then thinned to one seed per spacing (a grid of the full
+        // spacing seeded diagonal strips 1.4 x denser than straight ones):
+        // where the strip is, at its own bottom and top there
         let s = spacing(f.height());
-        let n = (f.len / s).floor().max(1.0) as usize;
-        let mid = [(f.lo[0] + f.hi[0]) * 0.5, (f.lo[2] + f.hi[2]) * 0.5];
-        let ax = f.axis;
-        for k in 0..n {
-            let u = (k as f32 + 0.5) / n as f32;
-            let (x, z) = (mid[0] + ax[0] * (u - 0.5) * f.len, mid[1] + ax[1] * (u - 0.5) * f.len);
-            // the wall's own bottom and top at this point
-            let (bottom, top) = f.prof.as_ref().and_then(|p| {
-                let b = ((u * PROFILE as f32) as usize).min(PROFILE - 1);
-                (p[b][0].is_finite()).then_some((p[b][0], p[b][1]))
-            }).unwrap_or((f.lo[1], f.hi[1]));
+        let mut groups: BTreeMap<(i32, i32), (f32, f32, f32, f32, f32)> = BTreeMap::new();
+        for c in cells {
+            let e = groups.entry(((c[0] / (0.5 * s)).floor() as i32, (c[1] / (0.5 * s)).floor() as i32)).or_insert((0.0, 0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY));
+            e.0 += c[0];
+            e.1 += c[1];
+            e.2 += 1.0;
+            e.3 = e.3.min(c[2]);
+            e.4 = e.4.max(c[3]);
+        }
+        let mut kept: Vec<[f32; 2]> = Vec::new();
+        let mut row: Vec<(f32, f32, f32, f32)> = Vec::new();
+        for (sx, sz, n, bottom, top) in groups.into_values() {
+            let (x, z) = (sx / n, sz / n);
+            if kept.iter().any(|k| (k[0] - x).hypot(k[1] - z) < 0.9 * s) {
+                continue;
+            }
+            kept.push([x, z]);
+            row.push((x, z, bottom, top));
+        }
+        // a forest wall stands for the wood behind it: a row of 3D crowns
+        // along it left bare ground between Brands Hatch's concentric
+        // walls, which AC1's tall cards hid. Rows either side, across the
+        // wall's run there.
+        let mut extra: Vec<(f32, f32, f32, f32)> = Vec::new();
+        if f.height() >= DEEP_WALL && row.len() >= 2 {
+            for &(x, z, bottom, top) in &row {
+                // the run: the nearest other seed's direction
+                let Some(&(nx, nz, _, _)) = row.iter().filter(|q| (q.0, q.1) != (x, z)).min_by(|a, b| {
+                    let d = |q: &&(f32, f32, f32, f32)| (q.0 - x).powi(2) + (q.1 - z).powi(2);
+                    d(a).total_cmp(&d(b))
+                }) else { continue };
+                let l = (nx - x).hypot(nz - z).max(1e-3);
+                let (px, pz) = (-(nz - z) / l, (nx - x) / l);
+                for side in [-1.0f32, 1.0] {
+                    let (ex, ez) = (x + side * px * DEPTH_ROW * s, z + side * pz * DEPTH_ROW * s);
+                    if kept.iter().chain(extra.iter().map(|e| [e.0, e.1]).collect::<Vec<_>>().iter()).any(|k| (k[0] - ex).hypot(k[1] - ez) < 0.9 * s) {
+                        continue;
+                    }
+                    extra.push((ex, ez, bottom, top));
+                }
+            }
+        }
+        for (x, z, bottom, top) in row.into_iter().chain(extra) {
             // a wall tells nothing of crown shapes: a neutral width / height
-            seeds.push((Seed { x, z, bottom, top, width: 0.6 * (top - bottom), colour: colours[&f.material], hints: hint_of(f.material), csp: false, yaw: None }, vec![i]));
+            seeds.push((Seed { x, z, bottom, top, width: 0.6 * (top - bottom), colour: colours[&f.material], hints: hint_of(f.material), csp: false, yaw: None, carpet: false }, vec![i]));
         }
     }
     for members in clusters.values() {
@@ -642,6 +764,11 @@ pub fn plan(inp: &Inputs) -> Plan {
         let h = hi[1] - lo[1];
         let w = (hi[0] - lo[0]).max(hi[2] - lo[2]);
         let ms: Vec<usize> = members.iter().map(|&m| m as usize).collect();
+        // grass tufts chained across a bank: no card reaches GRASS_MAX,
+        // the cluster's height is the slope (Brands Hatch's `bushes` tufts,
+        // 0.18 m each, made 1..4 m "bushes" over the Paddock Hill banks)
+        let tallest = ms.iter().map(|&m| frs[m].height()).fold(0.0f32, f32::max);
+        let carpet = tallest < GRASS_MAX && ms.len() >= 3 && w > h;
         if w > (1.3 * h).max(10.0) {
             // merged neighbours (a dense stand): re-cut on the spacing
             let s = spacing(h);
@@ -654,10 +781,10 @@ pub fn plan(inp: &Inputs) -> Plan {
                 e.2 = e.2.max(f.hi[1]);
             }
             for (c, b, t) in cells.into_values() {
-                seeds.push((Seed { x: c[0], z: c[1], bottom: b, top: t, width: 0.6 * (t - b), colour, hints: hints.clone(), csp: false, yaw: None }, ms.clone()));
+                seeds.push((Seed { x: c[0], z: c[1], bottom: b, top: t, width: 0.6 * (t - b), colour, hints: hints.clone(), csp: false, yaw: None, carpet }, ms.clone()));
             }
         } else {
-            seeds.push((Seed { x: (cx / a) as f32, z: (cz / a) as f32, bottom: lo[1], top: hi[1], width: w, colour, hints, csp: false, yaw: None }, ms));
+            seeds.push((Seed { x: (cx / a) as f32, z: (cz / a) as f32, bottom: lo[1], top: hi[1], width: w, colour, hints, csp: false, yaw: None, carpet }, ms));
         }
     }
     let card_seeds = seeds.len();
@@ -678,7 +805,7 @@ pub fn plan(inp: &Inputs) -> Plan {
         seeds.retain(|(s, _)| !cleared(s.x, s.z));
         out.report.push(format!("  vegetation: {} CSP list(s), {} trees; they clear {} card plants", lists.lists, lists.trees.len(), before - seeds.len()));
         for t in &lists.trees {
-            seeds.push((Seed { x: t.pos[0], z: t.pos[2], bottom: t.pos[1], top: t.pos[1] + t.height, width: t.width, colour: t.colour, hints: t.model.clone(), csp: true, yaw: Some(t.yaw) }, Vec::new()));
+            seeds.push((Seed { x: t.pos[0], z: t.pos[2], bottom: t.pos[1], top: t.pos[1] + t.height, width: t.width, colour: t.colour, hints: t.model.clone(), csp: true, yaw: Some(t.yaw), carpet: false }, Vec::new()));
         }
     }
     // ---- drawn ground near the plants (the soil outside the physics area)
@@ -715,6 +842,10 @@ pub fn plan(inp: &Inputs) -> Plan {
             // track left on the default ROAD key (glensheil), not a road
             (h.drivable && inp.lines.dist(x, z, ROAD_NEAR + 1.0) <= ROAD_NEAR) || w
         }).unwrap_or(false)
+            // AC1 cards are drive-through, stock plants are not: none on
+            // the line the cars take, whatever the ground (Ebisu's apexes
+            // cut across grass under AC1 tree cards)
+            || inp.lines.dist(x, z, LINE_CLEAR + 1.0) < LINE_CLEAR
     };
     let soil_at = |x: f32, look: f32, z: f32| -> Option<f32> {
         let a = g.below(x, look, z).map(|h| h.y);
@@ -729,6 +860,9 @@ pub fn plan(inp: &Inputs) -> Plan {
         pos: [f32; 3],
         height: f32,
         width: f32,
+        /// free ground around the foot before a road or wall (m, capped):
+        /// how far a crown may reach
+        room: f32,
     }
     let placed: Vec<Result<Placed, bool>> = seeds.par_iter().enumerate().map(|(si, (s, _))| {
         let look = if s.csp { s.bottom + 3.0 } else { s.bottom + 1.5 };
@@ -747,7 +881,7 @@ pub fn plan(inp: &Inputs) -> Plan {
             let mut hit = false;
             for k in 0..7 {
                 let (ox, oz) = if k == 0 { (0.0, 0.0) } else { let a = k as f32 * std::f32::consts::TAU / 6.0; (a.cos() * r, a.sin() * r) };
-                if bad(x + ox, y + 1.5, z + oz) {
+                if bad(x + ox, y + PROBE_UP, z + oz) {
                     hit = true;
                     away[0] -= ox;
                     away[1] -= oz;
@@ -782,7 +916,19 @@ pub fn plan(inp: &Inputs) -> Plan {
         if !ok {
             return Err(true);
         }
-        Ok(Placed { seed: si, pos: [x, soil, z], height, width: s.width.max(0.5) })
+        let mut room = CROWN_ROOM_CAP;
+        if height >= TREE_MIN {
+            'r: for r in 1..=CROWN_ROOM_CAP as usize {
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::TAU / 8.0;
+                    if bad(x + a.cos() * r as f32, soil + PROBE_UP, z + a.sin() * r as f32) {
+                        room = r as f32 - 0.5;
+                        break 'r;
+                    }
+                }
+            }
+        }
+        Ok(Placed { seed: si, pos: [x, soil, z], height, width: s.width.max(0.5), room })
     }).collect();
     let dropped_road = placed.iter().filter(|p| matches!(p, Err(true))).count();
     let too_low = placed.iter().filter(|p| matches!(p, Err(false))).count();
@@ -813,7 +959,7 @@ pub fn plan(inp: &Inputs) -> Plan {
     let mut wants: Vec<Want> = Vec::new();
     for p in placed.into_iter().flatten() {
         let (s, members) = &seeds[p.seed];
-        let fam = if p.height < GRASS_MAX && !s.csp {
+        let fam = if (p.height < GRASS_MAX || s.carpet) && !s.csp {
             grass_cards += 1;
             if inp.grass_on {
                 for &m in members {
@@ -846,6 +992,10 @@ pub fn plan(inp: &Inputs) -> Plan {
         palette.insert(fam, v.iter().take(palette_size(fam)).map(|x| x.0).collect());
     }
     let mut plants: Vec<Plant> = Vec::new();
+    let mut narrowed = 0usize;
+    // dev: ACECONV_VEG_PLANTS=<file> lists every placed plant and its seed
+    let dump_to = std::env::var("ACECONV_VEG_PLANTS").ok();
+    let mut dump = dump_to.as_ref().map(|_| vec!["x\ty\tz\theight\twidth\tfamily\tcarpet\tmembers\tmaterials\tseed_h\tspecies\tcrown\troom\tcolour\tspecies_colour".to_string()]);
     for w in wants {
         let Want { p, fam, f, h, dist } = w;
         let (s, members) = &seeds[p.seed];
@@ -855,12 +1005,27 @@ pub fn plan(inp: &Inputs) -> Plan {
         };
         let spc = &inp.cat.species[sp];
         let k = (p.height / spc.height).clamp(0.5, 2.5);
-        let wk = (p.width / spc.width / k).clamp(0.8, 1.25);
+        let mut wk = (p.width / spc.width / k).clamp(0.8, 1.25);
+        // a crown does not reach over the road: a 3D crown is solid where
+        // the AC1 crossed cards of the same width were see-through at the
+        // edges (Brands Hatch's straights closed into tunnels)
+        if fam == Family::Tree {
+            let half = 0.5 * spc.width * k * wk;
+            let allowed = p.room.max(1.5);
+            if half > allowed {
+                wk = (wk * allowed / half).max(0.3);
+                narrowed += 1;
+            }
+        }
         let j = |b: u64| 1.0 + ((super::bakes::unit_of(h.rotate_left(b as u32)) - 0.5) * 0.08);
         let card = spc.family == Family::Impostor;
         let yaw = if card { 0.0 } else { s.yaw.unwrap_or_else(|| super::bakes::unit_of(h.rotate_left(17)) * 360.0 - 180.0) };
         let scale = if card { [k; 3] } else { [k * wk * j(5), k, k * wk * j(11)] };
         let wk = if card { 1.0 } else { wk };
+        if let Some(d) = dump.as_mut() {
+            let mats: std::collections::BTreeSet<&str> = members.iter().map(|&m| scan.material(frs[m].material).name.as_str()).collect();
+            d.push(format!("{:.1}\t{:.1}\t{:.1}\t{:.2}\t{:.2}\t{:?}\t{}\t{}\t{}\t{:.2}\t{}\t{:.2}\t{:.1}\t{}\t{}", p.pos[0], p.pos[1], p.pos[2], p.height, p.width, fam, s.carpet, members.len(), mats.into_iter().collect::<Vec<_>>().join(","), s.top - s.bottom, spc.name, spc.width * k * wk, p.room, fmt3(s.colour), fmt3(spc.colour)));
+        }
         plants.push(Plant {
             species: sp, pos: [p.pos[0], p.pos[1] - SINK, p.pos[2]], yaw, scale,
             height: spc.height * k, width: spc.width * k * wk, csp: s.csp, dist,
@@ -869,13 +1034,20 @@ pub fn plan(inp: &Inputs) -> Plan {
             used_meshes[frs[m].mesh] = true;
         }
     }
-    // ---- drop the replaced cards (meshes with flat fragments stay)
-    let mut flat_mesh = vec![false; scan.meshes.len()];
+    if let (Some(f), Some(d)) = (dump_to, dump) {
+        let _ = std::fs::write(f, d.join("\n"));
+    }
+    // ---- drop the replaced cards (meshes mostly of flat fragments stay:
+    // one lying leaf in a mesh kept all of Ebisu's 580 000 m2 of tree
+    // cards drawn among the plants replacing them)
+    let mut flat_area = vec![(0f32, 0f32); scan.meshes.len()];
     for f in &frs {
+        flat_area[f.mesh].1 += f.area;
         if f.flat() {
-            flat_mesh[f.mesh] = true;
+            flat_area[f.mesh].0 += f.area;
         }
     }
+    let flat_mesh: Vec<bool> = flat_area.iter().map(|&(fl, all)| all > 0.0 && fl >= FLAT_KEEP * all).collect();
     let mut dropped = 0usize;
     for (i, u) in used_meshes.iter().enumerate() {
         if *u && !flat_mesh[i] {
@@ -899,9 +1071,9 @@ pub fn plan(inp: &Inputs) -> Plan {
         out.notes.push(format!("vegetation: {total} plants, the {PLANT_CAP} nearest the track kept"));
     }
     let count = |f: Family| plants.iter().filter(|p| inp.cat.species[p.species].family == f).count();
-    out.report.push(format!("  vegetation: {} card meshes ({} far copies), {} fragments ({} forest strips), {} card plants; {} trees, {} bushes, {} impostors; {} card meshes not drawn; {} grass cards{}; {} too low, {} could not be moved off the road ({} wall samples), {} without a species; {:.1} s",
+    out.report.push(format!("  vegetation: {} card meshes ({} far copies), {} fragments ({} forest strips), {} card plants; {} trees, {} bushes, {} impostors; {} card meshes not drawn; {} grass cards{}; {} too low, {} could not be moved off the road ({} wall samples), {} crowns narrowed off a road, {} without a species; {:.1} s",
         near.len(), far.len(), nf, strips, card_seeds, count(Family::Tree), count(Family::Bush), count(Family::Impostor), dropped, grass_cards,
-        if inp.grass_on { " (left to the carpet)" } else { " kept" }, too_low, dropped_road, wall_hits.load(std::sync::atomic::Ordering::Relaxed), no_species, t0.elapsed().as_secs_f64()));
+        if inp.grass_on { " (left to the carpet)" } else { " kept" }, too_low, dropped_road, wall_hits.load(std::sync::atomic::Ordering::Relaxed), narrowed, no_species, t0.elapsed().as_secs_f64()));
     let mut mix: BTreeMap<&str, usize> = BTreeMap::new();
     for p in &plants {
         *mix.entry(inp.cat.species[p.species].name.as_str()).or_default() += 1;
@@ -1043,7 +1215,7 @@ mod tests {
 
     fn sp(name: &str, fam: Family, h: f32, w: f32, col: [f32; 3]) -> Species {
         Species { path: format!("x\\{name}.mesh"), name: name.into(), family: fam, height: h, width: w, lod_out: 1200.0, colour: col,
-            conifer: name.contains("spruce"), palm: name.contains("palm"), dead: false, climate: super::super::vegcat::affinity(name) }
+            conifer: name.contains("spruce") || name.contains("cypress"), palm: name.contains("palm"), dead: false, hedge: name.contains("hedge"), climate: super::super::vegcat::affinity(name) }
     }
 
     #[test]
@@ -1052,14 +1224,47 @@ mod tests {
             sp("beech", Family::Tree, 12.0, 9.0, [0.06, 0.1, 0.03]),
             sp("spruce", Family::Tree, 21.0, 7.0, [0.04, 0.07, 0.04]),
             sp("palm", Family::Tree, 15.0, 8.0, [0.08, 0.1, 0.04]),
+            sp("stonepine", Family::Tree, 20.0, 16.0, [0.13, 0.11, 0.07]),
+            sp("laguna_cypress", Family::Tree, 10.0, 9.4, [0.044, 0.041, 0.025]),
         ]);
         let temperate = super::super::vegcat::climate_of(51.0, true);
         let tall_narrow = Feat::from_hints(20.0, 6.0, [0.04, 0.07, 0.04], "trees1 trees.dds");
         assert_eq!(cat.species[pick(&cat, Family::Tree, &tall_narrow, temperate, 0).unwrap()].name, "spruce");
+        // unnamed, round and bright: not the spruce even where the climate leans to it
+        let bright = Feat::from_hints(14.0, 10.0, [0.12, 0.16, 0.05], "trees_new2");
+        assert_eq!(cat.species[pick(&cat, Family::Tree, &bright, super::super::vegcat::climate_of(64.0, true), 0).unwrap()].name, "beech");
+        // a named pine takes a pine, though the catalogue's umbrella pines are not conifers
+        let it_pine = Feat::from_hints(14.0, 10.0, [0.06, 0.07, 0.03], "it_pines");
+        assert_eq!(cat.species[pick(&cat, Family::Tree, &it_pine, super::super::vegcat::climate_of(44.0, true), 0).unwrap()].name, "stonepine");
         let round = Feat::from_hints(11.0, 9.0, [0.06, 0.1, 0.03], "leaves");
         assert_eq!(cat.species[pick(&cat, Family::Tree, &round, temperate, 0).unwrap()].name, "beech");
         let palm = Feat::from_hints(10.0, 9.0, [0.08, 0.1, 0.04], "curly_palm_chq.bin");
         assert_eq!(cat.species[pick(&cat, Family::Tree, &palm, super::super::vegcat::climate_of(3.0, true), 0).unwrap()].name, "palm");
+    }
+
+    #[test]
+    fn hedges_only_for_hedges() {
+        // a hedge that fits the scrub's shape and colour best still loses to
+        // a shrub unless the AC1 plant is named a hedge
+        let cat = super::super::vegcat::from_species(vec![
+            sp("hedge_tall", Family::Bush, 2.0, 2.0, [0.05, 0.08, 0.03]),
+            sp("shrub", Family::Bush, 1.5, 2.5, [0.07, 0.08, 0.04]),
+        ]);
+        let temperate = super::super::vegcat::climate_of(52.0, true);
+        let scrub = Feat::from_hints(2.0, 2.0, [0.05, 0.08, 0.03], "dune_grass bush");
+        assert_eq!(cat.species[pick(&cat, Family::Bush, &scrub, temperate, 0).unwrap()].name, "shrub");
+        let hedge = Feat::from_hints(2.0, 2.0, [0.05, 0.08, 0.03], "hedge_01");
+        assert_eq!(cat.species[pick(&cat, Family::Bush, &hedge, temperate, 0).unwrap()].name, "hedge_tall");
+    }
+
+    #[test]
+    fn a_ribbon_on_a_bank_is_flat() {
+        let f = |up: f32| Fragment { mesh: 0, material: 0, kind: CardKind::Foliage, lo: [0.0, 0.0, 0.0], hi: [48.0, 6.2, 20.0], c: [24.0, 10.0], area: 130.0, len: 52.0, cells: None, up };
+        assert!(f(0.95).flat());
+        assert!(!f(0.1).flat() && f(0.1).strip());
+        // a standing forest wall, long for its height
+        let wall = Fragment { mesh: 0, material: 0, kind: CardKind::Foliage, lo: [0.0, 1.0, 0.0], hi: [230.0, 34.0, 330.0], c: [115.0, 165.0], area: 10229.0, len: 341.0, cells: None, up: 0.0 };
+        assert!(!wall.flat() && wall.strip());
     }
 
     #[test]

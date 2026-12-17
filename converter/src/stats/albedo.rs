@@ -8,7 +8,8 @@
 //! SpatMap or Splatmap_Constant, sum or multiply mode, then the Detail
 //! multiplier). Classes by material name (ours, the same rule for stock and
 //! converted tracks): road (the DynamicTrack shader, asph / tarmac / road),
-//! kerb, grass (grass / terrain / gravel / sand / dirt), tree (tree / leaf /
+//! kerb, grass (grass / lawn, then terrain / ground), sand (gravel / sand /
+//! dirt / soil, unless the name says grass), tree (tree / leaf /
 //! bush / branch / pine), building (build / wall / house / stand / pit /
 //! concrete / brick / roof), other.
 //!
@@ -196,7 +197,14 @@ pub fn class_of(name: &str, shader: &str) -> &'static str {
         "road"
     } else if any(&["tree", "leaf", "leaves", "bush", "branch", "pine", "foliage", "forest", "birch", "cedar", "populus"]) {
         "tree"
-    } else if any(&["grass", "terrain", "gravel", "sand", "dirt", "soil", "lawn", "ground"]) {
+    } else if any(&["grass", "lawn"]) {
+        "grass"
+    } else if any(&["gravel", "sand", "dirt", "soil"]) {
+        // a class of its own: stock gravel traps sit near 0.24, grass near
+        // 0.17 (one class, the grass fit lifted converted traps with the
+        // grass: Brands Hatch's trap went pale, 0.30 against 0.12 stock)
+        "sand"
+    } else if any(&["terrain", "ground"]) {
         "grass"
     } else if any(&["build", "wall", "house", "stand", "pit", "concrete", "brick", "roof", "tower", "garage"]) {
         "building"
@@ -427,6 +435,9 @@ mod tests {
         assert!((a[0] - 0.2).abs() < 0.01, "{a:?}");
         assert_eq!(class_of("asph4", "DynamicTrack"), "road");
         assert_eq!(class_of("curb-grass", "DefaultMaterial"), "kerb");
+        assert_eq!(class_of("mi_watkins_terrain_sand", "UberBiplanarMaterial"), "sand");
+        assert_eq!(class_of("grass_dirt", "UberMaterial"), "grass");
+        assert_eq!(class_of("grass_ext", "DynamicTrackMultilayer"), "grass");
     }
 }
 

@@ -190,6 +190,11 @@ fn sized(img: Image, cap: u32) -> Image {
     if (w, h) != (img.w, img.h) { resample(&img, w, h) } else { img }
 }
 
+/// Rec. 709 luma of a linear colour.
+fn lum3(c: &[f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
 /// Mean colour of an image (linear for sRGB images), alpha-weighted.
 fn image_mean(img: &Image, srgb_: bool) -> [f32; 3] {
     let l = lut();
@@ -375,10 +380,16 @@ impl Textures {
                     let rem = if b.remainder { (1.0 - all).max(0.0) } else { 0.0 };
                     let wb = (1.0 - mk).clamp(0.0, 1.0);
                     let s = mk.max(1.0);
-                    // what EVO's covered region multiplies D' by: the written
-                    // (normalised) layers' level x the Detail multiplier
-                    let evo: f32 = b.kept.iter().map(|(ch, _, n)| m[*ch] / s * n).sum::<f32>() * b.detail_mult;
                     for c in 0..3 {
+                        // what EVO's covered region multiplies D' by, per
+                        // channel: the written layers' mean colour (each
+                        // layer keeps its own colour, scaled by its gain) x
+                        // the Detail multiplier. Per channel, not by luma:
+                        // the layer already carries the detail's colour, so
+                        // a luma-only divisor put that colour into D' a
+                        // second time (Brands Hatch grass, whose detail is
+                        // green, came out lime; its sand detail, orange)
+                        let evo: f32 = b.kept.iter().map(|(ch, mean, n)| m[*ch] / s * (mean[c] * n / lum3(mean).max(1e-3)).min(1.0)).sum::<f32>() * b.detail_mult;
                         let k: f32 = b.kept.iter().map(|(ch, mean, _)| m[*ch] * mean[c]).sum();
                         let bb: f32 = b.baked.iter().map(|(ch, col)| m[*ch] * col[c]).sum::<f32>() + rem;
                         let cover = if b.kept.is_empty() { 0.0 } else { b.magic * (k + bb) / evo.max(1e-3) };

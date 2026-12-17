@@ -37,6 +37,24 @@ pub struct Ac1Bank {
 }
 
 pub const FORMAT: u32 = 0x50;
+/// The older layout (FMOD Studio 1.07; two AC1 cars ship it): docs/FMOD_BANK.md, "0x38 banks".
+pub const FORMAT_OLD: u32 = 0x38;
+
+/// 0x38 banks give speaker formats as the Studio channel enum; 0x50 as the speaker mode.
+fn speaker(old: bool, m: u32) -> u32 {
+    if !old {
+        return m;
+    }
+    match m {
+        0 => 2,
+        1 => 3,
+        2 | 5 => 6,
+        3 => 4,
+        4 => 5,
+        6 => 7,
+        x => x,
+    }
+}
 
 fn items<'a>(proj: &'a Node, l: &[u8; 4]) -> Vec<&'a Node> {
     proj.list(l).map(|n| n.kids().iter().filter(|k| k.id() != *b"LCNT").collect()).unwrap_or_default()
@@ -46,26 +64,32 @@ fn chunk<'a>(it: &'a Node, id: &[u8; 4]) -> Result<&'a [u8]> {
     it.chunk(id).ok_or_else(|| anyhow!("{} item without {}", String::from_utf8_lossy(&it.id()), String::from_utf8_lossy(id)))
 }
 
-fn bus(list: [u8; 4], it: &Node, head: &[u8; 4]) -> Result<Bus> {
+fn bus(list: [u8; 4], it: &Node, head: &[u8; 4], old: bool) -> Result<Bus> {
     let mut r = R::new(chunk(it, head)?);
     let id = r.guid()?;
-    let (output, out_mode) = r.sub(|s| Ok((s.guid()?, s.u32()?)))?;
-    // 1.08 BUS: u8 flags, u32 input mode, [pre], [post], {f32 volume, f32}, u32 max instances, u32 stealing
+    // 0x38 master buses end after the guid
+    let (output, out_mode) = if r.left() == 0 { (Guid::ZERO, 3) } else { r.sub(|s| Ok((s.guid()?, s.u32()?)))? };
+    let out_mode = speaker(old, out_mode);
+    // 1.08 BUS: u8 flags, u32 input mode, [pre], [post], {f32 volume, f32 pitch}, u32 max instances, u32 stealing
     let mut r = R::new(chunk(it, b"BUS ")?);
     let flags = r.u8()? as u32;
-    let in_mode = r.u32()?;
+    let in_mode = speaker(old, r.u32()?);
     let pre = r.guids()?;
     let post = r.guids()?;
-    let volume = r.sub(|s| s.f32())?;
-    let max_inst = r.u32()?;
-    let steal = r.u32()?;
-    Ok(Bus { list, id, output, out_mode, flags, in_mode, pre, post, volume, vcas: Vec::new(), max_inst, steal, props: br::prps(it)? })
+    // {f32 volume, f32 pitch}: the pitch is the event master's (semitones)
+    let (volume, pitch) = r.sub(|s| Ok((s.f32()?, s.f32().unwrap_or(0.0))))?;
+    // 0x38: no instance limit / stealing
+    let max_inst = if r.left() >= 4 { r.u32()? } else { 0x7fff_ffff };
+    let steal = if r.left() >= 4 { r.u32()? } else { 0 };
+    Ok(Bus { list, id, output, out_mode, flags, in_mode, pre, post, volume, pitch, vcas: Vec::new(), max_inst, steal, props: br::prps(it)? })
 }
 
 /// 1.08 INST: as 2.03 but a u8 where 2.03 has its first reserved f32 and the bus block's last
 /// word is the output format; it ends after the f32 that follows the start offset (no trigger
 /// code on any AC1 bank seen; one is read if the item is longer).
-fn inst(b: &[u8]) -> Result<Inst> {
+/// 0x38 INST: the instrument speaker format is the Studio channel enum and the item ends
+/// after the stealing word (no timeline / start offset, no trigger code).
+fn inst(b: &[u8], old: bool) -> Result<Inst> {
     let mut r = R::new(b);
     let timeline = r.guid()?;
     let volume = r.f32()?;
@@ -82,11 +106,16 @@ fn inst(b: &[u8]) -> Result<Inst> {
     let ap_min = r.f32()?;
     let max_voices = r.u32()?;
     let (bus, fmt) = r.sub(|s| Ok((s.guid()?, s.u32()?)))?;
+    let fmt = speaker(old, fmt);
     let steal = r.u32()?;
-    let tl_off = r.u32()?;
-    let start_off = r.f32()?;
-    let _ = r.f32()?;
-    let code = if r.left() >= 4 { r.code()? } else { Vec::new() };
+    let (tl_off, start_off, code) = if old {
+        (0, 0.0, Vec::new())
+    } else {
+        let t = r.u32()?;
+        let s = r.f32()?;
+        let _ = r.f32()?;
+        (t, s, if r.left() >= 4 { r.code()? } else { Vec::new() })
+    };
     Ok(Inst { timeline, volume, pitch, loops, cutoff, prob, dmin, dmax, ap_param, ap_root, ap_min, max_voices, bus, fmt, steal, tl_off, start_off, code,
         props: Vec::new() })
 }
@@ -133,21 +162,25 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         _ => None,
     }).ok_or_else(|| anyhow!("bank without FMT"))?;
     let ver = u32::from_le_bytes(fmt[0..4].try_into().unwrap());
-    if ver != FORMAT {
-        bail!("bank format version {ver:#x} (the AC1 reader knows {FORMAT:#x} = FMOD Studio 1.08)");
+    if ver != FORMAT && ver != FORMAT_OLD {
+        bail!("bank format version {ver:#x} (the AC1 reader knows {FORMAT:#x} = FMOD Studio 1.08 and {FORMAT_OLD:#x})");
     }
+    let old = ver == FORMAT_OLD;
     let proj = top.iter().find(|n| matches!(n, Node::List(t, _) if t == b"PROJ")).ok_or_else(|| anyhow!("bank without PROJ"))?;
     let mut bk = Bank::default();
     if let Some(b) = proj.chunk(b"BNKI") {
         let mut r = R::new(b);
         bk.id = r.guid()?;
-        r.u32()?;
-        r.u32()?;
-        bk.n_events = r.u32()?;
+        // 0x38: guid + 8 bytes, no event count
+        bk.n_events = if old { items(proj, b"EVTS").len() as u32 } else {
+            r.u32()?;
+            r.u32()?;
+            r.u32()?
+        };
     }
     for (l, head) in [(b"IBSS", b"IBSB"), (b"GBSS", b"GBSB"), (b"RBSS", b"RBSB"), (b"MBSS", b"MBSB")] {
         for it in items(proj, l) {
-            let b = bus(*l, it, head).with_context(|| format!("{}", String::from_utf8_lossy(l)))?;
+            let b = bus(*l, it, head, old).with_context(|| format!("{}", String::from_utf8_lossy(l)))?;
             bk.buses.insert(b.id, b);
         }
     }
@@ -207,6 +240,13 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         let params = r.guids()?;
         let _nums = r.arr(|s| Ok((s.str()?, s.u32()?)))?;
         let user_props = r.arr(|s| Ok((s.str()?, s.str()?)))?;
+        if old {
+            // a third (always empty) list before the doppler scale
+            let n = r.arr(|s| Ok(s.left()))?.len();
+            if n > 0 {
+                bk.notes.push(format!("event {id}: {n} items in the 0x38 third event list not modelled"));
+            }
+        }
         let doppler = r.f32()?;
         let steal = r.u32().unwrap_or(2);
         let mut flags = 0x1441 | 0x20;
@@ -340,8 +380,12 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
     // ---- instruments
     for it in items(proj, b"WAIS") {
         let mut r = R::new(chunk(it, b"WAIB")?);
-        let (id, audio) = (r.guid()?, r.guid()?);
-        let mut i = inst(chunk(it, b"INST")?).with_context(|| format!("sound {id}"))?;
+        let id = r.guid()?;
+        if old {
+            r.u32()?;
+        }
+        let audio = r.guid()?;
+        let mut i = inst(chunk(it, b"INST")?, old).with_context(|| format!("sound {id}"))?;
         i.props = br::prps(it)?;
         bk.instruments.insert(id, Instrument::Wave { id, audio, inst: i });
     }
@@ -353,7 +397,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         let raw = r.arr(|s| Ok((s.guid()?, s.f32()?)))?;
         let total: f32 = raw.iter().map(|x| x.1.max(0.0)).sum();
         let sounds = raw.iter().map(|(g, w)| (*g, if total > 0.0 { 100.0 * w.max(0.0) / total } else { 100.0 / raw.len().max(1) as f32 })).collect();
-        let mut i = inst(chunk(it, b"INST")?).with_context(|| format!("multi sound {id}"))?;
+        let mut i = inst(chunk(it, b"INST")?, old).with_context(|| format!("multi sound {id}"))?;
         i.props = br::prps(it)?;
         bk.instruments.insert(id, Instrument::Multi { id, mode, sounds, inst: i });
     }
@@ -365,7 +409,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         r.u32()?;
         r.u32()?;
         let sound = r.arr(|s| s.guid())?.first().copied().unwrap_or(Guid::ZERO);
-        let mut i = inst(chunk(it, b"INST")?).with_context(|| format!("scatterer {id}"))?;
+        let mut i = inst(chunk(it, b"INST")?, old).with_context(|| format!("scatterer {id}"))?;
         i.props = br::prps(it)?;
         bk.instruments.insert(id, Instrument::Scatter { id, poly, total, tmin, tmax, steal: steal.clamp(2, 3), rate, sound, inst: i });
     }
@@ -566,5 +610,21 @@ mod tests {
         // conditions are joined and the list closed
         let c = with_sheet(&g, 0.5, 1.0, 1.0, &[1, 2, 3, 4]);
         assert_eq!(&c[c.len() - 4..], &0x30u32.to_le_bytes());
+    }
+
+    #[test]
+    fn inst_0x38() {
+        // the MGA's first multi sound INST (111 bytes): -3 dB, looping, cutoff, 66 % probability, mono
+        let h = "24b589c3c9938048 8a0e7b91fbc392f9 000040c000000000 ffffffff01000000 0000008442000000 0000000000000000 \
+                 0000000000000000 0000000000000000 00000000 000000803f000000 00ffffff7f1800dc 8f1d39559d104b81 ed946ac95ab66200 \
+                 000000ffffffff00 000000";
+        let h: String = h.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        let b: Vec<u8> = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect();
+        assert_eq!(b.len(), 111);
+        let i = inst(&b, true).unwrap();
+        assert_eq!((i.volume, i.pitch, i.loops, i.cutoff, i.prob), (-3.0, 0.0, -1, 1, 66.0));
+        assert_eq!((i.fmt, i.steal, i.tl_off, i.code.len()), (2, 0, 0, 0));
+        assert!(inst(&b, false).is_err());
+        assert_eq!((speaker(true, 1), speaker(true, 2), speaker(false, 7)), (3, 6, 7));
     }
 }

@@ -442,6 +442,47 @@ fn orbit(a: V3, b: V3, c: V3) -> f64 {
     dot(cross(sub(a, c), sub(b, c)), [0.0, 0.0, 1.0]).signum()
 }
 
+/// Eye-to-head offset of a seated stock driver: AC1 DRIVEREYES minus the
+/// retargeted A_Head over the fleet's Kunos road cars (ks_toyota_gt86,
+/// ks_mazda_mx5_nd, ks_nissan_370z, ks_porsche_718_cayman_s, bmw_1m:
+/// 0.05..0.14 m above, 0.03..0.13 m ahead of the head joint).
+const EYE_ABOVE_HEAD: f64 = 0.09;
+const EYE_AHEAD_OF_HEAD: f64 = 0.12;
+
+/// No usable AC1 rig (a mod's driver_base_pos.knh that is a copy of some
+/// car's node tree, w_datsun_240z): the donor's whole seated driver moved so
+/// its head sits under car.ini DRIVEREYES, instead of left at the donor's
+/// seat (its head came through the datsun's roof, on the wrong side).
+fn seat_at_eye(files: &mut Files, car: &Car, f: &Frame, pos_path: &str, donor_pos: &[(String, Vec<M4>)], rest: &Pose, why: &str) -> Result<Vec<String>> {
+    let ci = car.ini("car.ini");
+    let e = ci.nums("GRAPHICS", "DRIVEREYES");
+    if e.len() < 3 {
+        bail!("{why}, and car.ini has no DRIVEREYES");
+    }
+    let eye = f.evo([e[0], e[1], e[2]]);
+    let head = rest.p("A_Head");
+    let target = [eye[0], eye[1] - EYE_ABOVE_HEAD, eye[2] - EYE_AHEAD_OF_HEAD];
+    let d = sub(target, head);
+    let mut seat = rest.clone();
+    let mut w = seat.world("A_Hips");
+    w[12] += d[0];
+    w[13] += d[1];
+    w[14] += d[2];
+    seat.set_world("A_Hips", &w);
+    let n = donor_pos.iter().map(|(_, fr)| fr.len()).max().unwrap_or(201).max(1);
+    let tracks: Vec<(&str, Vec<M4>)> = donor_pos.iter().map(|(b, fr)| {
+        let mut v = fr.clone();
+        if b == "A_Hips" {
+            v = vec![seat.local[b.as_str()]; n];
+        }
+        (b.as_str(), v)
+    }).collect();
+    files.put(pos_path, encode_clip(&stem_of(pos_path), &tracks));
+    let h = seat.p("A_Head");
+    Ok(vec![format!("driver: {why} - the donor's driver moved under DRIVEREYES by ({:.2}, {:.2}, {:.2}): head ({:.2}, {:.2}, {:.2}); its hands stay the donor's",
+        d[0], d[1], d[2], h[0], h[1], h[2])])
+}
+
 pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<String>> {
     let base = format!("content\\cars\\{id}");
     let ap = format!("{base}\\{id}.actor");
@@ -451,12 +492,6 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
     let steer_path = slots.get(&101).cloned().ok_or_else(|| anyhow!("the donor has no driver steer layer"))?;
     let donor_pos = read_anim(files, &pos_path).ok_or_else(|| anyhow!("{pos_path} unreadable"))?;
     let donor_steer = read_anim(files, &steer_path).ok_or_else(|| anyhow!("{steer_path} unreadable"))?;
-    let knh = find_ci(&car.dir, "driver_base_pos.knh").ok_or_else(|| anyhow!("no driver_base_pos.knh"))?;
-    let k = crate::ac1::knh::parse(&std::fs::read(&knh)?)?;
-    let ac1 = Ac1 { nodes: k.flat(), datum: f.datum };
-    if !ac1.nodes.iter().any(|n| n.0 == "DRIVER:RIG_Hips") {
-        bail!("driver_base_pos.knh has no DRIVER:RIG_* joints");
-    }
     // the donor's seat: position frame 0, the steer clip's middle frame (grip)
     let parent: HashMap<String, String> = RIG.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
     let mut base_pose = Pose { local: HashMap::new(), parent: parent.clone() };
@@ -464,6 +499,16 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
         if let Some(m) = fr.first() {
             base_pose.local.insert(b.clone(), *m);
         }
+    }
+    let knh = find_ci(&car.dir, "driver_base_pos.knh");
+    let k = match &knh {
+        Some(p) => crate::ac1::knh::parse(&std::fs::read(p)?).ok(),
+        None => None,
+    };
+    let ac1 = Ac1 { nodes: k.map(|k| k.flat()).unwrap_or_default(), datum: f.datum };
+    if !ac1.nodes.iter().any(|n| n.0 == "DRIVER:RIG_Hips") {
+        let why = if knh.is_none() { "no driver_base_pos.knh" } else { "driver_base_pos.knh has no DRIVER:RIG_* joints" };
+        return seat_at_eye(files, car, f, &pos_path, &donor_pos, &base_pose, why);
     }
     let donor_rest = base_pose.clone();
     let mid = |fr: &Vec<M4>| fr[(fr.len() - 1) / 2];

@@ -55,9 +55,9 @@ fn ck(r: c_int, what: &str) -> Result<()> {
     if r == 0 { Ok(()) } else { bail!("FMOD {what}: error {r}") }
 }
 
-/// RMS (dBFS, both channels) of each shot, with `banks` (file bytes, strings banks first) loaded.
-/// The game folder holds fmod.dll, fmodstudio.dll and the DSP plugins.
-pub fn rms(game: &Path, banks: &[&[u8]], shots: &[Shot], tmp: &Path) -> Result<Vec<f32>> {
+/// Loudness (LUFS, ungated K-weighted, ITU-R BS.1770, channels summed) of each shot, with `banks`
+/// (file bytes, strings banks first) loaded. The game folder holds fmod.dll, fmodstudio.dll and the DSP plugins.
+pub fn loudness(game: &Path, banks: &[&[u8]], shots: &[Shot], tmp: &Path) -> Result<Vec<f32>> {
     // FMOD's state is per process: one render at a time
     static LOCK: Mutex<()> = Mutex::new(());
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -154,14 +154,40 @@ pub fn rms(game: &Path, banks: &[&[u8]], shots: &[Shot], tmp: &Path) -> Result<V
         })();
         unsafe { release(sys) };
         let pre = res?;
-        out.push(wav_rms(&wav, pre * BLOCK as usize)?);
+        out.push(wav_lufs(&wav, pre * BLOCK as usize)?);
         let _ = std::fs::remove_file(&wav);
     }
     Ok(out)
 }
 
-/// RMS in dBFS of a 16-bit / float WAV, skipping `skip` frames.
-fn wav_rms(p: &Path, skip: usize) -> Result<f32> {
+/// BS.1770 K-weighting at 48 kHz: the shelving pre-filter, then the RLB high-pass (biquads, b0 b1 b2 a1 a2).
+const KW: [[f64; 5]; 2] = [
+    [1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585],
+    [1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621],
+];
+
+/// Ungated loudness of interleaved samples: -0.691 + 10 log10 (sum over channels of the K-weighted mean square).
+fn lufs(x: &[f64], ch: usize) -> f32 {
+    let ch = ch.max(1);
+    let n = x.len() / ch;
+    let mut sum = 0f64;
+    for c in 0..ch {
+        let mut v: Vec<f64> = (0..n).map(|i| x[i * ch + c]).collect();
+        for k in KW {
+            let (mut x1, mut x2, mut y1, mut y2) = (0f64, 0f64, 0f64, 0f64);
+            for s in v.iter_mut() {
+                let y = k[0] * *s + k[1] * x1 + k[2] * x2 - k[3] * y1 - k[4] * y2;
+                (x2, x1, y2, y1) = (x1, *s, y1, y);
+                *s = y;
+            }
+        }
+        sum += v.iter().map(|s| s * s).sum::<f64>() / n.max(1) as f64;
+    }
+    (-0.691 + 10.0 * (sum + 1e-18).log10()) as f32
+}
+
+/// Loudness (LUFS) of a 16-bit / float WAV, skipping `skip` frames.
+fn wav_lufs(p: &Path, skip: usize) -> Result<f32> {
     let b = std::fs::read(p)?;
     let mut i = 12;
     let (mut ch, mut bits, mut fmt) = (2usize, 16u16, 1u16);
@@ -177,25 +203,34 @@ fn wav_rms(p: &Path, skip: usize) -> Result<f32> {
         if id == b"data" {
             let fs = ch * bits as usize / 8;
             let d = &body[(skip * fs).min(body.len())..];
-            let (mut s, mut n) = (0f64, 0usize);
-            if bits == 16 {
-                for c in d.chunks_exact(2) {
-                    let x = i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0;
-                    s += x * x;
-                    n += 1;
-                }
+            let x: Vec<f64> = if bits == 16 {
+                d.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0).collect()
             } else if bits == 32 && fmt == 3 {
-                for c in d.chunks_exact(4) {
-                    let x = f32::from_le_bytes(c.try_into().unwrap()) as f64;
-                    s += x * x;
-                    n += 1;
-                }
+                d.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).collect()
             } else {
                 bail!("WAV format {fmt}/{bits} bits");
-            }
-            return Ok((10.0 * (s / n.max(1) as f64 + 1e-18).log10()) as f32);
+            };
+            return Ok(lufs(&x, ch));
         }
         i += 8 + n + (n & 1);
     }
     bail!("{}: no data chunk", p.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn k_weighted_loudness() {
+        // BS.1770: a 0 dBFS 997 Hz sine in one channel reads -3.01 LUFS; 1 kHz is lifted ~0.7 dB by the shelf
+        let x: Vec<f64> = (0..48000).map(|i| (2.0 * std::f64::consts::PI * 997.0 * i as f64 / 48000.0).sin()).collect();
+        let l = lufs(&x, 1);
+        assert!((l - -3.01).abs() < 0.1, "{l}");
+        // stereo, both channels: +3 dB; 50 Hz sits ~1 dB under the RLB
+        let st: Vec<f64> = x.iter().flat_map(|v| [*v, *v]).collect();
+        assert!((lufs(&st, 2) - (l + 3.01)).abs() < 0.05);
+        let lo: Vec<f64> = (0..48000).map(|i| (2.0 * std::f64::consts::PI * 50.0 * i as f64 / 48000.0).sin()).collect();
+        assert!(lufs(&lo, 1) < l - 0.5);
+    }
 }

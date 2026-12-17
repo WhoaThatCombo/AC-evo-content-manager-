@@ -15,6 +15,7 @@ pub mod belts;
 pub mod brand;
 pub mod body;
 pub mod cameras;
+pub mod dashfont;
 pub mod display;
 pub mod driver;
 pub mod exhaust;
@@ -254,7 +255,8 @@ fn functions(files: &mut Files, id: &str, stem: &str, car: &Car, k: &crate::ac1:
              lamp_plan: &lights::LampPlan, led_plan: &leds::LedPlan, disp_plan: &display::DisplayPlan) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     let popups = anim.clips.iter().any(|c| c.slots.contains(&119));
-    notes.extend(lights::write(files, id, stem, plan, insts, lamp_plan, written, popups)?);
+    let skin = skins::list(car).into_iter().next().map(|s| s.dir);
+    notes.extend(lights::write(files, id, stem, plan, insts, lamp_plan, written, popups, k, skin.as_deref())?);
     notes.extend(leds::write(files, id, plan, insts, led_plan, written)?);
     let body = mesh_bounds(files, &format!("content\\cars\\{id}\\meshes\\{stem}_exterior.mesh"));
     let cams = cameras::eye(car, f, body);
@@ -314,6 +316,12 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let insts = geometry::flatten(&k, &mut notes);
     let mut hints = materials::Hints::from_data(car.ini("lights.ini"), car.ini("mirrors.ini"), skin_textures(&car));
     hints.paint = materials::paint_fallback(&k.materials, &hints);
+    hints.damage_not_paint = materials::damage_not_paint(&k.materials, &hints);
+    if !hints.damage_not_paint.is_empty() {
+        let mut v: Vec<&String> = hints.damage_not_paint.iter().collect();
+        v.sort();
+        notes.push(format!("paint: damage-shader materials that are not paint: {}", v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+    }
     if !hints.paint.is_empty() {
         let mut v: Vec<&String> = hints.paint.iter().collect();
         v.sort();
@@ -323,8 +331,8 @@ pub fn convert(o: &Opts) -> Result<Report> {
     // car functions that shape the body's sections (read before the body
     // overwrites the donor's materials)
     let lamp_plan = lights::prepare(&car, &insts, &frame, &mut hints);
-    let led_plan = leds::prepare(&car, &insts, &files, &id, &mut hints);
-    let disp_plan = display::prepare(&car, &frame, &files, &id);
+    let led_plan = leds::prepare(&car, &k, &insts, &files, &id, &mut hints);
+    let disp_plan = display::prepare(&car, &k, &frame, &insts, &files, &id, &hints.leds);
     notes.extend(lamp_plan.notes.iter().cloned());
     notes.extend(led_plan.notes.iter().cloned());
     let paint_tmpl = files.get(&format!("{base}\\materials\\EXT_SKIN.material")).and_then(|b| Msg::parse(b).ok());

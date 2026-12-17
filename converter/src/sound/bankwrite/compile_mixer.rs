@@ -224,7 +224,8 @@ pub fn bus_item(cx: &mut Ctx, spec: &BusSpec, o: &Obj, output: Guid, fin: u32, f
         });
         w.chunk(b"BUS ", |c| {
             c.u32(flags).u32(fin).guids(&prefx).guids(&postfx).sub(|s| {
-                s.f32(volume).f32(0.0);
+                // the second word is the event master's pitch (0 on every other bus)
+                s.f32(volume).f32(o.f("pitch", 0.0) as f32);
             });
             c.guids(vcas).u32(cc).u32(d0);
             c.arr(&prefmt, |w, x| {
@@ -595,10 +596,15 @@ pub fn parameters(cx: &mut Ctx) -> Result<()> {
         let gp = cx.obj(&gpid)?;
         let pr = presets.get(&gpid).copied();
         let name = pr.map(|x| x.name()).unwrap_or("").to_string();
-        let (ptype, flags, discrete) = match param_kind(gp) {
+        let (ptype, mut flags, discrete) = match param_kind(gp) {
             Some(k) => k,
             None => return unsupported(format!("parameterType {} ({name})", gp.i("parameterType", 0))),
         };
+        // a cursor other parameters drive is built-in, as in the game's banks (throttle_position_dn_rate:
+        // flags 16, type 0); without the flag the runtime sets the cursor straight, past the seek
+        if !gp.r("automators").is_empty() {
+            flags |= 16;
+        }
         let labels: Vec<String> = gp.pv("enumerationLabels").to_vec();
         let max = gp.f("maximum", 1.0) - if discrete { 1.0 } else { 0.0 };
         let min = gp.f("minimum", 0.0);
@@ -614,14 +620,19 @@ pub fn parameters(cx: &mut Ctx) -> Result<()> {
                 c => return unsupported(format!("parameter modulator {c}")),
             }
         }
-        if !gp.r("automators").is_empty() && cx.params_used.contains(&gpid) {
-            return unsupported(format!("parameter cursor automation ({name})"));
+        // cursor automation (the cursor follows other parameters): CTRL / CURV on property 2
+        let mut cursor: Vec<Guid> = Vec::new();
+        for a in gp.r("automators") {
+            for c in cx.obj(a)?.r("automationCurves").to_vec() {
+                cursor_curve(cx, &c, gpid, min, max)?;
+                cursor.push(c);
+            }
         }
         let mut props = Vec::new();
-        if !mods.is_empty() {
+        if !mods.is_empty() || !cursor.is_empty() {
             let map = gpid.xor(&g(C_PMAP));
             cx.dyn_maps.insert(map, vec![(0.0, min as f32), (1.0, max as f32)]);
-            props.push(Prop { index: 2, a: 3, b: 0, map, curves: Vec::new(), mods });
+            props.push(Prop { index: 2, a: 3, b: 0, map, curves: cursor, mods });
         }
         let mut w = W::new();
         w.list(b"PARM", |w| {
@@ -716,3 +727,30 @@ fn preset_path(cx: &Ctx, pr: &Obj) -> String {
 }
 
 pub fn unused(_x: &HashSet<Guid>) {}
+
+/// A parameter cursor curve: x in the driving parameter's units, y in the driven parameter's
+/// mapping domain (0..1 over its range).
+fn cursor_curve(cx: &mut Ctx, cid: &Guid, target: Guid, min: f64, max: f64) -> Result<()> {
+    let c = cx.obj(cid)?;
+    let mut pts: Vec<(f32, f32, f32, u32)> = Vec::new();
+    for pid in c.r("automationPoints") {
+        let pt = cx.obj(pid)?;
+        let v = pt.f("value", 0.0);
+        let y = if max > min { ((v - min) / (max - min)) as f32 } else { 0.0 };
+        pts.push((pt.f("position", 0.0) as f32, y, pt.f("curveShape", 0.0) as f32, pt.b("isSCurve", false) as u32));
+    }
+    pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut w = W::new();
+    w.chunk(b"CTRL", |k| {
+        k.guid(cid).guid(&target).guid(cid).u32(2);
+    });
+    cx.push(b"CTRS", *cid, w.b);
+    let mut w = W::new();
+    w.chunk(b"CURV", |k| {
+        k.guid(cid).guid(cid).arr(&pts, |w, (x, y, z, s)| {
+            w.f32(*x).f32(*y).f32(*z).u32(*s);
+        });
+    });
+    cx.push(b"CRVS", *cid, w.b);
+    Ok(())
+}

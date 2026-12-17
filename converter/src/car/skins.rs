@@ -258,14 +258,14 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
         let colour = paint_secs.first().and_then(|ps| {
             let m = &k.materials[ps.material];
             let sk = skin.map(|s| (s.folder.as_str(), s.dir.as_path()));
-            tex.albedo(files, m, sk, true).map(|(_, c)| c)
+            tex.albedo(files, m, sk, true, 1.0).map(|(_, c)| c)
         }).unwrap_or([0.3, 0.3, 0.3]);
         let oem_path = format!("{oem_dir}\\{stem}_paint_{i}.oemmultilayercolor");
         let mut oem = oem_tmpl.clone();
         oem.set_str(2, &format!("{stem} paint {i}"));
         oem.set(3, Val::Msg(vec3(colour)));
         let metal = skin.map(|s| is_metallic(&s.folder) || is_metallic(&s.display)).unwrap_or(false);
-        oem.set_f32(4, if metal { 0.85 } else { 0.1 });
+        oem.set_f32(4, if metal { materials::paint_metal(colour, &format!("{} {}", skin.map_or("", |s| s.folder.as_str()), skin.map_or("", |s| s.display.as_str()))) } else { 0.1 });
         files.put(&oem_path, oem.encode());
         colours.push(oem_path.clone());
         loc.push((format!("{stem}_paint_{i}"), skin_name.clone()));

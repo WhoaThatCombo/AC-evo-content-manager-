@@ -302,7 +302,16 @@ pub fn drivable(car: &Car, f: &Frame, c: &Cams, body: ([f32; 3], [f32; 3]), tris
     let ws = if tris.is_empty() { None } else { windscreen(tris, c.eye[2], hi[2]) };
     let bonnet = match ws.filter(|w| w.1 > c.eye[2] + 0.2) {
         Some((_, base)) => {
-            let z = (base - BONNET_BEHIND_COWL).max(c.eye[2] + 0.3);
+            let mut z = (base - BONNET_BEHIND_COWL).max(c.eye[2] + 0.3);
+            // an open car: behind the cowl the centreline drops to the cabin
+            // floor (shelby_cobra_427sc: 0.18 m, the camera inside the
+            // shell) - then on the scuttle, just ahead of the screen
+            let cowl = surface_y(tris, 0.0, base);
+            if let (Some(s), Some(cw)) = (surface_y(tris, 0.0, z), cowl) {
+                if s < cw - 0.05 {
+                    z = base + 0.05;
+                }
+            }
             let y = surface_y(tris, 0.0, z).map(|s| s + BONNET_CLEARANCE).unwrap_or(c.eye[1] + 0.14);
             [0.0, y, z]
         }
