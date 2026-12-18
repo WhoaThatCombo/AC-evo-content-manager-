@@ -140,6 +140,13 @@ impl Source {
     /// Find the layouts of the AC1 track at `dir` and map its kn5 files
     /// (a CSP-encrypted kn5 is decrypted in memory; one that can't be is refused).
     pub fn open(dir: &Path) -> Result<Source> {
+        Self::open_layouts(dir, &[])
+    }
+
+    /// As `open`, keeping only the layouts whose AC1 folder name is in `names`
+    /// (case-insensitive; empty = all). Unpicked layouts' models are never
+    /// read, so one that can't be decrypted doesn't stop the others.
+    pub fn open_layouts(dir: &Path, names: &[String]) -> Result<Source> {
         let folder = dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         if !dir.is_dir() {
             bail!("{} is not a folder", dir.display());
@@ -176,6 +183,13 @@ impl Source {
         for l in &mut layouts {
             if l.models.is_empty() {
                 l.models.push(ModelRef { file: format!("{folder}.kn5"), position: [0.0; 3], rotation: [0.0; 3] });
+            }
+        }
+        if !names.is_empty() {
+            let all: Vec<String> = layouts.iter().map(|l| l.name.clone()).collect();
+            layouts.retain(|l| names.iter().any(|n| n.eq_ignore_ascii_case(&l.name)));
+            if layouts.is_empty() {
+                bail!("{folder}: none of the chosen layouts exist ({}; the track has: {})", names.join(", "), all.join(", "));
             }
         }
         let mut maps: Vec<(String, Kn5Bytes)> = Vec::new();

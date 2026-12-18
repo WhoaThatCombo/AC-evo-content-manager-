@@ -47,7 +47,9 @@ const USAGE: &str = "aceconv <command> ...
   source-fit <ac1 car dir>[=<stock twin id>]... [--content <content.kspkg>]
                                             fit EVO tyres to the source's default compound; error
                                             and whole-car limits (source, pre-fit rule, fit) as json
-  track <ac1 track dir> <out dir> [--id <id>]  convert an AC1 track -> <out>\\<id>\\ (+ ui\\track_decl.json)
+  track <ac1 track dir> <out dir> [--id <id>] [--layouts a,b]
+                                            convert an AC1 track -> <out>\\<id>\\ (+ ui\\track_decl.json);
+                                            --layouts: only these AC1 layout folders
   track-scan <ac1 track dir>...             scan AC1 tracks: layouts, meshes, spawns, AI lines
   veg-catalogue [content.kspkg]             the factory plants the vegetation stage picks from
   car-id <ac1 folder>... / track-id <ac1 folder>...
@@ -603,7 +605,9 @@ fn run() -> Result<()> {
         }
         "track" => {
             let id = a.iter().position(|x| x == "--id").and_then(|i| a.get(i + 1)).cloned();
-            let opt = aceconv::track::build::Options { id, content: None };
+            let layouts = a.iter().position(|x| x == "--layouts").and_then(|i| a.get(i + 1))
+                .map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            let opt = aceconv::track::build::Options { id, content: None, layouts };
             let r = aceconv::track::build::convert(Path::new(arg(2)?), Path::new(arg(3)?), &opt)?;
             for l in &r.report {
                 println!("{l}");
