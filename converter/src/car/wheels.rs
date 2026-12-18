@@ -14,7 +14,9 @@
 //!
 //! Tyres are generated: a surface of revolution (80 segments, like the stock
 //! tyre) whose profile is the outer envelope of the AC1 tyre measured in the
-//! wheel frame, scaled to the tyres.ini RADIUS and WIDTH. UVs follow the stock
+//! wheel frame, at the AC1 model's width (the one it fits its rim at;
+//! tyres.ini WIDTH is only the tread) and the tyres.ini RADIUS, reached by
+//! stretching the sidewall so the bead stays on the rim. UVs follow the stock
 //! convention, measured on the stock 215/35 R18 tyre: u = angle / 360 deg
 //! around the axle, v = arc length along the profile normalised to 0..1 from
 //! the +x bead to the -x bead (tread centre at 0.5).
@@ -135,10 +137,13 @@ pub fn profile(pts: &[(f64, f64)], radius: f64, width: f64, rim_radius: f64) -> 
     if top.0 > 1e-4 {
         ordered.push((0.0, top.1.max(rmax)));
     }
-    // scale to tyres.ini
+    // scale to the asked size: the width across, the radius along the
+    // sidewall only - the bead stays where the AC1 model put it, on its rim
     let amax2 = ordered.iter().map(|p| p.0).fold(0.0, f64::max).max(1e-6);
     let rmax2 = ordered.iter().map(|p| p.1).fold(0.0, f64::max).max(1e-6);
-    let scaled: Vec<(f64, f64)> = ordered.iter().map(|&(a, r)| (a * half / amax2, r * radius / rmax2)).collect();
+    let rmin2 = ordered.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+    let radial = |r: f64| if rmax2 - rmin2 > 0.01 && radius - rmin2 > 0.01 { rmin2 + (r - rmin2) * (radius - rmin2) / (rmax2 - rmin2) } else { r * radius / rmax2 };
+    let scaled: Vec<(f64, f64)> = ordered.iter().map(|&(a, r)| (a * half / amax2, radial(r))).collect();
     // thin to 10 points (the stock tyre has 19 for both halves), keeping
     // the ones farthest off the line so far: the shoulder corner stays
     // (every n-th point cut it and ballooned square tyres)
@@ -562,31 +567,37 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
         } else {
             notes.push(format!("wheels: no tyre mesh under WHEEL_{c1} - stock profile"));
         }
-        // fitment: tyres.ini sizes, unless they put more bodywork inside
-        // the tyre than the AC1 model's own tyre does (then the model's
-        // width; the radius stays, it is the ground contact)
-        let mut ty = ty;
+        // the drawn tyre: the AC1 model's own width, the one it was modelled
+        // to fit its rim at (tyres.ini WIDTH is the tread: Kunos draws the
+        // sidewalls 10-25 % wider, and a tyre squeezed to it left the rim
+        // flange standing proud of the sidewall); tyres.ini radius, the
+        // ground contact. The size label stays the tyres.ini one.
+        let mut draw_w = ty.width;
         if pts.len() >= 50 {
-            let kr = pts.iter().map(|p| p.1).fold(0.0, f64::max);
             let kw = pts.iter().map(|p| p.0.abs()).fold(0.0, f64::max);
-            let ours = intrusion(insts, f, c1, ty.radius, ty.width / 2.0) + intrusion(insts, f, c2, ty.radius, ty.width / 2.0);
-            let theirs = intrusion(insts, f, c1, kr, kw) + intrusion(insts, f, c2, kr, kw);
-            if ours > theirs + 10 && kw * 2.0 < ty.width * 0.97 {
-                let narrow = intrusion(insts, f, c1, ty.radius, kw) + intrusion(insts, f, c2, ty.radius, kw);
-                notes.push(format!("wheels: {} tyres.ini width {:.3} m puts {ours} body vertices inside the tyre (the AC1 tyre, {:.3} m wide: {theirs}); using the model's width ({narrow})",
-                    if ax == 0 { "front" } else { "rear" }, ty.width, kw * 2.0));
-                ty.width = kw * 2.0;
-            } else if ours >= 25 {
-                notes.push(format!("wheels: {} tyres put {ours} body vertices inside the tyre at rest; the AC1 model's own tyre has {theirs}",
-                    if ax == 0 { "front" } else { "rear" }));
+            // a model tyre far off the tread width was measured wrong (stray
+            // parts in the tyre material): the tread width then
+            if (0.7..=1.6).contains(&(kw * 2.0 / ty.width)) {
+                draw_w = kw * 2.0;
+            } else {
+                notes.push(format!("wheels: the AC1 {} tyre measures {:.3} m wide against a {:.3} m tread - drawn at the tread width",
+                    if ax == 0 { "front" } else { "rear" }, kw * 2.0, ty.width));
+            }
+            if (draw_w - ty.width).abs() / ty.width > 0.05 {
+                notes.push(format!("wheels: {} tyre drawn {:.3} m wide as the AC1 model (tyres.ini WIDTH {:.3} m is the tread)",
+                    if ax == 0 { "front" } else { "rear" }, draw_w, ty.width));
+            }
+            let ours = intrusion(insts, f, c1, ty.radius, draw_w / 2.0) + intrusion(insts, f, c2, ty.radius, draw_w / 2.0);
+            if ours >= 25 {
+                notes.push(format!("wheels: {} tyres put {ours} body vertices inside the tyre at rest", if ax == 0 { "front" } else { "rear" }));
             }
         }
-        let prof = profile(&pts, ty.radius, ty.width, ty.rim_radius);
+        let prof = profile(&pts, ty.radius, draw_w, ty.rim_radius);
         if pts.len() >= 50 {
             let amax = pts.iter().map(|p| p.0.abs()).fold(0.0, f64::max).max(1e-3);
             let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max).max(1e-3);
             let geos = corner_geo(insts, parts, f, from, Kind::Tyre, k, h);
-            baked[ax] = bake_tyre(&geos, k, tex, default_skin.as_ref().map(|s| s.1.as_path()), &prof, mid, ty.width / 2.0 / amax, ty.radius / rmax);
+            baked[ax] = bake_tyre(&geos, k, tex, default_skin.as_ref().map(|s| s.1.as_path()), &prof, mid, draw_w / 2.0 / amax, ty.radius / rmax);
         }
         let g = lathe(&prof, 80);
         let rim_in = nominal(ty.rim_radius);
@@ -753,6 +764,24 @@ mod tests {
         assert!(n[0] * v[0] + n[1] * v[1] + n[2] * v[2] > 0.0);
         // uv law
         assert!(g.verts.iter().all(|v| (0.0..=1.0).contains(&v.uv[1])));
+    }
+
+    #[test]
+    fn measured_tyre_keeps_its_bead_on_the_rim() {
+        // a 0.30 m model tyre asked for at 0.33 m: the sidewall stretches,
+        // the bead stays where the model has it
+        let mut pts = Vec::new();
+        for i in 0..=40 {
+            let t = i as f64 / 40.0 * std::f64::consts::PI;
+            pts.push((0.1 * t.sin(), 0.25 - 0.05 * t.cos()));
+            pts.push((-0.1 * t.sin(), 0.25 - 0.05 * t.cos()));
+        }
+        let lo = |p: &[(f64, f64)]| p.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+        let as_modelled = profile(&pts, 0.30, 0.2, 0.19);
+        let prof = profile(&pts, 0.33, 0.2, 0.19);
+        let rmax = prof.iter().map(|p| p.1).fold(0.0, f64::max);
+        assert!((lo(&prof) - lo(&as_modelled)).abs() < 1e-9, "bead moved: {} vs {}", lo(&prof), lo(&as_modelled));
+        assert!((rmax - 0.33).abs() < 1e-6, "radius {rmax}");
     }
 
     #[test]
