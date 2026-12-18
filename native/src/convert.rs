@@ -625,7 +625,7 @@ pub(crate) fn locks_flush() {
 }
 
 /// Does the file carry CSP's protection marker (at the start or the end)?
-fn kn5_marked(p: &Path) -> bool {
+pub(crate) fn kn5_marked(p: &Path) -> bool {
     let Some(stamp) = stamp_of(p) else { return false };
     lock_cached(format!("m|{}", p.display()), stamp, || {
         // ⚠ the marker is at the START of some files and at the END of others
@@ -680,6 +680,13 @@ pub(crate) fn kn5_protected(p: &Path) -> bool {
     }
     let Some(stamp) = stamp_of(p) else { return false };
     lock_cached(format!("f|{}", p.display()), stamp, || !converter_opens("kn5-lock", p))
+}
+
+/// Locked by its author (any kn5 carries CSP's marker), whether or not the
+/// converter can decrypt it: evoview can't read these, and they are not ours
+/// to hand out.
+pub(crate) fn car_encrypted(dir: &Path) -> bool {
+    car_kn5s(dir).iter().any(|k| kn5_marked(k))
 }
 
 pub(crate) fn car_kn5s(dir: &Path) -> Vec<PathBuf> {
@@ -962,6 +969,7 @@ pub fn cars() -> Value {
             }
             let mut c = ui_car(p);
             c.insert("protected".into(), json!(car_protected(p)));
+            c.insert("encrypted".into(), json!(car_encrypted(p)));
             Some(c)
         }) else { continue };
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

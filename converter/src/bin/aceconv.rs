@@ -32,6 +32,9 @@ const USAGE: &str = "aceconv <command> ...
   pack-share <kspkg | track dir> <out.acemod>
   unpack-share <in.acemod> <out.kspkg | dir>
   acd <ac1 car dir> [file...]               print a car's data files (data.acd or data\\)
+  car-lock <ac1 car dir> / kn5-lock <kn5>   exit 0 when the model opens (plain or decryptable), else 1 + why
+  kn5-decrypt <in.kn5> <out.kn5>            write the plain kn5 (CSP encryption removed)
+  kn5-geocheck <kn5>...                     per file: normals agreement before/after decrypt, edge spread
   car <ac1 car dir> <out dir> [--id <id>] [--donor <zip>] [--refmats <dir>] [--content <content.kspkg>]
                                             convert an AC1 car -> <out>\\<id>.kspkg + <id>.json
   car-frame <ac1 car dir>                   the car's EVO frame (datum, wheel centres, CoG) as json
@@ -385,6 +388,55 @@ fn run() -> Result<()> {
             for n in &a[3..] {
                 println!("===== {n}");
                 println!("{}", d.get(&n.to_lowercase()).map(|s| s.as_str()).unwrap_or("<missing>"));
+            }
+        }
+        "kn5-lock" => {
+            // exit 0: this kn5 opens (plain, or decryptable); 1: locked, reason on stdout
+            match aceconv::ac1::kn5_decrypt::status(Path::new(arg(2)?)) {
+                Ok(()) => println!("ok"),
+                Err(e) => {
+                    println!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "kn5-decrypt" => {
+            // write the plain kn5 the converter reads (decrypted when CSP-encrypted)
+            let b = aceconv::ac1::kn5_decrypt::open(Path::new(arg(2)?))?;
+            std::fs::write(arg(3)?, &b[..])?;
+            println!("{} bytes", b.len());
+        }
+        "kn5-geocheck" => {
+            // decrypt each file and print its normals-vs-triangles score before/after
+            for p in &a[2..] {
+                match aceconv::ac1::kn5_decrypt::geometry_check(Path::new(p)) {
+                    Ok((v, Some(c))) => println!("v{v}	{:.3}	{:.3}	{:.1}	{}	{}	{p}", c.before, c.after, c.spread, c.meshes, if c.ok() { "ok" } else { "FAIL" }),
+                    Ok((v, None)) => println!("v{v}	-	-	-	0	plain	{p}"),
+                    Err(e) => println!("ERR	-	-	-	0	{e}	{p}"),
+                }
+            }
+        }
+        "car-lock" => {
+            // exit 0: the car's model opens (plain, or decryptable); 1: locked, reason on stdout
+            // the key check on the model the converter would load: no decrypt
+            let lock = aceconv::ac1::car::Car::model_path(Path::new(arg(2)?)).and_then(|p| {
+                let f = std::fs::File::open(&p)?;
+                // SAFETY: read-only map of a file nobody writes meanwhile
+                let map = unsafe { memmap2::Mmap::map(&f)? };
+                if aceconv::ac1::kn5_decrypt::detect(&map).is_some() {
+                    aceconv::ac1::kn5_decrypt::status(&p)
+                } else if aceconv::ac1::kn5::protected(&map) {
+                    anyhow::bail!("{}: protected by its author", p.display())
+                } else {
+                    Ok(())
+                }
+            });
+            match lock {
+                Ok(()) => println!("ok"),
+                Err(e) => {
+                    println!("{e:#}");
+                    std::process::exit(1);
+                }
             }
         }
         "car" => {

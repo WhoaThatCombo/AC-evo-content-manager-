@@ -160,7 +160,7 @@ Turns cars and tracks from the original Assetto Corsa installed on your PC into 
 - Nothing from either game is shipped: the base car and the material / sound templates are built once from **your own** AC EVO install, the first time you convert.
 - Converting again replaces the earlier version, and earlier conversions of the same car or track are offered for replacement. Replacing a car also resets the game's saved cameras and mirrors for it (the settings files are backed up first).
 - A track is added to the game's track list only when you ask, with the game closed, using the same backed-up and verified writer as track deploy.
-- Cars and tracks protected by their authors (CSP encryption) are marked and not converted.
+- Cars and tracks encrypted by their authors with Custom Shaders Patch are decrypted for conversion (models, textures and geometry restored). A few use a newer CSP variant that can't be restored yet (some No Hesi cars), and models whose key isn't in the built-in table stay locked; both are marked and not converted. Encrypted mods are never offered to other players and don't appear in evoview.
 - Runs in the background at low priority: half your CPU cores by default, fewer when memory is short (both adjustable).
 
 The converter is new: tracks have had less in-game testing than cars, and the result depends on the source car / track. Please report anything that looks or drives wrong, with the name and the newest log from `Saved Games\ACE\Logs`.

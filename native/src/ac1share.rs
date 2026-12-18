@@ -8,8 +8,8 @@
 //! ones whose sounds live in the game's global sound bank (content/sfx/
 //! GUIDs.txt names `event:/cars/<folder>/...`; a mod carries its own bank
 //! and GUIDs in its folder); stock tracks are the fixed list AC1 shipped.
-//! Locked (CSP-encrypted) content is not offered either: its authors locked
-//! it, and evoview cannot read it.
+//! CSP-encrypted content is not offered either, even what the converter can
+//! decrypt: its authors locked it, and evoview cannot read it.
 //!
 //! Manifest paths: `ac1/cars/<folder>/<file>` and `ac1/tracks/<folder>/
 //! <file>`, landing under the joiner's AC1 install (Settings > Convert's
@@ -79,7 +79,7 @@ fn car_dir(folder: &str) -> Option<PathBuf> {
         return None;
     }
     let d = root()?.join("content").join("cars").join(folder);
-    (d.is_dir() && !crate::convert::car_protected(&d)).then_some(d)
+    (d.is_dir() && !crate::convert::car_encrypted(&d)).then_some(d)
 }
 
 fn track_dir(folder: &str) -> Option<PathBuf> {
@@ -87,7 +87,7 @@ fn track_dir(folder: &str) -> Option<PathBuf> {
         return None;
     }
     let d = root()?.join("content").join("tracks").join(folder);
-    let locked = crate::converttrack::used_kn5s(&d).iter().any(|k| crate::convert::kn5_protected(k));
+    let locked = crate::converttrack::used_kn5s(&d).iter().any(|k| crate::convert::kn5_marked(k));
     (d.is_dir() && !locked).then_some(d)
 }
 

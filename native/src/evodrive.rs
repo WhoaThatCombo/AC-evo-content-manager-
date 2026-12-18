@@ -357,12 +357,13 @@ pub(crate) fn ac1_name_ok(x: &str) -> bool {
 
 /// The AC1 install's cars and tracks for evoview, which drives them as they
 /// are (no conversion): the Convert page's lists, renamed `ac1:<folder>`.
-/// Locked (CSP-protected) models are left out - evoview cannot read them.
+/// CSP-encrypted models are left out (even ones the converter decrypts):
+/// evoview reads the files as they are.
 fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
     let cars = crate::convert::cars();
     let cars: Vec<Value> = cars.get("cars").and_then(|c| c.as_array()).into_iter().flatten()
         // locked models, and cars from extra folders (evoview reads the install only)
-        .filter(|c| c.get("protected") != Some(&json!(true)) && c.get("from").is_none())
+        .filter(|c| c.get("encrypted") != Some(&json!(true)) && c.get("from").is_none())
         .filter_map(|c| {
             let folder = c.get("folder")?.as_str()?;
             let id = format!("ac1:{folder}");
@@ -381,7 +382,7 @@ fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
         }).collect();
     let tracks = crate::converttrack::tracks();
     let tracks: Vec<Value> = tracks.get("tracks").and_then(|c| c.as_array()).into_iter().flatten()
-        .filter(|t| t.get("protected") != Some(&json!(true)) && t.get("from").is_none())
+        .filter(|t| t.get("encrypted") != Some(&json!(true)) && t.get("from").is_none())
         .filter_map(|t| {
             let folder = t.get("folder")?.as_str()?;
             let id = format!("ac1:{folder}");

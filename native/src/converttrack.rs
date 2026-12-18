@@ -75,6 +75,7 @@ pub fn tracks() -> Value {
             let mut t = ui_track(p, ls.first().map(|x| x.as_str()));
             t.insert("layouts".into(), json!(ls));
             t.insert("protected".into(), json!(used_kn5s(p).iter().any(|k| kn5_protected(k))));
+            t.insert("encrypted".into(), json!(used_kn5s(p).iter().any(|k| crate::convert::kn5_marked(k))));
             Some(t)
         }) else { continue };
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
