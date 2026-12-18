@@ -242,6 +242,14 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let coast: Vec<(f64, f64)> = if s.coast.len() >= 2 { s.coast.iter().map(|p| (p.0, p.1.abs() * 2.0)).collect() } else { s.torque.clone() };
     let kin_kw = peak_kw(&s.torque, c.d.limiter);
     let front_kw = s.front.as_ref().map(|f| peak_kw(&f.0, f64::MAX)).unwrap_or(0.0);
+    // a torque curve that never drives is no hybrid: nohesituned's
+    // porsche_cayman_718_gt4_rs brakes the crank with it (6500 | 0,
+    // 7000 | -7520, 7200 | 0: a rev limiter); it would be an ERS of 0 kW
+    // and a 0 kJ battery
+    if kin_kw <= 0.0 && front_kw <= 0.0 {
+        c.note("physics: the ERS torque curve never drives (no positive torque) - no ERS");
+        return Ok(());
+    }
     let mut battery = kin_kw * s.discharge_s + s.front.as_ref().map(|f| front_kw * f.1).unwrap_or(0.0);
     if battery <= 0.0 {
         // no DISCHARGE_TIME: one lap's deploy allowance, else 33 s of the peak (the SF15-T's)

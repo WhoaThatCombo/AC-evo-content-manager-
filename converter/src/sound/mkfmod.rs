@@ -431,8 +431,10 @@ impl<'a> Gen<'a> {
                         self.note(format!("curve {c} ({class}.{name}): no parameter layout drives it - dropped"));
                         continue;
                     };
-                    // a curve driven by the event's timeline (AC1 banks name it in their CTRL items) is no parameter
-                    if !bk.timelines.contains_key(&gp) {
+                    // a curve driven by the event's timeline (AC1 banks name it in their CTRL items) is no parameter;
+                    // its x is a 48 kHz sample position (u32), Studio's position seconds
+                    let on_tl = bk.timelines.contains_key(&gp);
+                    if !on_tl {
                         self.params_used.insert(gp);
                     }
                     let mut pids = Vec::new();
@@ -445,7 +447,8 @@ impl<'a> Gen<'a> {
                             }),
                             _ => *y,
                         };
-                        let mut o = X::new("AutomationPoint", pid).p("position", ff(f32::from_bits(*x))).p("value", ff(val));
+                        let pos = if on_tl { fd(*x as f64 / 48000.0) } else { ff(f32::from_bits(*x)) };
+                        let mut o = X::new("AutomationPoint", pid).p("position", pos).p("value", ff(val));
                         if *shape != 0.0 {
                             o = o.p("curveShape", ff(*shape));
                         }
@@ -554,8 +557,10 @@ impl<'a> Gen<'a> {
                         _ => {}
                     }
                 }
-                // (a 1.08 effect has fewer parameters than its 2.03 class: ChannelMix 1.08 stops at 32 gains)
-                if let (Some(a), Some(b)) = (missing.first(), missing.last()) {
+                // (a 1.08 effect has fewer parameters than its 2.03 class: ChannelMix 1.08 stops at 32 gains, its
+                // input-to-output channel map fixed at identity - 2.03's default for the 32 channel parameters: not noted)
+                let cm_identity = class == "ChannelMixEffect" && missing.first() == Some(&33) && missing.len() == 32;
+                if let (Some(a), Some(b), false) = (missing.first(), missing.last(), cm_identity) {
                     self.notes.push(format!("{class} {id}: parameters {a}..={b} missing ({} at their defaults)", missing.len()));
                 }
                 let (autos, _) = self.automation(bk, class, id, props, objs);

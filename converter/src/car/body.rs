@@ -293,7 +293,11 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         // shaded as bodywork, near black under the roof
         // - opaque, and inside the cockpit's bounds: not a door mirror or a
         // side window on an INT material (bdc_streetspec_miata_v4)
-        let cabin = !i.cockpit && i.under == Under::Body && m.name.to_ascii_uppercase().starts_with("INT") && cockpit_mats.contains(&i.material)
+        // - or a self-lit part there that is no lamp (bdc_streetspec_aristo_v4's
+        //   s14int_jvc_screen, ksEmissive 3, beside the cockpit's nodes): an
+        //   exterior part has no emission, so the screen showed only lit
+        let lit = m.prop("ksEmissive").is_some_and(|p| p.v3.iter().any(|&e| e > 0.05)) && !h.lamps.contains(&i.node.to_lowercase());
+        let cabin = !i.cockpit && i.under == Under::Body && (m.name.to_ascii_uppercase().starts_with("INT") && cockpit_mats.contains(&i.material) || lit)
             && m.blend_mode == 0 && !m.alpha_tested && !m.shader.to_lowercase().contains("glass")
             && crate::car::geometry::in_cockpit_box(i, cockpit_box);
         // an LED outside COCKPIT_HR inside its bounds (leds::plan took it)
@@ -321,9 +325,10 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             (kind, h.groups.get(&i.node.to_lowercase()).cloned().unwrap_or_default())
         } else if kind == Kind::Glass && interior {
             (kind, glass_role(i, f, lo, hi).to_string())
-        } else if h.backlights.contains(&i.node.to_lowercase()) {
-            // dash backlights: a section of their own (lit by the lamp stage)
-            (kind, "backlight".to_string())
+        } else if h.backlights.contains_key(&i.node.to_lowercase()) {
+            // dash backlights: a section of their own per colour (lit by
+            // the lamp stage)
+            (kind, h.groups.get(&i.node.to_lowercase()).cloned().unwrap_or_else(|| "backlight".to_string()))
         } else {
             (kind, String::new())
         };

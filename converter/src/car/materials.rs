@@ -104,8 +104,12 @@ pub struct Hints {
     pub groups: HashMap<String, String>,
     /// lower-case cockpit node names that are LEDs
     pub leds: HashSet<String>,
-    /// lower-case cockpit node names lit as dash backlights
-    pub backlights: HashSet<String>,
+    /// lower-case cockpit node names lit as dash backlights -> their AC1
+    /// lights.ini COLOR (the LED stage takes them as headlamp LEDs)
+    pub backlights: HashMap<String, [f32; 3]>,
+    /// backlights that glow by themselves: they stay interior backlights
+    /// (lit with the ignition), never LEDs
+    pub glowing_backlights: HashSet<String>,
     /// lower-case node names left out of the car (AC1-only effects such as
     /// fake light cones)
     pub drop: HashSet<String>,

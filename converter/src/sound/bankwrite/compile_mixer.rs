@@ -405,6 +405,7 @@ fn effect_props(cx: &mut Ctx, e: &Obj) -> Result<Vec<Prop>> {
         for c in &cs {
             super::compile_event::curve(cx, c, &e.id, i)?;
         }
+        let cs = cs.iter().map(|c| super::compile_event::curve_id(cx, c)).collect();
         props.push(cx.prop(&e.class, i, cs, Vec::new())?);
     }
     Ok(props)

@@ -336,7 +336,13 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let bars = leds::screen_series(&car, &insts);
     let h0 = hints.clone();
     let mut led_plan = leds::prepare(&car, &k, &insts, &files, &id, &mut hints);
-    let disp_plan = display::prepare(&car, &k, &frame, &insts, &files, &id, &hints.leds, &bars);
+    // a dash backlight on an LED lights the surface the page sits on: not
+    // something live in front of it (bmw_z4_gt3's INT_HR_SUB4 holds the
+    // whole screen, and the page lost its backdrop and bar segments)
+    let live: std::collections::HashSet<String> = hints.leds.iter()
+        .filter(|n| !led_plan.leds.iter().any(|l| &l.node == *n && matches!(l.what, leds::LedKind::Lights(..))))
+        .cloned().collect();
+    let disp_plan = display::prepare(&car, &k, &frame, &insts, &files, &id, &live, &bars);
     if !disp_plan.series_used.is_empty() {
         hints = h0;
         hints.page_series = disp_plan.series_used.clone();

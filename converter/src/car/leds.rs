@@ -75,6 +75,10 @@ pub enum LedKind {
     Fuel(f32),
     /// fires with an EVO group: (group field, physics value, colour) rules
     Groups(Vec<(u32, f32, [f32; 3])>),
+    /// an AC1 dash backlight: on with the headlamps (the low / high beam
+    /// light stages) at this LED value; true: lit past its texture (glows
+    /// in the texture's luminance, as a first-method LED)
+    Lights(f32, bool),
 }
 
 #[derive(Default)]
@@ -90,6 +94,14 @@ pub struct LedPlan {
     pub lum: Vec<(String, crate::io::texture::Image)>,
     /// LED node (lower case) -> its AC1 txDiffuse
     pub tex_of: HashMap<String, String>,
+    /// a backlight without a texture of its own (none or AC1's NULL.dds):
+    /// node -> its off look, a plain white x the cabin tint of its
+    /// ksAmbient / ksDiffuse (ks_mazda_miata_ecu_pro's white needles)
+    pub plain: HashMap<String, f32>,
+    /// LED nodes (lower case) whose AC1 material takes no light (ksDiffuse
+    /// and ksAmbient 0, ks_bmw_m235i_racing's rpm_lights): black while off,
+    /// their texture only lit
+    pub dark_off: HashSet<String>,
     pub notes: Vec<String>,
 }
 
@@ -282,6 +294,10 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
         let e = k.materials.get(i.material)?.prop("ksEmissive")?.v3;
         (e.iter().any(|x| *x > 0.0)).then(|| (i.node.to_lowercase(), e))
     }).collect();
+    p.dark_off = insts.iter().filter(|i| k.materials.get(i.material).is_some_and(|m| {
+        let v = |n: &str| m.prop(n).map_or(1.0, |p| p.value);
+        v("ksDiffuse") < 0.02 && v("ksAmbient") < 0.02
+    })).map(|i| i.node.to_lowercase()).collect();
     let mut tex_cache: HashMap<String, Option<([f32; 3], crate::io::texture::Image)>> = HashMap::new();
     let mut tex_raw: HashMap<String, Option<crate::io::texture::Image>> = HashMap::new();
     let di = car.ini("digital_instruments.ini");
@@ -568,10 +584,89 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
         let extra = extra.remove(&node).unwrap_or_default();
         p.leds.push(Led { index, node, what, colour, hidden, extra });
     }
+    // AC1 dash backlights (lights.ini LIGHT_n on cockpit parts) are lit
+    // with the headlamps only: LEDs of the low / high beam light stages,
+    // the base the part's own texture, the glow its colour map x the
+    // COLOR's hue (as AC1's txDiffuse x COLOR); one LED per colour. Without
+    // a free LED a backlight stays the lamp stage's (lit with the ignition).
+    let mut bl: Vec<(String, [f32; 3])> = hints.backlights.iter().map(|(n, c)| (n.clone(), *c)).collect();
+    bl.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut shared: Vec<([u32; 5], usize)> = Vec::new();
+    let mut n_bl = 0;
+    for (node, col) in bl {
+        let Some((true, tex)) = nodes.get(&node).cloned() else { continue };
+        if hints.glowing_backlights.contains(&node) {
+            continue;
+        }
+        if p.leds.iter().any(|l| l.node == node) {
+            continue;
+        }
+        // a COLOR past what one LED value carries (a telltale at 0,50,0)
+        // saturates its texture in AC1: the hue of the lit texels and the
+        // texture's luminance, as a first-method LED; a dim one (a dial at
+        // 0,3,0) is its colour map x the COLOR's hue at a lower value
+        let top = col[0].max(col[1]).max(col[2]) * BACKLIGHT_LED;
+        let hot = top > 1.0;
+        let info = tex.as_ref().and_then(|t| tex_cache.entry(t.to_lowercase()).or_insert_with(|| tex_info(k, t)).as_ref());
+        let hue = if hot {
+            let mean = tex.as_ref().and_then(|t| covered_mean(k, t, insts, &node, &mut tex_raw)).or(info.map(|i| i.0)).unwrap_or([1.0; 3]);
+            lit_hue(mean, col)
+        } else {
+            fx::hue(col)
+        };
+        if hot {
+            if let (Some(t), Some(i)) = (&tex, info) {
+                if !p.lum.iter().any(|(n, _)| n.eq_ignore_ascii_case(t)) {
+                    p.lum.push((t.clone(), i.1.clone()));
+                }
+            }
+        }
+        let v = top.clamp(0.02, 1.0);
+        let key = [hue[0], hue[1], hue[2], v, hot as u8 as f32].map(|x| (x * 1000.0).round() as u32);
+        let index = match shared.iter().find(|s| s.0 == key) {
+            Some(s) => s.1,
+            None => {
+                let i = p.leds.iter().map(|l| l.index + 1).max().unwrap_or(0);
+                if i >= 26 {
+                    p.notes.push(format!("leds: no LED left for the backlight {node} - lit with the ignition"));
+                    continue;
+                }
+                shared.push((key, i));
+                i
+            }
+        };
+        hints.leds.insert(node.clone());
+        hints.groups.insert(node.clone(), format!("led{index}"));
+        hints.backlights.remove(&node);
+        if let Some(t) = &tex {
+            p.tex_of.insert(node.clone(), t.clone());
+        }
+        if tex.as_deref().map_or(true, |t| t.is_empty() || t.eq_ignore_ascii_case("null.dds")) {
+            if let Some(m) = insts.iter().find(|i| i.node.to_lowercase() == node).and_then(|i| k.materials.get(i.material)) {
+                let pr = |n: &str| crate::car::materials::prop(m, n);
+                p.plain.insert(node.clone(), crate::car::materials::cabin_tint(pr("ksAmbient").unwrap_or(0.3), pr("ksDiffuse").unwrap_or(0.4)));
+            }
+        }
+        p.leds.push(Led { index, node, what: LedKind::Lights(v, hot), colour: hue, hidden: false, extra: Vec::new() });
+        n_bl += 1;
+    }
+    if n_bl > 0 {
+        p.notes.push(format!("leds: {n_bl} dash backlight(s) on {} LED(s), lit with the headlamps", shared.len()));
+    }
     p.notes.push(format!("leds: {} LED(s) ({} shift light(s)), limiter {:.0} rpm", p.leds.len(),
         p.leds.iter().filter(|l| matches!(l.what, LedKind::Rpm(..))).count(), p.limiter));
     p
 }
+
+/// CarLedSystemData's main light stages (repeated: one per switch stage).
+const LIGHT_STAGES: u32 = 19;
+
+/// OURS: an AC1 backlight COLOR to an LED value, by eye against AC1 at
+/// night: 0.25 / 2.0 (evoview's AC1 emissive gain over its LED gain) drew
+/// ks_ford_mustang_2015's dials and ks_mazda_miata_ecu_pro's numerals
+/// 1.5..2x AC1's brightness; half that matches (0,3,0 -> 0.19; stock
+/// ks_mazda_mx5_na's dial LEDs run at 0.05, its telltale at 0.3).
+const BACKLIGHT_LED: f32 = 0.0625;
 
 fn instance(led: usize, value: f32, colour: [f32; 3], blink: Option<f32>, intensity: f32) -> Msg {
     let mut m = Msg::default();
@@ -619,6 +714,14 @@ pub fn led_system(tmpl: &Msg, p: &LedPlan) -> Msg {
                 }
             }
             LedKind::Fuel(lt) => groups.entry(4).or_default().push(instance(l.index, lt, l.colour, None, 1.0)),
+            // the main light stages 2 and 3 (low / high beam; stage 1 is
+            // the switch's off position: stock ks_mazda_mx5_na lights its
+            // dial and headlamp telltale LEDs in stages 2 and 3 only)
+            LedKind::Lights(v, _) => {
+                for st in [1, 2] {
+                    groups.entry(LIGHT_STAGES + 1000 * st).or_default().push(instance(l.index, 0.0, l.colour, None, v));
+                }
+            }
             LedKind::Groups(ref g) => {
                 for &(f, v, c) in g {
                     groups.entry(f).or_default().push(instance(l.index, v, c, None, 1.0));
@@ -725,6 +828,10 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
     let mut batches = Vec::new();
     for s in plan.sections.iter().filter(|s| s.kind == Kind::Led) {
         let Some(led) = s.parts.iter().find_map(|(ii, _)| lp.leds.iter().find(|l| l.node == insts[*ii].node.to_lowercase())) else { continue };
+        if std::env::var_os("ACECONV_LED_LOG").is_some() {
+            let nodes: Vec<String> = s.parts.iter().map(|(ii, _)| insts[*ii].node.clone()).collect();
+            notes.push(format!("leds: section {} -> led {} ({}) parts {:?}", s.name, led.index, led.node, nodes));
+        }
         let Some((_, _, _, _, mat)) = written.iter().find(|w| w.0 == s.name) else { continue };
         let generic = files.get(mat).and_then(|b| Msg::parse(b).ok()).unwrap_or_default();
         let Some(mut m) = lp.template.clone() else {
@@ -744,7 +851,10 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
         // emission (the LED colour tints it); second method: dark until on,
         // then the texture itself
         let ac1_tex = s.parts.iter().find_map(|(ii, _)| lp.tex_of.get(&insts[*ii].node.to_lowercase()).cloned());
-        let lum = ac1_tex.as_ref().filter(|_| !led.hidden).and_then(|t| lp.lum.iter().position(|(n, _)| n.eq_ignore_ascii_case(t)));
+        // (a backlight glows in its colour map, not the LED luminance)
+        let lum = ac1_tex.as_ref().filter(|_| !led.hidden && !matches!(led.what, LedKind::Lights(_, false)))
+            .and_then(|t| lp.lum.iter().position(|(n, _)| n.eq_ignore_ascii_case(t)));
+        let dark = s.parts.iter().all(|(ii, _)| lp.dark_off.contains(&insts[*ii].node.to_lowercase()));
         match &tex {
             Some(t) if led.hidden => {
                 // black, not empty: an empty slot falls back to the parent's
@@ -772,6 +882,12 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
                 set_slot(&mut m, "Base_EmissiveMap", &e);
                 set_prop(&mut m, "Base_HasBaseColorMap", &[1.0]);
                 set_prop(&mut m, "Base_HasEmissiveMap", &[1.0]);
+                if dark {
+                    // unlit in AC1: its emission only
+                    set_slot(&mut m, "Base_BaseColorMap", &black(files, &base));
+                    set_prop(&mut m, "Base_HasBaseColorMap", &[0.0]);
+                    set_prop(&mut m, "Base_Basecolor", &[0.0, 0.0, 0.0, 1.0]);
+                }
                 // the AC1 texture is a plain painted dome, not the stock
                 // LED's metal reflector (template metalness 0.6)
                 set_prop(&mut m, "Base_Metalness", &[0.0]);
@@ -783,6 +899,15 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
                 let w = format!("{base}\\texture\\leds\\led_white.texture");
                 if files.get(&w).is_none() {
                     fx::uniform_texture(files, &w, [255, 255, 255, 255], false);
+                }
+                // a backlit part without a texture keeps its plain look
+                // while off: white x its cabin tint (ks_mazda_miata_ecu_pro's
+                // white needles, on int_white / NULL.dds, went black by day)
+                if let Some(&c) = lp.plain.get(&led.node) {
+                    set_slot(&mut m, "Base_BaseColorMap", &w);
+                    set_prop(&mut m, "Base_HasBaseColorMap", &[1.0]);
+                    set_prop(&mut m, "Base_Basecolor", &[c, c, c, 1.0]);
+                    set_prop(&mut m, "Base_Metalness", &[0.0]);
                 }
                 set_slot(&mut m, "Base_EmissiveMap", &w);
                 set_prop(&mut m, "Base_HasEmissiveMap", &[1.0]);
@@ -807,7 +932,7 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
                 own_slot(&mut m, "Base_OpacityMap");
             }
         }
-        let v = (led.index * 10).min(250) as u8;
+        let v = mask_value(led.index);
         let mp = format!("{base}\\texture\\leds\\led_mask_{:02}.texture", led.index + 1);
         fx::uniform_texture(files, &mp, [v, v, v, 255], false);
         set_slot(&mut m, "LedMask", &mp);
@@ -836,13 +961,35 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
     }
     files.put(&ap, actor.encode());
     notes.push(format!("leds: {} LED material(s), LED system with {} rule(s), limiter {:.0}", batches.len(),
-        lp.leds.iter().map(|l| match &l.what { LedKind::Rpm(_, Some(_)) => 2, LedKind::Groups(g) => g.len(), _ => 1 }).sum::<usize>(), lp.limiter));
+        lp.leds.iter().map(|l| match &l.what { LedKind::Rpm(_, Some(_)) | LedKind::Lights(..) => 2, LedKind::Groups(g) => g.len(), _ => 1 }).sum::<usize>(), lp.limiter));
     Ok(notes)
+}
+
+/// The LedMask red (of 255) that picks LED `index` (0-based). VehicleLed
+/// takes the first k (1-based) whose band top 0.03 + 0.04 (k - 1) the red
+/// is below; the stock 10 x (k - 1) drifts below its band from k = 14
+/// (130 / 255 = 0.5098 < 0.51 read as LED 13: ks_glickenhaus_scg003's
+/// STEER_LED_0, LED 14, lit with LED 13's green), so the middle of the
+/// band instead, 0.01 + 0.04 x index (LED 26's band runs past 1.0: 253).
+fn mask_value(index: usize) -> u8 {
+    if index == 0 {
+        return 0;
+    }
+    (255.0 * (0.01 + 0.04 * index as f64)).round().min(253.0) as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_mask_value_reads_back_as_its_led() {
+        for i in 0..26 {
+            let m = mask_value(i) as f64 / 255.0;
+            let k = (1..=26).find(|k| m < 0.03 + 0.04 * (*k as f64 - 1.0)).unwrap();
+            assert_eq!(k - 1, i, "index {i} mask {}", mask_value(i));
+        }
+    }
 
     #[test]
     fn no_leds_empties_every_group() {
@@ -921,6 +1068,23 @@ mod tests {
         let st = m.subs(19);
         assert_eq!(st.len(), 4);
         assert_eq!(st.iter().map(|s| s.subs(1).len()).collect::<Vec<_>>(), [0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_backlight_is_lit_in_the_low_and_high_beam_stages() {
+        // stock ks_mazda_mx5_na: its dial LEDs are off in stage 1 (the
+        // switch's off position), on in stages 2 and 3
+        let mut t = Msg::default();
+        for _ in 0..3 {
+            t.push(19, Val::Msg(Msg::default()));
+        }
+        let led = Led { index: 6, node: "gauges_numbers".into(), what: LedKind::Lights(0.375, false), colour: [0.0, 1.0, 0.0], hidden: false, extra: Vec::new() };
+        let p = LedPlan { limiter: 7000.0, leds: vec![led], ..Default::default() };
+        let m = led_system(&t, &p);
+        let st = m.subs(19);
+        assert_eq!(st.iter().map(|s| s.subs(1).len()).collect::<Vec<_>>(), [0, 1, 1]);
+        let i = &st[1].subs(1)[0];
+        assert_eq!(i.varint(1), Some(6));
     }
 
     #[test]

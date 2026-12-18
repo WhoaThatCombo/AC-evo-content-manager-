@@ -479,6 +479,17 @@ fn writable(e: Effect, notes: &mut Vec<String>, role: &str) -> Option<Effect> {
                 "FMOD Distance Filter" => Effect::Plugin { id, ident, params, props },
                 "FMOD Lowpass Simple" => Effect::Builtin { id, dsp: 20, params: vec![br::PVal::F(f(0).unwrap_or(22000.0))], props },
                 "FMOD Gain" => Effect::Builtin { id, dsp: 7, params: vec![br::PVal::F(f(0).unwrap_or(0.0)), br::PVal::D(Vec::new())], props },
+                "FMOD Highpass Simple" => Effect::Builtin { id, dsp: 26, params: vec![br::PVal::F(f(0).unwrap_or(10.0))], props },
+                // 1.08's pitch shifter plugin = the built-in pitch shift DSP (pitch, FFT size, overlap, max channels;
+                // AC1 plays it: the Hellcat's engines at 1.27), held to 2.03's ranges
+                "FMOD Pitch Shifter" => {
+                    let (p, n) = (f(0).unwrap_or(1.0), f(1).unwrap_or(1024.0));
+                    if !(0.5..=2.0).contains(&p) || !(256.0..=4096.0).contains(&n) {
+                        notes.push(format!("sound: {role}: pitch shifter {p} / FFT {n} held to [0.5, 2] / [256, 4096]"));
+                    }
+                    Effect::Builtin { id, dsp: 13, params: vec![br::PVal::F(p.clamp(0.5, 2.0)), br::PVal::F(n.clamp(256.0, 4096.0)), br::PVal::F(f(2).unwrap_or(4.0)),
+                        br::PVal::F(f(3).unwrap_or(0.0))], props }
+                }
                 // 1.08's tremolo plugin = the built-in tremolo DSP (same 8 parameters), held to the 2.03 ranges
                 "FMOD Tremolo" => {
                     const R: [(f32, f32, f32); 8] = [(0.1, 20.0, 5.0), (0.0, 1.0, 1.0), (0.0, 1.0, 0.0), (-1.0, 1.0, 0.0), (0.0, 1.0, 0.5),
@@ -550,6 +561,18 @@ fn ramp_as_decay(m0: f32, m1: f32, shape: f32, span: f32) -> (f32, f32) {
     }
 }
 
+/// An instrument fade-out (linear gain y0 -> y1 over `span` ms, bent by `shape` as Studio bends it:
+/// y0 + (y1 - y0) u^(16^shape)) as an AHDSR hold + decay, the way ramp_as_decay does a fader ramp.
+fn fade_as_decay(y0: f32, y1: f32, shape: f32, span: f32) -> (f32, f32) {
+    let g = |u: f32| y0 + (y1 - y0) * u.powf(16f32.powf(shape));
+    let db = |u: f32| 20.0 * (g(u).max(1e-4) / y0.max(1e-4)).log10();
+    let at = |lvl: f32| (0..=1000).map(|k| k as f32 / 1000.0).find(|u| db(*u) <= lvl).map(|u| u * span);
+    match (at(-1.0), at(-20.0)) {
+        (Some(t1), Some(t20)) if t20 > t1 => (t1, (t20 - t1) * 79.0 / 19.0),
+        _ => (0.0, span),
+    }
+}
+
 /// The modulators the writer builds: ADSR on volume (instruments and buses), randomizers on an
 /// instrument's pitch or start offset and on an event master's pitch (AC1 backfires). Others are left
 /// out (noted). `inst`: an instrument; `master`: an event master bus.
@@ -559,6 +582,7 @@ fn keep_mods(props: &[Prop], mods: &BTreeMap<Guid, Modu>, inst: bool, master: bo
         q.mods.retain(|m| {
             let ok = mods.get(m).map(|mo| match (mo.typ, p.index) {
                 (0, 0) => true,
+                (0, 1) => inst,
                 (1, 0) => true,
                 (1, 1 | 11) => inst || (master && p.index == 1),
                 _ => false,
@@ -712,6 +736,11 @@ fn ac1_bus_offset(leaf: &str, out: Guid) -> Option<f32> {
 const PEAK_CEILING: (f32, f32) = (-8.0, -2.0);
 const PEAK_CATCHER: &str = "{6a1f4c2e-8d3b-4e57-9c1a-2b7f0e5d9a43}";
 
+/// AC1's engine_ext bus compressor (content\sfx\common.bank: threshold dB, ratio, attack / release
+/// ms; pre-fader). `AC1_ENGINE_COMPRESSOR` seeds its id on a converted engine.
+const AC1_ENGINE_COMP: (f32, f32, f32, f32) = (-6.0, 2.5, 50.0, 200.0);
+const AC1_ENGINE_COMPRESSOR: &str = "{3d9b7e15-62c4-4f0a-8b1e-7c5a2f9d0e64}";
+
 /// OURS: how far a held limiter may sit over the sweep target (LU). Stock limiters sit a median
 /// 1.9 dB over their sweep and 7.7 dB at most; an AC1 limiter louder than this would clip the mix.
 const LIMITER_HEADROOM: f32 = 6.0;
@@ -825,8 +854,28 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         let out = a.bank.buses.get(&e.mixer_input).map(|b| b.output).unwrap_or(Guid::ZERO);
         ac1_bus_offset(leaf, out).unwrap_or(0.0)
     };
+    let silent = |ev: Guid| -> Result<bool> {
+        let s = collect(a, ev)?;
+        let e = &a.bank.events[&ev];
+        let master_vol = a.bank.buses.get(&e.master_bus).map(|b| b.volume).unwrap_or(0.0);
+        Ok(s.top.is_empty() || s.insts.is_empty() || master_vol <= -60.0 || muted(a, &s))
+    };
+    // a car whose CSP script plays its engine (the T180 family: graphics.lua starts /cars/<id>/engine_custom
+    // with rpms and throttle, engine_ext / engine_int left empty) has a standard engine event under that
+    // name: it stands in for both
+    let custom = match (by_leaf.get("engine_ext").or(by_leaf.get("engine_int")), by_leaf.get("engine_custom")) {
+        (Some(x), Some(c)) if silent(*x)? && !silent(*c)? => Some(*c),
+        _ => None,
+    };
     // roles levelled with engine_ext keep their offset from it
-    let ext_off = if by_leaf.contains_key("engine_ext") { bus_off("engine_ext") } else { bus_off("engine_int") };
+    let ext_off = match custom {
+        Some(c) => {
+            let out = a.bank.events.get(&c).and_then(|e| a.bank.buses.get(&e.mixer_input)).map(|b| b.output).unwrap_or(Guid::ZERO);
+            ac1_bus_offset("engine_ext", out).unwrap_or(0.0)
+        }
+        None if by_leaf.contains_key("engine_ext") => bus_off("engine_ext"),
+        None => bus_off("engine_int"),
+    };
     // AC1 parameter -> game parameter
     let mut pmap: HashMap<Guid, Guid> = HashMap::new();
     for p in a.bank.params.values() {
@@ -880,14 +929,21 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     let mut built: Vec<(Role, String)> = Vec::new();
     let keep: BTreeSet<Guid> = gm.params.params.keys().copied().chain(gm.bus.values().copied()).collect();
     for role in Role::ALL {
-        let Some((leaf, ev)) = role.sources().iter().find_map(|n| by_leaf.get(*n).map(|g| (*n, *g))) else { continue };
+        let Some((mut leaf, mut ev)) = role.sources().iter().find_map(|n| by_leaf.get(*n).map(|g| (*n, *g))) else { continue };
+        if silent(ev)? {
+            match custom.filter(|_| matches!(role, Role::EngineExt | Role::EngineInt)) {
+                Some(c) => {
+                    notes.push(format!("sound: AC1 {} is silent - {} from {} (the car's script plays it)", src_bank.names[&ev], role.name(), src_bank.names[&c]));
+                    (leaf, ev) = ("engine_custom", c);
+                }
+                _ => {
+                    notes.push(format!("sound: AC1 {} is silent (no instruments or muted) - the game's {} stays", src_bank.names[&ev], role.name()));
+                    continue;
+                }
+            }
+        }
         let s = collect(a, ev)?;
         let e = &a.bank.events[&ev];
-        let master_vol = a.bank.buses.get(&e.master_bus).map(|b| b.volume).unwrap_or(0.0);
-        if s.top.is_empty() || s.insts.is_empty() || master_vol <= -60.0 || muted(a, &s) {
-            notes.push(format!("sound: AC1 {} is silent (no instruments or muted) - the game's {} stays", src_bank.names[&ev], role.name()));
-            continue;
-        }
         let bus_out = *gm.bus.get(role.template()).ok_or_else(|| anyhow!("no game bus for {}", role.name()))?;
         let mut w = Work { a, insts: s.insts.iter().map(|i| (*i, a.bank.instruments[i].clone())).collect(),
             buses: s.buses.iter().map(|b| (*b, a.bank.buses[b].clone())).collect(),
@@ -960,6 +1016,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
                         let t = Trigger { sheet: (lp, 0.5, 1.0, pmax(&lp)), extra: vec![], looping: true, prob: None };
                         let ts = Trigger { looping: false, ..t.clone() };
                         let lt = a.bank.timelines.get(&a.bank.events[&lv].timeline);
+                        let own: Vec<Guid> = w.s.top.clone();
                         let n = w.merge(lv, ls, e.master_bus);
                         let mut n_sc = 0;
                         for i in n {
@@ -976,8 +1033,31 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
                         }
                         // the level pass's limiter trim, on the limiter's own (now group) bus
                         let lmb = a.bank.events[&lv].master_bus;
-                        if let Some(t) = lim_trim.get(&role) {
-                            w.gain(lmb, *t);
+                        if let Some(t) = lim_trim.get(&role).copied().filter(|t| *t < 0.0) {
+                            w.gain(lmb, t);
+                            // and the engine's own layers under it by as much, on the limiter parameter:
+                            // AC1 plays its limiter over the running engine (the 350Z's 8.8 dB over it),
+                            // the limiter's bounce dips down to the engine - trimmed alone, the engine
+                            // fills them (bounce 9.9 -> 6.7 dB p-p)
+                            let mut tops: Vec<Guid> = Vec::new();
+                            for i in &own {
+                                let Some(mut b) = w.insts.get(i).or(a.bank.instruments.get(i)).map(|x| x.inst().bus) else { continue };
+                                for _ in 0..16 {
+                                    match w.buses.get(&b).map(|x| x.output) {
+                                        Some(o) if o != e.master_bus && b != e.master_bus => b = o,
+                                        _ => break,
+                                    }
+                                }
+                                if b != e.master_bus && !tops.contains(&b) {
+                                    tops.push(b);
+                                }
+                            }
+                            for b in &tops {
+                                w.gate_tag("duck", *b, lp, &[(0.49, 0.0), (0.5, t)], &o.car_id);
+                            }
+                            if !tops.is_empty() {
+                                notes.push(format!("sound: {}: engine layers {t:+.1} dB under the held AC1 limiter (its trim)", role.name()));
+                            }
                         }
                         notes.push(format!("sound: {}: + AC1 limiter on the game's limiter parameter", role.name()));
                     }
@@ -1059,42 +1139,69 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
             }
             w.gain(*b, *db);
         }
-        // automation along the event's timeline (AC1 start-up sequences) has no counterpart in the
-        // writer: those curves are left out
+        // automation along the event's timeline: the game starts a persistent event (engine, turbo, ...)
+        // once, as AC1 does, so its timeline curves (the 812 Superfast's start-up fade-in) are kept on the
+        // timeline; a one-shot role's are handled below
         let on_timeline = |c: &Guid| w.curve_param.get(c).map(|p| a.bank.timelines.contains_key(p)).unwrap_or(false);
-        let n_tl = w.curves.keys().filter(|c| on_timeline(c)).count() - consts.len();
         // AC1 starts a backfire / gear event per pop or shift, so a volume curve along its timeline is a
         // fade from each start; the game's event is persistent and its instruments trigger on sheets:
         // the fade becomes a volume AHDSR on the instruments under that bus (decay = the curve's span).
+        // A curve that holds level before it falls (the 718 Cayman S: 0 dB to 1.7 s, then out in 0.2 s)
+        // fades from its last point within 0.5 dB of the start.
         let one_shot = matches!(role, Role::Backfire | Role::GearBox);
+        let n_tl = if one_shot { w.curves.keys().filter(|c| on_timeline(c)).count() - consts.len() } else { 0 };
         let mut fades: Vec<(Guid, [f32; 4])> = Vec::new();
+        // an instrument's own fade-out along the timeline (property 4, linear gain: the 787B's backfire)
+        let mut inst_fades: Vec<(Guid, [f32; 4])> = Vec::new();
         if one_shot {
             for b in w.buses.values() {
                 for p in b.props.iter().filter(|p| p.index == 0) {
                     for c in p.curves.iter().filter(|c| on_timeline(c)) {
                         let Some(cv) = w.curves.get(c) else { continue };
-                        if let (Some(p0), Some(p1)) = (cv.pts.first(), cv.pts.last()) {
-                            // positions: timeline samples (48 kHz); values: fader-mapped
+                        let db = |m: f32| super::ac1bank::fader_db(m);
+                        let falls = cv.pts.windows(2).all(|x| x[1].1 <= x[0].1);
+                        let Some(p0) = cv.pts.iter().rev().find(|p| db(p.1) >= db(cv.pts[0].1) - 0.5) else { continue };
+                        let Some(p1) = cv.pts.last() else { continue };
+                        // positions: timeline samples (48 kHz); values: fader-mapped
+                        let (x0, x1) = (p0.0 as f32 / 48.0, p1.0 as f32 / 48.0);
+                        if x1 > x0 && (cv.pts.len() == 2 || falls) {
+                            // the ramp runs in the fader domain, bent by its shape; the AHDSR decay is a dB
+                            // line: hold to the ramp's -1 dB point, then fall at its slope from -1 to -20 dB (OURS)
+                            let (m0, m1) = (p0.1, p1.1);
+                            let (h, d) = ramp_as_decay(m0, m1, p0.2, x1 - x0);
+                            fades.push((b.id, [x0 + h, db(cv.pts[0].1), d, db(m1)]));
+                        }
+                    }
+                }
+            }
+            for (iid, it) in &w.insts {
+                for p in it.inst().props.iter().filter(|p| p.index == 4) {
+                    for c in p.curves.iter().filter(|c| on_timeline(c)) {
+                        let Some(cv) = w.curves.get(c) else { continue };
+                        if let [p0, p1] = cv.pts[..] {
                             let (x0, x1) = (p0.0 as f32 / 48.0, p1.0 as f32 / 48.0);
-                            if cv.pts.len() == 2 && x1 > x0 {
-                                // the ramp runs in the fader domain, bent by its shape; the AHDSR decay is a dB
-                                // line: hold to the ramp's -1 dB point, then fall at its slope from -1 to -20 dB (OURS)
-                                let (m0, m1) = (p0.1, p1.1);
-                                let (h, d) = ramp_as_decay(m0, m1, p0.2, x1 - x0);
-                                fades.push((b.id, [x0 + h, super::ac1bank::fader_db(m0), d, super::ac1bank::fader_db(m1)]));
+                            // relative to the instrument's start on the AC1 timeline
+                            let st = a.bank.timelines.get(&e.timeline).and_then(|tl| tl.insts.iter().find(|x| x.0 == *iid)).map(|x| x.1 as f32 / 48.0).unwrap_or(0.0);
+                            if x1 > x0 && p1.1 < p0.1 {
+                                let (h, d) = fade_as_decay(p0.1, p1.1, p0.2, x1 - x0);
+                                inst_fades.push((*iid, [(x0 - st).max(0.0) + h, 0.0, d, -80.0]));
                             }
                         }
                     }
                 }
             }
         }
-        let n_tl = n_tl - fades.len();
+        let n_tl = n_tl - fades.len() - inst_fades.len();
         if n_tl > 0 {
             notes.push(format!("sound: {rn}: {n_tl} timeline automation curve(s) left out"));
         }
         if !fades.is_empty() {
             notes.push(format!("sound: {rn}: {} timeline volume fade(s) -> instrument AHDSR (decay {})", fades.len(),
                 fades.iter().map(|x| format!("{:.0} ms from {:.1} to {:.0} dB at {:.0} ms", x.1[2], x.1[1], x.1[3], x.1[0])).collect::<Vec<_>>().join(", ")));
+        }
+        if !inst_fades.is_empty() {
+            notes.push(format!("sound: {rn}: {} timeline instrument fade-out(s) -> instrument AHDSR (decay {})", inst_fades.len(),
+                inst_fades.iter().map(|x| format!("{:.0} ms at {:.0} ms", x.1[2], x.1[0])).collect::<Vec<_>>().join(", ")));
         }
         let mut n_cut = 0usize;
         let outs: HashMap<Guid, Guid> = w.buses.values().map(|b| (b.id, b.output)).collect();
@@ -1111,7 +1218,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
             false
         };
         let fp = |props: &[Prop]| -> Vec<Prop> {
-            props.iter().map(|p| Prop { index: p.index, a: p.a, b: p.b, map: p.map, curves: p.curves.iter().filter(|c| !on_timeline(c)).map(&f).collect(),
+            props.iter().map(|p| Prop { index: p.index, a: p.a, b: p.b, map: p.map, curves: p.curves.iter().filter(|c| !(one_shot && on_timeline(c))).map(&f).collect(),
                 mods: p.mods.iter().map(&f).collect() })
                 .filter(|p| !(p.curves.is_empty() && p.mods.is_empty()) || props.iter().any(|q| q.index == p.index && q.curves.is_empty() && q.mods.is_empty()))
                 .collect()
@@ -1119,7 +1226,17 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         let mut kept: BTreeSet<Guid> = BTreeSet::new();
         for x in &w.s.effects {
             let Some(ef) = a.bank.effects.get(x) else { continue };
-            let Some(ef) = writable(ef.clone(), &mut notes, rn) else { continue };
+            // a modulator the bank names but does not hold does nothing in 1.08 either (the Huracan LP610's
+            // transmission gain lists three)
+            let mut ef = ef.clone();
+            match &mut ef {
+                Effect::Builtin { props, .. } | Effect::Plugin { props, .. } | Effect::Send { props, .. } => {
+                    for p in props.iter_mut() {
+                        p.mods.retain(|m| a.bank.mods.contains_key(m));
+                    }
+                }
+            }
+            let Some(ef) = writable(ef, &mut notes, rn) else { continue };
             let ne = match ef {
                 Effect::Builtin { id, dsp, params, props } => Effect::Builtin { id: f(&id), dsp, params, props: fp(&props) },
                 Effect::Plugin { id, ident, params, props } => Effect::Plugin { id: f(&id), ident, params, props: fp(&props) },
@@ -1155,6 +1272,17 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
             out.effects.insert(cid, Effect::Builtin { id: cid, dsp: 18, params: vec![br::PVal::F(ceiling), br::PVal::F(50.0), br::PVal::F(0.1),
                 br::PVal::F(50.0), br::PVal::F(0.0), br::PVal::D(vec![0; 4]), br::PVal::B(true)], props: Vec::new() });
         }
+        // AC1's engine_ext bus compresses what reaches it (common.bank: -6 dB, 2.5:1, 50 / 200 ms,
+        // channels not linked, pre-fader), after the event's own master: the same compressor at the end of the master,
+        // under whatever boost the master took over the mixer input's +10 dB
+        let to_ext = a.bank.buses.get(&e.mixer_input).map(|b| b.output) == Guid::parse(AC1_BUSES[0].1);
+        if let (true, true, Some(mb)) = (matches!(role, Role::EngineExt | Role::EngineInt), to_ext, out.buses.get_mut(&f(&e.master_bus))) {
+            let cid = seeded(&o.car_id, rn, &Guid::parse(AC1_ENGINE_COMPRESSOR).unwrap_or(Guid::ZERO));
+            mb.post.push(cid);
+            let (th, ratio, att, rel) = AC1_ENGINE_COMP;
+            out.effects.insert(cid, Effect::Builtin { id: cid, dsp: 18, params: vec![br::PVal::F(th + (g - 10.0).max(0.0)), br::PVal::F(ratio),
+                br::PVal::F(att), br::PVal::F(rel), br::PVal::F(0.0), br::PVal::D(vec![0; 4]), br::PVal::B(false)], props: Vec::new() });
+        }
         for m in &w.s.mods {
             if let Some(mo) = a.bank.mods.get(m) {
                 out.mods.insert(f(m), Modu { id: f(m), target: f(&mo.target), ..mo.clone() });
@@ -1174,7 +1302,8 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
                 }
                 i.props = fp(&keep_mods(&i.props, &a.bank.mods, true, false, &mut notes, rn));
                 let top = w.s.top.contains(&it.id());
-                let fade = fades.iter().find(|(fb, _)| top && under(it.inst().bus, *fb)).map(|x| x.1);
+                let fade = fades.iter().find(|(fb, _)| top && under(it.inst().bus, *fb)).map(|x| x.1)
+                    .or_else(|| inst_fades.iter().find(|(fi, _)| *fi == it.id()).map(|x| x.1));
                 // a one-shot AC1 event plays its timeline once per start: a looping or cut-off instrument
                 // sounds for its timeline length (the 350Z's 50 ms pop); on the game's sheet it would loop
                 // for the whole lift - the AHDSR closes it at that length
@@ -1522,7 +1651,11 @@ impl Work<'_> {
     /// the same at -3.5 and -9.5 dB): on a bus without volume curves the value moves onto the gate's
     /// points (the R8's engine masters at -6 dB played at 0 behind the rpm gate).
     fn gate(&mut self, bus: Guid, gp: Guid, pts: &[(f32, f32)], car: &str) {
-        let cid = seeded(car, "gate", &bus);
+        self.gate_tag("gate", bus, gp, pts, car)
+    }
+
+    fn gate_tag(&mut self, tag: &str, bus: Guid, gp: Guid, pts: &[(f32, f32)], car: &str) {
+        let cid = seeded(car, tag, &bus);
         let Some(b) = self.buses.get_mut(&bus) else { return };
         let base = if b.props.iter().any(|p| p.index == 0 && !p.curves.is_empty()) { 0.0 } else { std::mem::take(&mut b.volume) };
         let curve = Curve { id: cid, g2: cid, pts: pts.iter().map(|(x, db)| (x.to_bits(), ac1bank::db_fader((*db + base).max(-80.0)), 0.0, 0)).collect() };

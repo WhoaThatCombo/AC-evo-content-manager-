@@ -113,7 +113,7 @@ fmodstudiocl output is byte-identical across rebuilds and project paths. No time
 * Trigger code terms: parameter-sheet range [start, start+length) (0x5220 exclusive when the end < parameter max,
   else 0x5020), then each ParameterCondition (discrete: [min, max+1) 0x5220; continuous [min, max] 0x5020). Terms are
   joined with 0x1002; a code with more than one term ends with 0x30 (the sheet range counts as a term).
-* MODB: {guid, guid target, u32 property, u32 type, u32 a, u32 b} + data. ADSR type 0 (a=1,b=0): initial, peak, sustain,
+* MODB: {guid, guid target, u32 property, u32 type, u32 a, u32 b} + data. ADSR type 0 (a=1 on volume, a=0 on pitch; b=0): initial, peak, sustain,
   attack, hold, decay, release, 3 shapes, final (f32); the four times default to 1000 ms (schema), not 0.
   Randomizer type 1 (a=0 for pitch / start offset, a=1 for volume, b=0): f32 amount as in the XML. Seek type 4 (target GameParameter, property 2, a=0,b=1): u32
   asymmetric, f32 speedAscending, f32 speedDescending. MODU = MODB + empty PRPS.
@@ -143,7 +143,9 @@ parameter that drives another parameter's cursor (GameParameter automators).
 SFXReverb (19) 13 floats; ThreeEQ (28) 5 f + i crossoverSlope (default 1); Lowpass (3) cutoff 2000, resonance 1;
 LowpassSimple (20); Highpass (5) cutoff 2000, resonance 1; ParamEq (12) centreFrequency 2000, bandwidth 1, gain 0;
 Gain (7 = fader) gain + empty data; Distortion (9); Compressor (18) threshold, ratio 2.5, attack 20, release 200, gain, data 4 zero, bool
-linked; LoudnessMeter (30) i 1, d, d; ChannelMix (33) i grouping + 32 f gains + 32 i channels; Tremolo (22) 8 floats:
+linked; Limiter (11) release 10, ceiling 0, boost 0, bool linkChannels; PitchShifter (13) pitch 0.5, fftSize 1024, overlap 4,
+maxChannels 0; HighpassSimple (26) cutoff 2000; LoudnessMeter (30) i 1, d, d; ChannelMix (33) i grouping + 32 f gains + 32 i channels (1.08: grouping + gains only, its channel map fixed at
+identity = 2.03's defaults); Tremolo (22) 8 floats:
 frequency 5 (0.1..20 Hz), depth 1, shape 0, skew 0, duty 0.5, square 0, phase 0, spread 0 (Studio property names OURS:
 the UI labels; no game bank uses it); pan DSP 27 for
 MixerBusPanner (pan blend 0, override range true) and SpatialiserEffect (pan blend 1): 24 params (effects.rs).
@@ -167,8 +169,10 @@ names, padded so data starts 32-aligned. Sample order = AudioFile GUID order. Da
 * Some events render nondeterministically through fmodstudio.dll even from one bank (FMOD randomSeed does not fix
   it); rendercmp.py compares the sets of outputs over 5 renders.
 * Automation mappings are a fixed table (effects.rs `mapping`), filled from Studio builds: fader-domain volume/gain,
-  pitch, startOffset, SFXReverb, Lowpass/LowpassSimple cutoff, Distortion level, ThreeEQ gains + lowCrossover, ParamEq
-  centre/gain, ChannelMix gains, spatialiser extent, event min/max distance; ours: Highpass cutoff, Tremolo frequency.
+  pitch, startOffset, SFXReverb, Lowpass/LowpassSimple cutoff, Lowpass resonance, Gain, Limiter release / ceiling /
+  boost, Distortion level, ThreeEQ gains + lowCrossover, ParamEq
+  centre / bandwidth / gain, ThreeEQ highCrossover, Highpass / HighpassSimple cutoff, PitchShifter pitch / FFT size,
+  Tremolo depth, ChannelMix gains, spatialiser extent, event min/max distance; ours: Tremolo frequency.
   Anything else -> fallback.
 * Unsupported -> fmodstudiocl fallback (any other writer error falls back too, logged as ERROR): see compile*.rs `unsupported(...)` (tempo scatterers, scatter distance,
   randomization, >2 trigger terms, other modulators/automation targets, multiple master banks, ...).
@@ -204,6 +208,9 @@ items (sample indices, 7.1 platform and one exclusive-at-max region aside), and 
 * Module fade curves (FadeCurve startPoint/endPoint on fadeInCurve/fadeOutCurve) = instrument PROP 4 (a 4, b 0, mapping
   {678d3693-...} identity): CTRL/CURV with the FadeCurve id, x = absolute parameter position, driven by the sheet
   parameter (layout CTRO) or the timeline (TLNB CTRO).
+* Automation along the timeline (AutomationCurve whose `parameter` is the event's Timeline): CTRL/CURV under the
+  Automator's id (fmodstudiocl: one timeline curve per automator), listed in the TLNB CTRO, x = 48 kHz sample
+  position as u32 bits (the Studio XML position is seconds).
 * MultiSound PlayPercentage {percentage, sound} -> PLST weight (else 100/n).
 * EFFB flags bit 0 = bypass (MixerEffect.bypass; LoudnessMeter always 1). Fields 2..5 = wetMix, baseWet, baseDry, 0.
 * ADSR on an event bus: MODB type 0 target = bus, prop 0, a 1 b 0; PROP 0 lists it.
@@ -305,7 +312,9 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   sounds.ini [BACKFIRE], into [0, MAXGAS] between MINRPM and MAXRPM, the instruments' own probabilities, VOLUME_OUT as
   a gain (20 log10); without, [0, 0.25) above half the AC1 limiter rpm, 60 % of the time (OURS); persistent like the
   game's; horn on `horn_sound` = 1, looping, persistent. Silent AC1 events (no instruments, master <= -60 dB, or every
-  top-level instrument at <= -60 dB without a volume curve - Kunos' muted horns) keep the game's.
+  top-level instrument at <= -60 dB without a volume curve - Kunos' muted horns) keep the game's; silent engines
+  whose car script plays `engine_custom` (CSP: the T180 family's graphics.lua starts it with rpms and throttle) take
+  that event for both engine roles, its AC1 bus standing for engine_ext's in the other roles' offsets.
 * Parameters: rpms, throttle -> throttle_position, boost, bov, drivetrain_speed, speed, brake -> brake_position,
   distance -> engine_distance, cone angle -> Event Cone Angle. Others stay the event's own. drivetrain_speed changes
   units: AC1 sends km/h (Kunos' sheets 0..350), the game the driven wheels' spin in rad/s (FMOD range 0..300).
@@ -354,17 +363,27 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   2 s at 6 m to -10.9 LUFS, the stock horns' level (19 measured, -11.1..-10.0: one shared level), as AC1 horns sit
   from 10 dB under to 11 dB over their engine (the M3 G80's clipped). Without the DLL: the same fixed gains.
   A 2 s limiter hold is rendered too and kept within 6 LU of the target (OURS: stock limiters sit a median 1.9 dB over
-  their sweep, 7.7 dB at most; louder AC1 limiters clipped the mix).
+  their sweep, 7.7 dB at most; louder AC1 limiters clipped the mix). A limiter over that comes down, and the engine's
+  own layers under it by as much on the `limiter` parameter: AC1 plays its limiter over the running engine (the
+  350Z's 8.8 dB over it), and the bounce dips down to the engine - with the limiter trimmed alone the engine filled
+  them (the 350Z's bounce 6.7 dB p-p against AC1's 9.9; 9.6 with the engine under it).
 * GUIDs: every object that is not the game's is re-seeded from (car id, role, AC1 GUID).
 * Samples: PCM16, or Vorbis q 0.8 when every AC1 FSB5 is Vorbis or the PCM16 bank would pass 96 MB (OURS: stock car
   banks are 2-20 MB of Vorbis, and the game holds a car's samples in memory); ACECONV_BANK_VORBIS=<q> / 0 forces
   Vorbis / PCM16.
-* Left out, noted: AC1 effects the writer has no counterpart for (Pitch Shifter, Convolution Reverb,
-  Highpass Simple, echo ...; FMOD Lowpass Simple / Gain / Distortion become the built-in effects), automation without a
-  known Studio mapping (the effect keeps its set value), modulators other than ADSR on volume and randomizers on
-  volume, pitch / start offset (an instrument's) or pitch (an event master's), automation along an event's timeline other than
-  the one-shot volume ramp above and a bus volume curve holding one value (the J8 GTO's turbo group: one point at
-  -8.4 dB, which goes onto the bus), modulators on a tremolo, sounds an AC1 bank names but does not hold.
+* Left out, noted: AC1 effects the writer has no counterpart for (Convolution Reverb, echo ...; FMOD Lowpass
+  Simple / Highpass Simple / Gain / Distortion / Pitch Shifter become the built-in effects - AC1 plays the pitch
+  shifter: the Hellcat's engines at 1.27), automation without a
+  known Studio mapping (the effect keeps its set value), modulators other than ADSR on volume / an instrument's pitch
+  and randomizers on volume, pitch / start offset (an instrument's) or pitch (an event master's), automation along a one-shot role's timeline other
+  than the volume fades above (a bus curve that holds its level, then falls - the 718 Cayman S: 0 dB to 1.7 s, out
+  by 1.9 s - fades from its last point within 0.5 dB of the start; an instrument's own fade-out along the timeline -
+  the 787B's, the 935's - becomes its AHDSR the same way) and a bus volume curve holding one value (the J8 GTO's
+  turbo group: one point at -8.4 dB, which goes onto the bus); a persistent role keeps its timeline curves on the
+  timeline (the 812 Superfast's engine groups -55 -> 0 dB over 1-2 s, the RX-7 FD's engine_int: AC1's runtime plays
+  neither - its renders are the same with the curves patched flat - and the game's the same), modulators on a tremolo, sounds an AC1 bank names but does not hold.
+  An effect property's modulator the bank names but does not hold (the Huracan LP610's transmission gain lists three)
+  is dropped silently: 1.08 plays nothing for it either.
 * The level offset sits on the event's mixer input (never automated); the runtime caps a bus at +10 dB, so a boost
   beyond that goes onto the event master (very quiet mod banks can stay a few dB under the target).
 * AC1's mixer (content\sfx\common.bank) gives every car event a group bus: engine_ext -4 dB (with a compressor:
@@ -372,10 +391,15 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   transmission -11.5, backfire_int -7.5, backfire_ext -4, horn -7.5, all into the master (0 dB). The role levels are
   fitted to that routing; 5-10 % of the 422 installed car banks send an event straight to the master (the Hobson's
   transmission, every event of the Hughes), and those roles move by the difference against engine_ext (noted). The
-  engine bus compressor is not carried over: AC1's runtime with it and with its ratio set to 1:1 (71 cars, the engine_ext
-  sweep at 6 m, every segment) differs by at most 0.4 dB on 68 cars; the RX-8 by 0.6 (idle) - 1.3 dB, nearly the same
-  on every segment, the Indycar road by 0.2 - 0.7 dB, the F-150 by up to 1.1 dB on one segment. A cut the same at
-  every state is taken up by the level pass; what is left changes an engine's shape by under 1 dB on 3 of 71 cars.
+  engine bus compressor (channels not linked, makeup 0) is carried over: the same FMOD compressor at the end of a
+  converted engine's event master when its AC1 event feeds that bus (whatever boost the level pass puts on the master
+  raises its threshold). It only works on hot banks: the RX-8 (AC1 engine_ext 6 m, 4000 rpm, float renders: -1.3 dBFS
+  at no throttle without it, -3.5 with; +1.1 / -2.7 at full throttle) - without it the converted RX-8 came out 1.6 dB
+  louder against AC1 on throttle than off it (conv - AC1 -13.9 .. -11.6 dB along the throttle at 4000 rpm), with it
+  -12.7 .. -12.5, and along the rpm range at no / full throttle -12.5 .. -13.8 / -12.4 .. -12.8. (An earlier 1:1-ratio
+  test with 16-bit AC1 renders, which clip on these banks, put the RX-8's difference at 0.6 - 1.3 dB.) Linked channels
+  compress the spatialised mix about twice as hard (the RX-8's level pass gain -17.3 dB linked, -20.9 unlinked,
+  -24.2 without).
   Several of the loudest banks (the Hobson, Hughes, Huracan) bypass the bus altogether.
 * OURS: engine_ext / engine_int end in a peak catcher after the level offset (compressor at -8 / -2 dBFS, 50:1,
   0.1 / 50 ms): AC1 engines levelled up to the target clipped where they peak far over their loudness (the 350Z's
@@ -385,5 +409,6 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   Pumping (game runtime, with and without the catcher, gain reduction in 5 ms windows): the M3 G80 at its limiter
   -0.2 dB mean, 0.17 dB p-p at most in 1-20 Hz - nothing to hear; the 350Z below its limiter none, on its held
   limiter -3.5 dB mean, moving with each limiter pop (the bounce, not a pump of its own: clipped samples 31,246 ->
-  73, the bounce 7.2 -> 5.7 dB p-p against AC1's 10.7). A shorter release flattens the bounce more (envelope
+  73, the bounce 7.2 -> 5.7 dB p-p against AC1's 10.7 - with 16-bit AC1 renders; the engine under the trimmed limiter
+  closes the gap, above). A shorter release flattens the bounce more (envelope
   modulation 1-20 Hz rms: 6.4 dB without, 5.3 at 50 ms, 3.8 at 15 ms, 4.2 at 5 ms; AC1 8.2), so 50 ms stays.

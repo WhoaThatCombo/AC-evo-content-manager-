@@ -136,22 +136,39 @@ pub(crate) fn unmap(pts: &[(f32, f32)], v: f32) -> f32 {
 
 /// CTRL + CURV for AutomationCurve `cid` automating property `prop` of `target`;
 /// returns the driving GameParameter.
+/// A curve along the event's timeline (its `parameter` is the Timeline) is stored under its Automator's id
+/// (fmodstudiocl: one timeline curve per automator), listed in the timeline's CTRO, x in 48 kHz samples
+/// (u32 bits); other curves keep their own id.
+pub fn curve_id(cx: &Ctx, cid: &Guid) -> Guid {
+    let on_tl = cx.p.of(Some(*cid)).and_then(|c| c.r1("parameter")).and_then(|g| cx.p.of(Some(g))).map(|o| o.class == "Timeline").unwrap_or(false);
+    if !on_tl {
+        return *cid;
+    }
+    cx.p.objs.values().find(|o| o.class == "Automator" && o.r("automationCurves").contains(cid)).map(|o| o.id).unwrap_or(*cid)
+}
+
 pub fn curve(cx: &mut Ctx, cid: &Guid, target: &Guid, prop: u32) -> Result<Guid> {
     let c = cx.obj(cid)?;
     let tcls = cx.obj(target)?.class.clone();
     let gp = param_of(cx, c.r1("parameter").unwrap_or(Guid::ZERO))?;
-    cx.params_used.insert(gp);
-    match cx.cur_event {
-        Some(e) => cx.event_ctrls.entry((e, gp)).or_default().push(*cid),
-        None => cx.layout_ctrls.entry(gp).or_default().push(*cid),
+    let on_tl = cx.obj(&gp)?.class == "Timeline";
+    let id = curve_id(cx, cid);
+    if on_tl {
+        cx.timeline_ctrls.push(id);
+    } else {
+        cx.params_used.insert(gp);
+        match cx.cur_event {
+            Some(e) => cx.event_ctrls.entry((e, gp)).or_default().push(*cid),
+            None => cx.layout_ctrls.entry(gp).or_default().push(*cid),
+        }
     }
     let m = effects::mapping(&tcls, prop);
     // Points on a discrete (or labeled) parameter are stepped: flag 3, whatever isSCurve says.
-    let discrete = matches!(cx.obj(&gp)?.i("parameterType", 0), 1 | 2);
+    let discrete = !on_tl && matches!(cx.obj(&gp)?.i("parameterType", 0), 1 | 2);
     let mut pts: Vec<(f32, f32, f32, u32)> = Vec::new();
     for pid in c.r("automationPoints") {
         let pt = cx.obj(pid)?;
-        let x = pt.f("position", 0.0) as f32;
+        let x = if on_tl { f32::from_bits((pt.f("position", 0.0) * TL_RATE).round() as u32) } else { pt.f("position", 0.0) as f32 };
         let mut y = pt.f("value", 0.0) as f32;
         if let Some((_, _, _, mp)) = m {
             y = unmap(mp, y);
@@ -160,19 +177,23 @@ pub fn curve(cx: &mut Ctx, cid: &Guid, target: &Guid, prop: u32) -> Result<Guid>
         let s = if discrete { 3 } else { pt.b("isSCurve", false) as u32 };
         pts.push((x, y, shape, s));
     }
-    pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    if on_tl {
+        pts.sort_by_key(|p| p.0.to_bits());
+    } else {
+        pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    }
     let mut w = W::new();
     w.chunk(b"CTRL", |k| {
-        k.guid(cid).guid(target).guid(cid).u32(prop);
+        k.guid(&id).guid(target).guid(&id).u32(prop);
     });
-    cx.push(b"CTRS", *cid, w.b);
+    cx.push(b"CTRS", id, w.b);
     let mut w = W::new();
     w.chunk(b"CURV", |k| {
-        k.guid(cid).guid(cid).arr(&pts, |w, (x, y, z, s)| {
+        k.guid(&id).guid(&id).arr(&pts, |w, (x, y, z, s)| {
             w.f32(*x).f32(*y).f32(*z).u32(*s);
         });
     });
-    cx.push(b"CRVS", *cid, w.b);
+    cx.push(b"CRVS", id, w.b);
     Ok(gp)
 }
 
@@ -491,6 +512,7 @@ fn event(cx: &mut Ctx, e: &Obj, audio: &mut HashSet<Guid>) -> Result<()> {
             for c in &cs {
                 curve(cx, c, &e.id, i)?;
             }
+            let cs = cs.iter().map(|c| curve_id(cx, c)).collect();
             evprops.push(cx.prop("Event", i, cs, Vec::new())?);
         }
     }
@@ -781,6 +803,7 @@ fn event_bus_props(cx: &mut Ctx, b: &Obj) -> Result<Vec<Prop>> {
         for c in &cs {
             curve(cx, c, &b.id, i)?;
         }
+        let cs = cs.iter().map(|c| curve_id(cx, c)).collect();
         let ms = mods.iter().filter(|m| m.0 == i).map(|m| m.1).collect();
         props.push(cx.prop(&b.class, i, cs, ms)?);
     }
@@ -824,6 +847,7 @@ fn instrument_x(cx: &mut Ctx, ev: &Ev, o: &Obj, audio: &mut HashSet<Guid>, membe
             "ADSRModulator" => {
                 let prop = match mo.p("nameOfPropertyBeingModulated").unwrap_or("volume") {
                     "volume" => 0,
+                    "pitch" => 1,
                     n => return unsupported(format!("ADSR on {n}")),
                 };
                 adsr(cx, mo, o.id, prop)?;
@@ -972,14 +996,14 @@ fn randomizer(cx: &mut Ctx, mo: &Obj, target: Guid, prop: u32) {
     cx.push(b"MODS", mo.id, w.b);
 }
 
-/// ADSRModulator -> MODB type 0.
+/// ADSRModulator -> MODB type 0: a = 1 on volume (PROP 0), 0 on pitch (fmodstudiocl).
 fn adsr(cx: &mut Ctx, mo: &Obj, target: Guid, prop: u32) -> Result<()> {
     let f = |k: &str, d: f64| mo.f(k, d) as f32;
     let mut w = W::new();
     w.list(b"MODU", |w| {
         w.chunk(b"MODB", |c| {
             c.sub(|s| {
-                s.guid(&mo.id).guid(&target).u32(prop).u32(0).u32(1).u32(0);
+                s.guid(&mo.id).guid(&target).u32(prop).u32(0).u32((prop == 0) as u32).u32(0);
             });
             c.f32(f("initialValue", 0.0)).f32(f("peakValue", 0.0)).f32(f("sustainValue", 0.0));
             c.f32(f("attackTime", 1000.0)).f32(f("holdTime", 1000.0)).f32(f("decayTime", 1000.0)).f32(f("releaseTime", 1000.0));
@@ -1026,7 +1050,7 @@ fn inst_props(cx: &mut Ctx, o: &Obj, mods: &[(u32, Guid)], fades: &[Guid]) -> Re
         for c in &cs {
             curve(cx, c, &o.id, i)?;
         }
-        let cs = if i == 4 { fades.to_vec() } else { cs };
+        let cs = if i == 4 { fades.to_vec() } else { cs.iter().map(|c| curve_id(cx, c)).collect() };
         props.push(cx.prop(&o.class, i, cs, ms)?);
     }
     let _ = compile_mixer::unused;

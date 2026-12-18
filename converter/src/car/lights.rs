@@ -43,8 +43,14 @@
 //!   and `[CustomEmissive]` sections whose `@` lines name TurningLights /
 //!   ReverseLights / BrakeLights / ... (every repeated section counts).
 //! - Dashboard backlights (cockpit meshes, gauge / needle / display names)
-//!   are not lamps: they stay in the cockpit on an emissive interior
-//!   material, never on the exterior lamp glass (game evidence).
+//!   are not lamps: they stay in the cockpit, never on the exterior lamp
+//!   glass (game evidence). AC1 lights them with the headlamps, as stock
+//!   ks_mazda_mx5_na's dial and telltale LEDs are lit in its light stages 2
+//!   and 3 only: the LED stage (`leds.rs`) takes them as headlamp LEDs, one
+//!   per colour; past the 26 LEDs they keep an emissive interior material
+//!   of their own per colour (lit with the ignition). A backlit part whose
+//!   material glows by itself (ksEmissive >= 1/4 of the LIGHT COLOR) keeps
+//!   that glow and is no backlight.
 //!
 //! # Ours
 //!
@@ -106,6 +112,9 @@ pub struct LampPlan {
     pub ind_rear: bool,
     /// lower-case cockpit node -> backlight colour (AC1 COLOR)
     pub backlights: BTreeMap<String, [f32; 3]>,
+    /// backlights that glow by themselves (ksEmissive): lit with the
+    /// ignition, never LEDs of the light stages
+    pub glowing: BTreeSet<String>,
     /// lower-case BRAKE_n node -> its (brake, tail) level steps: each a
     /// halving of AC1's COLOR / OFF_COLOR from the car's brightest brake /
     /// tail lamp (see `levels`)
@@ -125,6 +134,11 @@ impl LampPlan {
 fn group_tag(s: &BTreeSet<Func>) -> String {
     s.iter().map(|f| f.tag()).collect::<Vec<_>>().join("_")
 }
+
+/// A backlight whose own ksEmissive is at least this share of its LIGHT
+/// colour glows by itself (ours: 488 GEO_DISPLAY_FRONT 2.1 / 3 is one,
+/// GEO_DISPLAY_LIGHT 2.1 / 50 is not).
+const OWN_GLOW_SHARE: f32 = 0.25;
 
 /// The deepest level step: 2^-5, 3 % of the brightest lamp.
 const LEVEL_STEPS: u8 = 5;
@@ -334,6 +348,13 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
     let cen = centroids(insts, f);
     let front = |n: &str| cen.get(n).map(|c| c.0[2] > 0.0).unwrap_or(true);
     let cockpit = |n: &str| cen.get(n).map(|c| c.1).unwrap_or(false);
+    // node -> its material's ksEmissive
+    let mut own_glow: HashMap<String, [f32; 3]> = HashMap::new();
+    for i in insts {
+        let e = k.materials.get(i.material).and_then(|m| m.prop("ksEmissive")).map(|p| p.v3).unwrap_or([0.0; 3]);
+        let g = own_glow.entry(i.node.to_lowercase()).or_insert([0.0; 3]);
+        *g = [0, 1, 2].map(|c| g[c].max(e[c]));
+    }
     let add = |p: &mut LampPlan, n: &str, fs: &[Func], src: &str| {
         if !cen.contains_key(n) {
             p.notes.push(format!("lights: {src} names {n}, not a mesh of the kn5"));
@@ -363,9 +384,27 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
             // light GEO_midlight_int_SUB0/1, BRAKE_INT_2 read as dash parts
             // and stayed dark)
             if cockpit(&n) || (!brake && dashy(&n) && !exterior_lamp_part(&n)) {
-                if cen.contains_key(&n) {
-                    p.backlights.insert(n, col);
+                if !cen.contains_key(&n) {
+                    continue;
                 }
+                // a part that glows by itself (its material's ksEmissive)
+                // shows that glow whatever the switch, the LIGHT colour
+                // added with the lamps on. ks_ferrari_488_gtb's dial
+                // GEO_DISPLAY_FRONT (INT_DISPLAY, ksEmissive 2.1) under a
+                // LIGHT of 3,3,3 is such a part: a backlight lit with the
+                // ignition at both (AC1 with the lamps on); the headlamp
+                // telltale on the same material, GEO_DISPLAY_LIGHT at
+                // 0,50,0, is the LIGHT's alone (an LED of the light stages)
+                let own = own_glow.get(&n).copied().unwrap_or([0.0; 3]);
+                let own_max = own[0].max(own[1]).max(own[2]);
+                if own_max > 0.0 && own_max >= OWN_GLOW_SHARE * col[0].max(col[1]).max(col[2]) {
+                    let both = [0, 1, 2].map(|c| own[c] + col[c]);
+                    p.notes.push(format!("lights: {n} glows by itself (ksEmissive {own_max:.2}) - a backlight lit with the ignition"));
+                    p.glowing.insert(n.clone());
+                    p.backlights.insert(n, both);
+                    continue;
+                }
+                p.backlights.insert(n, col);
                 continue;
             }
             // fake light cones (FRONT_LIGHT_BEAM on Kunos cars) are AC1
@@ -514,7 +553,15 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
         }
         hints.groups.insert(n.clone(), tag);
     }
-    hints.backlights = p.backlights.keys().cloned().collect();
+    // one section per backlight colour: a section has one emissive colour
+    // (ks_ferrari_488_gtb's green telltale and white dial shared one, the
+    // dial numerals went mint; ks_ford_mustang_2015's cyan dial took its
+    // needles' red)
+    for (n, c) in &p.backlights {
+        hints.groups.insert(n.clone(), format!("backlight_{:.3}_{:.3}_{:.3}", c[0], c[1], c[2]));
+    }
+    hints.backlights = p.backlights.iter().map(|(n, c)| (n.clone(), *c)).collect();
+    hints.glowing_backlights = p.glowing.iter().cloned().collect();
     let mut count: BTreeMap<String, usize> = BTreeMap::new();
     for s in p.funcs.values() {
         *count.entry(group_tag(s)).or_default() += 1;
@@ -739,14 +786,15 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
     // ---- backlights: their own interior sections (alpha cut-outs kept),
     // lit through an emissive map = their colour map
     let mut back = 0;
-    for s in plan.sections.iter().filter(|s| s.interior) {
+    for s in plan.sections.iter().filter(|s| s.interior && s.kind != Kind::Led) {
         let col = s.parts.iter().find_map(|(ii, _)| lp.backlights.get(&insts[*ii].node.to_lowercase()).copied());
         let Some(col) = col else { continue };
         let Some((_, _, _, _, mat)) = written.iter().find(|w| w.0 == s.name) else { continue };
         let Some(mut m) = files.get(mat).and_then(|b| Msg::parse(b).ok()) else { continue };
         let h = fx::hue(col);
-        // OURS: AC1 backlight colours are small numbers (0..10); 5 -> 1.0
-        let k = (col[0].max(col[1]).max(col[2]) / 5.0).clamp(0.2, 2.0);
+        // AC1 draws txDiffuse x COLOR: the scale of every converted
+        // ksEmissive (materials::EMISSIVE_SCALE)
+        let k = (col[0].max(col[1]).max(col[2]) * crate::car::materials::EMISSIVE_SCALE).clamp(0.1, 4.0);
         set_prop(&mut m, "Base_EmissiveColor", &[h[0], h[1], h[2], 0.0]);
         set_prop(&mut m, "Base_EmissiveIntensity", &[k]);
         if let Some(t) = get_slot(&m, "Base_BaseColorMap") {

@@ -309,24 +309,9 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
     // beside its gear / speed, ks_nissan_gtr_gt3's TAG_ arc): AC1 shows a
     // dark segment from its rpm up, which an EVO LED (light only) cannot
     for s in p.screens.iter_mut() {
-        let Some(inv) = frame::inv(&s.ac1_world) else { continue };
-        for i in insts.iter().filter(|i| series.contains_key(&i.node.to_lowercase())) {
-            let m = frame::mul(&i.world, &inv);
-            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-            for v in 0..i.mesh.vertex_count {
-                let q = i.mesh.position(v);
-                let w = frame::xform(&m, [q[0] as f64, q[1] as f64, q[2] as f64]);
-                for c in 0..3 {
-                    lo[c] = lo[c].min(w[c]);
-                    hi[c] = hi[c].max(w[c]);
-                }
-            }
-            // a small flat part facing the screen's way
-            if lo[0] <= hi[0] && hi[2] - lo[2] < 0.01 && hi[0] - lo[0] < 0.06 && hi[1] - lo[1] < 0.06 {
-                s.extra.push(([-hi[0], -hi[1], -lo[0], -lo[1]], (lo[2] + hi[2]) / 2.0));
-            }
-        }
+        s.extra = bar_segments(s, insts, series);
     }
+    merge_grown(&mut p.screens, &p.fonts, insts, series, &mut p.notes);
     // the screen surfaces under every cluster
     let mut tex_cache: Vec<(String, Option<crate::io::texture::Image>)> = Vec::new();
     for si in 0..p.screens.len() {
@@ -392,20 +377,101 @@ fn merge_coplanar(screens: &mut Vec<Screen>, fonts: &[(String, Option<BitmapFont
     }
 }
 
+/// The rpm / fuel bar segments (`series` nodes) lying flat on a screen:
+/// their page rect (the null's u / v metres) and depth.
+fn bar_segments(s: &Screen, insts: &[crate::car::geometry::Inst],
+                series: &std::collections::HashMap<String, (&'static str, f32)>) -> Vec<([f64; 4], f64)> {
+    let mut out = Vec::new();
+    let Some(inv) = frame::inv(&s.ac1_world) else { return out };
+    for i in insts.iter().filter(|i| series.contains_key(&i.node.to_lowercase())) {
+        let m = frame::mul(&i.world, &inv);
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for v in 0..i.mesh.vertex_count {
+            let q = i.mesh.position(v);
+            let w = frame::xform(&m, [q[0] as f64, q[1] as f64, q[2] as f64]);
+            for c in 0..3 {
+                lo[c] = lo[c].min(w[c]);
+                hi[c] = hi[c].max(w[c]);
+            }
+        }
+        // a small flat part facing the screen's way
+        if lo[0] <= hi[0] && hi[2] - lo[2] < 0.01 && hi[0] - lo[0] < 0.06 && hi[1] - lo[1] < 0.06 {
+            out.push(([-hi[0], -hi[1], -lo[0], -lo[1]], (lo[2] + hi[2]) / 2.0));
+        }
+    }
+    out
+}
+
+/// Screens on one plane whose clusters, grown over the bar segments beside
+/// them, would overlap become one screen (as `merge_coplanar`, which looks
+/// at the cells alone): two quads, the front one's opaque backdrop hid the
+/// other's text (ks_mclaren_570s: DISPLAY_DATA_R's fuel cell took in the
+/// rpm arc over the centre and covered DISPLAY_DATA's gear and speed).
+fn merge_grown(screens: &mut Vec<Screen>, fonts: &[(String, Option<BitmapFont>)], insts: &[crate::car::geometry::Inst],
+               series: &std::collections::HashMap<String, (&'static str, f32)>, notes: &mut Vec<String>) {
+    'again: loop {
+        let cs: Vec<Vec<Cluster>> = screens.iter().map(|s| clusters(s, fonts)).collect();
+        for a in 0..screens.len() {
+            for b in 0..screens.len() {
+                if a == b || !parallel(&screens[a], &screens[b]) {
+                    continue;
+                }
+                let Some(inv) = frame::inv(&screens[a].ac1_world) else { continue };
+                // b's rects in a's frame (bounding box of the corners)
+                let m = frame::mul(&screens[b].ac1_world, &inv);
+                let hit = cs[b].iter().any(|cb| {
+                    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+                    for (u, v) in [(cb.rect[0], cb.rect[1]), (cb.rect[2], cb.rect[1]), (cb.rect[0], cb.rect[3]), (cb.rect[2], cb.rect[3])] {
+                        let w = frame::xform(&m, [-u, -v, cb.z]);
+                        let q = [-w[0], -w[1], w[2]];
+                        for c in 0..3 {
+                            lo[c] = lo[c].min(q[c]);
+                            hi[c] = hi[c].max(q[c]);
+                        }
+                    }
+                    cs[a].iter().any(|ca| {
+                        let r = ca.rect;
+                        (ca.z - (lo[2] + hi[2]) / 2.0).abs() < 0.01 && r[0] < hi[0] && lo[0] < r[2] && r[1] < hi[1] && lo[1] < r[3]
+                    })
+                });
+                if !hit {
+                    continue;
+                }
+                notes.push(format!("display: screen {} joins {} (one plane, quads grown over the bar segments overlap)",
+                    screens[b].parent, screens[a].parent));
+                let items: Vec<Item> = screens[b].items.iter().map(|it| {
+                    let mut it = it.clone();
+                    it.pos = frame::xform(&m, it.pos);
+                    it
+                }).collect();
+                screens[a].items.extend(items);
+                screens.remove(b);
+                let a = if b < a { a - 1 } else { a };
+                screens[a].extra = bar_segments(&screens[a], insts, series);
+                continue 'again;
+            }
+        }
+        return;
+    }
+}
+
+/// Two screens that may share a page: the same wheel or not, nulls facing
+/// within 20 deg, neither a joined / CSP screen.
+fn parallel(a: &Screen, b: &Screen) -> bool {
+    if a.steer != b.steer || a.join || b.join || a.area.is_some() || b.area.is_some() {
+        return false;
+    }
+    (0..3).all(|r| (0..3).map(|c| a.ac1_world[r * 4 + c] * b.ac1_world[r * 4 + c]).sum::<f64>() >= 0.94)
+}
+
 /// `b`'s items in `a`'s frame when the two nulls face within 20 deg of one
 /// another and one of `b`'s cluster quads overlaps one of `a`'s within
 /// 1 cm of depth. `b`'s text is then drawn on `a`'s plane
 /// (bmw_m4_gt3_acc's GEAR / SPEED / RPM frames on one display are tilted
 /// 5 / 10 / 17.5 deg).
 fn coplanar_items(a: &Screen, b: &Screen, fonts: &[(String, Option<BitmapFont>)]) -> Option<Vec<Item>> {
-    if a.steer != b.steer || a.join || b.join || a.area.is_some() || b.area.is_some() {
+    if !parallel(a, b) {
         return None;
-    }
-    for r in 0..3 {
-        let d: f64 = (0..3).map(|c| a.ac1_world[r * 4 + c] * b.ac1_world[r * 4 + c]).sum();
-        if d < 0.94 {
-            return None;
-        }
     }
     let m = frame::mul(&b.ac1_world, &frame::inv(&a.ac1_world)?);
     let items: Vec<Item> = b.items.iter().map(|it| {
@@ -822,6 +888,13 @@ struct Tri {
 /// 8 mm of it), its diffuse texture
 /// resampled over the cluster rectangle (`rect`, the null's u / v metres).
 #[allow(clippy::too_many_arguments)]
+/// A windscreen head-up display (ks_bmw_m4's DISPLAY_DATA_HUD): AC1 draws
+/// its text and blended graphics on the glass with nothing behind them, so
+/// its page is see-through and its quad blended.
+fn is_hud(s: &Screen) -> bool {
+    s.parent.to_ascii_uppercase().contains("HUD")
+}
+
 fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live: &std::collections::HashSet<String>,
             series: &std::collections::HashMap<String, (&'static str, f32)>, sweeps: &[Sweep], s: &Screen, rect: [f64; 4], z: f64,
             cache: &mut Vec<(String, Option<crate::io::texture::Image>)>) -> Option<Backdrop> {
@@ -966,9 +1039,26 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
     // what lies behind the quad is hidden by it: baked as it is at rest,
     // live or not (ks_ferrari_sf70h's shift lights reach into its screen
     // rect; left out, the bake showed the grey housing behind them)
+    // bar segments are the page's wherever they lie: in front of the quad
+    // they stayed EVO LEDs, black when off, over the page's text and unlit
+    // bar (ks_lotus_3_eleven's TAG_ arc lies 0.4 mm before its FUEL_ /
+    // WATER_ bars, the quad went behind those) - but not one over a live
+    // part, which the page behind it cannot cover (ks_ferrari_488_gt3's
+    // limiter strip over its shift lights stays the LEDs' rule)
     if let Some(qz) = quad_z {
         win.0 = win.0.max(qz);
-        tris.retain(|t| t.z.iter().any(|q| *q > qz));
+        let bb = |t: &Tri| {
+            let xs = t.p.map(|q| q[0]);
+            let ys = t.p.map(|q| q[1]);
+            [xs.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MAX, f64::min),
+             xs.iter().cloned().fold(f64::MIN, f64::max), ys.iter().cloned().fold(f64::MIN, f64::max)]
+        };
+        let lives: Vec<[f64; 4]> = tris.iter().filter(|t| t.live).map(bb).collect();
+        let over_live = |t: &Tri| {
+            let a = bb(t);
+            lives.iter().any(|l| a[0] < l[2] && l[0] < a[2] && a[1] < l[3] && l[1] < a[3])
+        };
+        tris.retain(|t| t.z.iter().any(|q| *q > qz) || (t.ser.is_some() && !over_live(t)));
     }
     if tris.is_empty() {
         return None;
@@ -999,13 +1089,16 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
     let lows: Vec<(usize, f64)> = active.iter().map(|&wi| (wi, sweeps[wi].lut[0].0)).collect();
     pose(&mut tris, &lows);
     let mut per_tex: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    let (rgba, hit) = raster(&tris, cache, rect, w, h, win, Some(&mut per_tex));
+    let clear = is_hud(s);
+    let (rgba, hit) = raster(&tris, cache, rect, w, h, win, Some(&mut per_tex), clear);
     if hit * 2 < (w * h) as usize {
         return None;
     }
     let mut rgba = rgba;
-    // pixels the surface left uncovered take their nearest neighbour's colour
-    fill_holes(&mut rgba, w, h);
+    // pixels the surface left uncovered take their nearest neighbour's
+    // colour (a see-through HUD's stay open)
+    let fill = |px: &mut Vec<u8>| if !clear { fill_holes(px, w, h) };
+    fill(&mut rgba);
     // each step: the texels that change from the step before
     let mut steps = Vec::new();
     for &wi in &active {
@@ -1015,8 +1108,8 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
         for k in 1..=SWEEP_STEPS {
             let v = lo + (hi - lo) * k as f64 / SWEEP_STEPS as f64;
             pose(&mut tris, &[(wi, v)]);
-            let (mut cur, _) = raster(&tris, cache, rect, w, h, win, None);
-            fill_holes(&mut cur, w, h);
+            let (mut cur, _) = raster(&tris, cache, rect, w, h, win, None, clear);
+            fill(&mut cur);
             if let Some(st) = changed(&prev, &cur, w, h, sw.channel, v) {
                 steps.push(st);
             }
@@ -1052,8 +1145,8 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
                     t.hide = snames[n].1 != ch || v > last;
                 }
             }
-            let (mut cur, _) = raster(&tris, cache, rect, w, h, win, None);
-            fill_holes(&mut cur, w, h);
+            let (mut cur, _) = raster(&tris, cache, rect, w, h, win, None, clear);
+            fill(&mut cur);
             if let Some(st) = changed(&prev, &cur, w, h, ch, g[0]) {
                 steps.push(st);
             }
@@ -1094,7 +1187,7 @@ fn changed(prev: &[u8], cur: &[u8], w: u32, h: u32, channel: &'static str, value
 /// over. Returns the RGBA (alpha 0 where nothing covers) and the covered
 /// count.
 fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], rect: [f64; 4], w: u32, h: u32, win: (f64, f64),
-                      mut per_tex: Option<&mut std::collections::HashMap<usize, usize>>) -> (Vec<u8>, usize) {
+                      mut per_tex: Option<&mut std::collections::HashMap<usize, usize>>, clear: bool) -> (Vec<u8>, usize) {
     // the triangles binned into 8 x 8 texel cells
     const CELL: u32 = 8;
     let (gw, gh) = ((w + CELL - 1) / CELL, (h + CELL - 1) / CELL);
@@ -1138,7 +1231,7 @@ fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], r
                 }
                 let (z, uv) = (t.z, t.uv);
                 let tz = l0 * z[0] + l1 * z[1] + l2 * z[2];
-                if tz <= win.0 || tz >= win.1 {
+                if (tz <= win.0 && t.ser.is_none()) || tz >= win.1 {
                     continue;
                 }
                 let uv = [
@@ -1159,6 +1252,9 @@ fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], r
                 *pt.entry(tris[hits[base].2].tex).or_default() += 1;
             }
             let mut col = [0f32; 3];
+            // coverage: a see-through screen (`clear`, a windscreen HUD)
+            // keeps what its blended layers leave open
+            let mut cov = 0f32;
             for (n, &(_, uv, k)) in hits[base..].iter().enumerate() {
                 let t = &tris[k];
                 let Some(img) = cache[t.tex].1.as_ref() else { continue };
@@ -1170,7 +1266,17 @@ fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], r
                     let lin = srgb_lin(c[j] as f32 / 255.0) * d * t.gain[j];
                     col[j] = col[j] * (1.0 - a) + lin * a;
                 }
+                cov = cov * (1.0 - a) + a;
             }
+            let alpha = if clear {
+                // un-premultiplied: the page blends it over the glass
+                if cov > 1e-4 {
+                    col = col.map(|c| c / cov);
+                }
+                (cov.clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                255
+            };
             // past white: scaled down whole, keeping the hue (clipping each
             // channel turned the Aventador's amber yellow)
             let mx = col[0].max(col[1]).max(col[2]);
@@ -1178,7 +1284,7 @@ fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], r
                 col = col.map(|c| c / mx);
             }
             let o = ((py * w + px) * 4) as usize;
-            rgba[o..o + 4].copy_from_slice(&[lin_srgb8(col[0]), lin_srgb8(col[1]), lin_srgb8(col[2]), 255]);
+            rgba[o..o + 4].copy_from_slice(&[lin_srgb8(col[0]), lin_srgb8(col[1]), lin_srgb8(col[2]), alpha]);
             hit += 1;
         }
     }
@@ -1349,13 +1455,19 @@ pub struct Page {
     /// (file name under displays\fonts\, TrueType bytes)
     pub fonts: Vec<(String, Vec<u8>)>,
     pub clusters: usize,
+    /// a see-through page's coverage (page pixels, one byte each): its
+    /// graphics' alpha and its text cells; the quad's opacity map, since
+    /// the page itself only lights the material
+    pub opacity: Option<Vec<u8>>,
 }
 
-/// The one page of the car: every cluster of every screen packed in rows.
-pub fn page(p: &DisplayPlan) -> Option<Page> {
+/// The page of the car: every cluster of every screen packed in rows; the
+/// windscreen HUD's (`hud`) is a page of its own, see-through.
+pub fn page(p: &DisplayPlan, hud: bool) -> Option<Page> {
+    let (stem, pre) = page_names(hud);
     // clusters with their screen
     let mut cl: Vec<(usize, Cluster)> = Vec::new();
-    for (si, s) in p.screens.iter().enumerate() {
+    for (si, s) in p.screens.iter().enumerate().filter(|(_, s)| is_hud(s) == hud) {
         cl.extend(clusters(s, &p.fonts).into_iter().map(|c| (si, c)));
     }
     if cl.is_empty() {
@@ -1400,8 +1512,9 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
         }
     }
     css.push_str("@font-face { font-family: ac1digital; src: url('../../common_assets/displays/fonts/digital-7_mono.ttf'); }\n");
-    css.push_str(&format!("body {{ width: {width}px; height: {height}px; margin: 0; overflow: hidden; background-color: #000000; }}\n"));
-    css.push_str(".cl { position: absolute; overflow: hidden; background-color: #050607; background-size: 100% 100%; }\n");
+    let (bg, cbg) = if hud { ("transparent", "transparent") } else { ("#000000", "#050607") };
+    css.push_str(&format!("body {{ width: {width}px; height: {height}px; margin: 0; overflow: hidden; background-color: {bg}; }}\n"));
+    css.push_str(&format!(".cl {{ position: absolute; overflow: hidden; background-color: {cbg}; background-size: 100% 100%; }}\n"));
     css.push_str(".item { position: absolute; white-space: nowrap; line-height: 1; }\n");
     css.push_str(".bar { position: absolute; overflow: hidden; background-size: 100% 100%; }\n");
     let mut html = String::new();
@@ -1409,13 +1522,35 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
     html.push_str("    <script src='../../common_assets/displays/js/cohtml.js'></script>\n");
     html.push_str("    <script src='../../common_assets/displays/js/displays.js'></script>\n\n");
     html.push_str("    <link rel='stylesheet' type='text/css' href='../../common_assets/displays/css/common.css'>\n");
-    html.push_str("    <link rel='stylesheet' type='text/css' href='display_ac1.css'>\n\n");
-    html.push_str("    <script src='display_ac1.js'></script>\n</head>\n\n");
+    html.push_str(&format!("    <link rel='stylesheet' type='text/css' href='{stem}.css'>\n\n"));
+    html.push_str(&format!("    <script src='{stem}.js'></script>\n</head>\n\n"));
     html.push_str("<body class=\"cardisplay\" data-mode=\"off\"\n    data-bind-car=\"CarDisplay.process({{ModelCurrentCar}})\">\n\n");
     let mut images = Vec::new();
     let mut gear_hi = Vec::new();
     let mut quads = Vec::new();
     let mut n = 0usize;
+    // a see-through page's coverage: (x, y, w, h) page pixels at alpha a,
+    // or an image's own alpha stretched over the box
+    let mut op: Option<Vec<u8>> = hud.then(|| vec![0u8; (width * height) as usize]);
+    let cover = |op: &mut Option<Vec<u8>>, b: [f64; 4], img: Option<&crate::io::texture::Image>, a: u8| {
+        let Some(o) = op.as_mut() else { return };
+        let (x0, y0) = (b[0].max(0.0) as u32, b[1].max(0.0) as u32);
+        let (x1, y1) = (((b[0] + b[2]).ceil() as u32).min(width), ((b[1] + b[3]).ceil() as u32).min(height));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let v = match img {
+                    Some(im) if im.w > 0 && im.h > 0 => {
+                        let ix = (((x as f64 + 0.5 - b[0]) / b[2] * im.w as f64) as u32).min(im.w - 1);
+                        let iy = (((y as f64 + 0.5 - b[1]) / b[3] * im.h as f64) as u32).min(im.h - 1);
+                        im.px[((iy * im.w + ix) * 4 + 3) as usize]
+                    }
+                    _ => a,
+                };
+                let d = &mut o[(y * width + x) as usize];
+                *d = (*d).max(v);
+            }
+        }
+    };
     for (ci, (si, c)) in cl.iter().enumerate() {
         let s = &p.screens[*si];
         let r = c.rect;
@@ -1434,9 +1569,11 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
             [(cx / width as f64) as f32, (cy / height as f64) as f32, ((cx + cw) / width as f64) as f32, ((cy + ch) / height as f64) as f32], s.steer));
         let mut style = format!("left: {cx:.0}px; top: {cy:.0}px; width: {cw:.0}px; height: {ch:.0}px;");
         if let Some(b) = bd {
-            let name = format!("images/ac1_bg_{ci}.texture");
+            let name = format!("images/{pre}_bg_{ci}.texture");
             style.push_str(&format!(" background-image: url('{name}');"));
-            images.push((name, crate::io::texture::Image { w: b.w, h: b.h, px: b.rgba.clone() }));
+            let img = crate::io::texture::Image { w: b.w, h: b.h, px: b.rgba.clone() };
+            cover(&mut op, [cx, cy, cw, ch], Some(&img), 0);
+            images.push((name, img));
         }
         css.push_str(&format!("#c{ci} {{ {style} }}\n"));
         html.push_str(&format!("    <div id=\"c{ci}\" class=\"cl\">\n"));
@@ -1447,10 +1584,12 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
             let b = bd.unwrap();
             let (kx, ky) = (cw / b.w as f64, ch / b.h as f64);
             let (sx, sy, sw, sh) = (st.x as f64 * kx, st.y as f64 * ky, st.w as f64 * kx, st.h as f64 * ky);
-            let name = format!("images/ac1_bg_{ci}_s{sk}.texture");
+            let name = format!("images/{pre}_bg_{ci}_s{sk}.texture");
             css.push_str(&format!("#c{ci}s{sk} {{ position: absolute; left: {sx:.1}px; top: {sy:.1}px; width: 0px; height: {sh:.1}px; overflow: hidden; background-image: url('{name}'); background-size: 100% 100%; background-repeat: no-repeat; }}\n"));
             html.push_str(&format!("        <div id=\"c{ci}s{sk}\" data-bind-style-width=\"ksUI.clamp({{{{ModelCurrentCar}}}}.{} - {:.0} + 1, 0, 1) * {sw:.1}\"></div>\n", st.channel, st.value.ceil()));
-            images.push((name, crate::io::texture::Image { w: st.w, h: st.h, px: st.rgba.clone() }));
+            let img = crate::io::texture::Image { w: st.w, h: st.h, px: st.rgba.clone() };
+            cover(&mut op, [cx + sx, cy + sy, sw, sh], Some(&img), 0);
+            images.push((name, img));
         }
         for &k in &c.items {
             let it = &s.items[k];
@@ -1458,6 +1597,10 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
             let (x, y) = ((e.0 - r[0]) * ppm, (e.2 - r[1]) * ppm);
             let id = format!("i{n}");
             n += 1;
+            // its cell: text over the glass (a dimmed box behind it, the
+            // nearest a static mask gets to glyphs that change)
+            let cell = if it.kind == "GEAR_TX" || it.kind == "RPM_GRAPH" { [it.wh[0] * ppm, it.wh[1] * ppm] } else { [(e.1 - e.0) * ppm, it.size * ppm] };
+            cover(&mut op, [cx + x, cy + y, cell[0], cell[1]], None, HUD_TEXT_ALPHA);
             if it.kind == "GEAR_TX" {
                 // one picture per gear, shown while gear_int (R = 0, N = 1,
                 // 1st = 2: AC1's TRIGGER) is its own: a bound width, as the
@@ -1465,7 +1608,7 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
                 let (w, h) = (it.wh[0] * ppm, it.wh[1] * ppm);
                 let img = it.textures[0].as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::io::texture::decode_any(&b).ok());
                 if let Some(b) = img {
-                    let name = format!("images/ac1_{id}_gear.texture");
+                    let name = format!("images/{pre}_{id}_gear.texture");
                     css.push_str(&format!("#{id} {{ position: absolute; left: {x:.0}px; top: {y:.0}px; width: 0px; height: {h:.0}px; overflow: hidden; background-image: url('{name}'); background-size: {w:.0}px {h:.0}px; background-repeat: no-repeat; }}\n"));
                     images.push((name, b));
                     let g = "{{ModelCurrentCar}}.gear_int";
@@ -1478,7 +1621,7 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
                 let mut st = format!("left: {x:.0}px; top: {y:.0}px; width: {w:.0}px; height: {h:.0}px;");
                 let img = |path: &Option<String>| path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::io::texture::decode_any(&b).ok());
                 if let Some(b) = img(&it.textures[0]) {
-                    let name = format!("images/ac1_{id}_base.texture");
+                    let name = format!("images/{pre}_{id}_base.texture");
                     st.push_str(&format!(" background-image: url('{name}');"));
                     images.push((name, b));
                 }
@@ -1492,7 +1635,7 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
                                 *c = (*c as f32 * it.colour[j].clamp(0.0, 1.0)).round() as u8;
                             }
                         }
-                        let name = format!("images/ac1_{id}_top.texture");
+                        let name = format!("images/{pre}_{id}_top.texture");
                         images.push((name.clone(), t));
                         format!("background-image: url('{name}'); background-size: {w:.0}px {h:.0}px;")
                     }
@@ -1535,7 +1678,17 @@ pub fn page(p: &DisplayPlan) -> Option<Page> {
     js.push_str("    ac1Signed: (v, d, sign) => {\n        const x = Number.isFinite(v) ? v : 0;\n        return (sign && x >= 0 ? \"+\" : \"\") + x.toFixed(d);\n    },\n\n");
     js.push_str("    process: (cardata) => {\n        if (!COMMON.process(cardata)) {\n            return;\n        }\n");
     js.push_str("        document.body.classList.toggle(\"ac1-gear-hi\", cardata.rpm >= AC1_GEAR_HI);\n    }\n}\n");
-    Some(Page { html, css, js, width, height, quads, images, fonts: fonts_out, clusters: cl.len() })
+    Some(Page { html, css, js, width, height, quads, images, fonts: fonts_out, clusters: cl.len(), opacity: op })
+}
+
+/// A see-through page's text cells: how much of the glass behind them the
+/// quad covers (OURS: AC1 draws the glyphs alone; a cell is the most a
+/// static opacity map can follow, so it is dimmed, not blacked out).
+const HUD_TEXT_ALPHA: u8 = 166;
+
+/// A page's file stem under displays\ and its image prefix.
+fn page_names(hud: bool) -> (&'static str, &'static str) {
+    if hud { ("display_ac1_hud", "ac1h") } else { ("display_ac1", "ac1") }
 }
 
 /// Append quads as one section to every LOD of an encoded mesh, skinned to
@@ -1651,13 +1804,24 @@ pub fn write(files: &mut Files, id: &str, stem: &str, p: &DisplayPlan, eye: [f64
     car.remove(11);
     let ip = format!("{base}\\meshes\\{stem}_interior.mesh");
     let mut displays = Vec::new();
-    if let Some(pg) = page(p) {
-        let html = format!("{base}\\displays\\display_ac1.html");
+    for hud in [false, true] {
+        let Some(pg) = page(p, hud) else { continue };
+        let (pstem, _) = page_names(hud);
+        let html = format!("{base}\\displays\\{pstem}.html");
         files.put(&html, pg.html.clone().into_bytes());
-        files.put(&format!("{base}\\displays\\display_ac1.css"), pg.css.clone().into_bytes());
-        files.put(&format!("{base}\\displays\\display_ac1.js"), pg.js.clone().into_bytes());
+        files.put(&format!("{base}\\displays\\{pstem}.css"), pg.css.clone().into_bytes());
+        files.put(&format!("{base}\\displays\\{pstem}.js"), pg.js.clone().into_bytes());
         for (n, ttf) in &pg.fonts {
             files.put(&format!("{base}\\displays\\fonts\\{n}"), ttf.clone());
+        }
+        // dev: the page and its images as PNG files
+        if let Some(d) = std::env::var_os("ACECONV_PAGE_DUMP").map(std::path::PathBuf::from) {
+            let _ = std::fs::create_dir_all(d.join("images"));
+            let _ = std::fs::write(d.join(format!("{pstem}.html")), &pg.html);
+            let _ = std::fs::write(d.join(format!("{pstem}.css")), &pg.css);
+            for (n, img) in &pg.images {
+                let _ = image::save_buffer(d.join(n.replace(".texture", ".png")), &img.px, img.w, img.h, image::ExtendedColorType::Rgba8);
+            }
         }
         let imgs: Vec<(&crate::io::texture::Image, crate::io::texture::Fmt, bool, &str)> = pg.images.iter()
             .map(|(n, img)| (img, crate::io::texture::Fmt::Bc7, true, n.rsplit('/').next().unwrap_or(n))).collect();
@@ -1666,9 +1830,26 @@ pub fn write(files: &mut Files, id: &str, stem: &str, p: &DisplayPlan, eye: [f64
             files.put(&path, e.header);
             files.put(&format!("{path}mips"), e.mips);
         }
-        let sec = "INT_AC1_DISPLAY";
+        let sec = if hud { "INT_AC1_HUD" } else { "INT_AC1_DISPLAY" };
         let mat = format!("{base}\\materials\\{sec}.material");
-        let m = p.template.clone().unwrap_or_default();
+        let mut m = p.template.clone().unwrap_or_default();
+        if hud {
+            // blended over the windscreen by the page's own alpha (no stock
+            // display material is see-through: all are INT_DISPLAY clones,
+            // blendMode 0)
+            crate::io::material::set_prop(&mut m, "blendMode", &[1.0]);
+            // its opacity: the page's coverage (the page lights the
+            // material, it does not cut it)
+            if let Some(o) = &pg.opacity {
+                let img = crate::io::texture::Image { w: pg.width, h: pg.height, px: o.iter().flat_map(|&a| [a, a, a, 255]).collect() };
+                let tp = format!("{base}\\displays\\images\\ac1h_opacity.texture");
+                let e = crate::io::texture::encode(&img, crate::io::texture::Fmt::Bc4, false, "ac1h_opacity.texture");
+                files.put(&tp, e.header);
+                files.put(&format!("{tp}mips"), e.mips);
+                crate::io::material::set_slot(&mut m, "Base_OpacityMap", &tp);
+                crate::io::material::set_prop(&mut m, "Base_HasOpacityMap", &[1.0]);
+            }
+        }
         files.put(&mat, m.encode());
         let steer_bone = files.get(&ip).map(|b| crate::car::body::bones_of(b)).and_then(|bs| bs.iter().position(|b| b.name == "STEER_BASE")).unwrap_or(0) as u32;
         if let Some(b) = files.get(&ip).cloned() {
@@ -1676,7 +1857,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, p: &DisplayPlan, eye: [f64
         }
         let mut sys = Msg::default();
         sys.push(2, Val::Msg(Msg::default()));
-        let sp = format!("{base}\\instruments\\{id}_display_ac1.cardisplaysystem");
+        let sp = format!("{base}\\instruments\\{id}_{pstem}.cardisplaysystem");
         files.put(&sp, sys.encode());
         let mut d = Msg::default();
         d.set_str(1, &html);
@@ -1685,7 +1866,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, p: &DisplayPlan, eye: [f64
         d.set_varint(5, pg.height as u64);
         d.set_str(10, &sp);
         displays.push(d);
-        notes.push(format!("display: one {}x{} page, {} cluster quad(s) ({} on the wheel), {} backdrop(s), {} AC1 font(s) traced [{}]", pg.width, pg.height, pg.quads.len(),
+        notes.push(format!("display: {}{}x{} page, {} cluster quad(s) ({} on the wheel), {} backdrop(s), {} AC1 font(s) traced [{}]", if hud { "see-through HUD " } else { "one " }, pg.width, pg.height, pg.quads.len(),
             pg.quads.iter().filter(|q| q.2).count(), p.backdrops.len(), pg.fonts.len(),
             pg.quads.iter().map(|(q, _, _)| format!("{:.0}x{:.0}", dist(q[0], q[1]) * 1000.0, dist(q[0], q[3]) * 1000.0)).collect::<Vec<_>>().join(" ")));
     }
@@ -1750,7 +1931,7 @@ mod tests {
         let s = Screen { parent: "DISPLAY_DATA".into(), world: frame::I4, ac1_world: frame::I4, steer: false,
             items: vec![item("GEAR", 0.0, [1.0; 3]), item("SPEED", 0.03, [1.0; 3]), item("RPM", -0.03, [0.04, 0.04, 0.04])], join: false, area: None, extra: Vec::new() };
         let p = DisplayPlan { screens: vec![s], template: None, limiter: 7000.0, notes: vec![], fonts: vec![], backdrops: vec![], series_used: Default::default() };
-        let pg = page(&p).unwrap();
+        let pg = page(&p, false).unwrap();
         assert!(pg.html.contains(".gear") && pg.html.contains("display_speed_kmh") && pg.html.contains(".rpm"));
         // dark text stays dark (an LCD's)
         assert!(pg.css.contains("color: #0a0a0a"));
@@ -1758,6 +1939,26 @@ mod tests {
         assert!(pg.quads[0].0[0][0] > pg.quads[0].0[1][0]);
         // the text cell stands on POSITION: the quad reaches above y = 0
         assert!(pg.quads.iter().all(|q| q.0[0][1] > 0.005));
+    }
+
+    #[test]
+    fn a_windscreen_hud_is_a_see_through_page_of_its_own() {
+        let mk = |parent: &str| Screen { parent: parent.into(), world: frame::I4, ac1_world: frame::I4, steer: false,
+            items: vec![item("SPEED", 0.0, [1.0; 3])], join: false, area: None, extra: Vec::new() };
+        let p = DisplayPlan { screens: vec![mk("DISPLAY_DATA"), mk("DISPLAY_DATA_HUD")], template: None, limiter: 7000.0, notes: vec![],
+            fonts: vec![], backdrops: vec![], series_used: Default::default() };
+        let (dash, hud) = (page(&p, false).unwrap(), page(&p, true).unwrap());
+        assert_eq!((dash.quads.len(), hud.quads.len()), (1, 1));
+        assert!(dash.css.contains("background-color: #000000") && dash.html.contains("display_ac1.css"));
+        assert!(!hud.css.contains("#000000") && hud.css.contains("background-color: transparent") && hud.html.contains("display_ac1_hud.css"));
+        // the HUD quad's opacity: its text cell only
+        assert!(dash.opacity.is_none());
+        let o = hud.opacity.as_ref().unwrap();
+        assert_eq!(o.len(), (hud.width * hud.height) as usize);
+        assert!(o.contains(&HUD_TEXT_ALPHA) && o.contains(&0) && o.iter().all(|&a| a == 0 || a == HUD_TEXT_ALPHA));
+        // no HUD screen: no second page
+        let q = DisplayPlan { screens: vec![mk("DISPLAY_DATA")], ..p };
+        assert!(page(&q, true).is_none());
     }
 
     #[test]

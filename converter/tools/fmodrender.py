@@ -11,7 +11,7 @@ its parameters follow a schedule.
 `--set rpms=1000@0 --set rpms=8000@4` ramps linearly between the keys of one parameter (a single key
 holds). Banks load in the order given (strings banks first). Nothing is played on the speakers.
 Environment: ACECONV_EVO_DIR / ACECONV_AC1_DIR override the install folders."""
-import argparse
+import argparse, array
 import ctypes as C
 import os
 import struct
@@ -87,6 +87,27 @@ class Rt:
             for pl in ('fmod_distance_filter.dll', 'fmod_gain.dll', 'resonanceaudio.dll'):
                 h = C.c_uint()
                 self.core.FMOD_System_LoadPlugin(cs, os.path.join(EVO, pl).encode(), C.byref(h), 0)
+        elif os.environ.get('ACECONV_AC1_PLUGINS', '1') != '0':
+            # Assetto Corsa's acs.exe registers "FMOD Gain" and "FMOD Distance Filter" from its own code (DSP
+            # descriptions built into the exe: plugin SDK 108, version 1.0, 2 and 3 parameters); without them
+            # 1.08 plays a bank's effect of that kind as nothing (77 / 394 of the installed car banks). The
+            # game's copies of the same plugins (version 1.0, the same parameters) stand in, their
+            # descriptions re-stamped to SDK 108 (1.08 refuses the 2.x stamp: FMOD error 56).
+            self.plugins = []
+            for pl in ('fmod_gain.dll', 'fmod_distance_filter.dll'):
+                path = os.path.join(EVO, pl)
+                if not os.path.isfile(path):
+                    print('note: %s not found - AC1 plays its effects as nothing' % pl, file=sys.stderr)
+                    continue
+                d = C.WinDLL(path)
+                f = d.FMODGetDSPDescription
+                f.restype = C.c_void_p
+                buf = C.create_string_buffer(C.string_at(f(), 256), 256)
+                struct.pack_into('<I', buf, 0, 108)
+                h = C.c_uint()
+                self.ck(self.core.FMOD_System_RegisterDSP(cs, buf, C.byref(h)), 'register ' + pl)
+                self.plugins += [d, buf]
+        self.cs = cs
         self.wav = C.create_string_buffer(os.path.abspath(out_wav).encode()) if out_wav else None
         # studio SYNCHRONOUS_UPDATE (2), core NORMAL; extradriverdata = the WAV file name
         self.ck(st.FMOD_Studio_System_Initialize(self.sys, 256, 2, 0, self.wav), 'initialize')
@@ -250,6 +271,14 @@ def render_script(rt, sc, out):
         rt.update()
         pre += 1
         time.sleep(0.001)
+    # AC1 renders: the 16-bit WAV writer clips loud banks (the RX-8's engine_ext lost ~4 dB, more on the loud
+    # segments), so the mix is turned down by ACECONV_AC1_HEADROOM dB (default 18) and the file rewritten as float
+    # at the original level
+    head = float(os.environ.get('ACECONV_AC1_HEADROOM', '18')) if rt.kind == 'ac1' else 0.0
+    if head:
+        cg = C.c_void_p()
+        rt.ck(rt.core.FMOD_System_GetMasterChannelGroup(rt.cs, C.byref(cg)), 'master channel group')
+        rt.ck(rt.core.FMOD_ChannelGroup_SetVolume(cg, C.c_float(10 ** (-head / 20))), 'master volume')
     lis = ATTR3D(VEC(0, 0, 0), VEC(0, 0, 0), VEC(0, 0, 1), VEC(0, 1, 0))
     if rt.kind == 'evo':
         rt.st.FMOD_Studio_System_SetListenerAttributes(rt.sys, 0, C.byref(lis), None)
@@ -293,7 +322,30 @@ def render_script(rt, sc, out):
     # everything the output wrote before the timeline's first update (bank / sample loading) is cut:
     # the file then starts at t = 0 of the script
     trim(out, max(wav_frames(out) - (nup + 1) * BLOCK, 0))
+    if head:
+        to_float(out, 10 ** (head / 20))
     return {k: sorted(v) for k, v in missing.items()}
+
+
+def to_float(path, gain):
+    """Rewrite a 16-bit PCM WAV as 32-bit IEEE float (format 3), scaled by `gain`."""
+    b = open(path, 'rb').read()
+    p, fmt = 12, None
+    while p + 8 <= len(b):
+        cid, n = b[p:p + 4], struct.unpack_from('<I', b, p + 4)[0]
+        if cid == b'fmt ':
+            fmt = struct.unpack_from('<HHIIHH', b, p + 8)
+        if cid == b'data' and fmt:
+            n = min(n, len(b) - p - 8)
+            pcm = array.array('h', b[p + 8:p + 8 + n - n % 2])
+            f = array.array('f', (v * gain / 32768.0 for v in pcm))
+            ch, rate = fmt[1], fmt[2]
+            data = f.tobytes()
+            hdr = struct.pack('<4sI4s4sIHHIIHH4sI', b'RIFF', 36 + len(data), b'WAVE', b'fmt ', 16, 3, ch, rate, rate * ch * 4, ch * 4, 32,
+                              b'data', len(data))
+            open(path, 'wb').write(hdr + data)
+            return
+        p += 8 + n + (n & 1)
 
 
 def main():

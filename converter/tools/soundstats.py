@@ -11,7 +11,7 @@ car (engine spectrograms with the rpm trace, envelopes of every scene and source
 import argparse
 import json
 import os
-import wave
+import struct
 
 import numpy as np
 from scipy import signal
@@ -32,11 +32,20 @@ SCENES = ['engine_ext', 'engine_int', 'gearbox', 'turbo', 'backfire', 'transmiss
 
 
 def load(p):
-    w = wave.open(p)
-    n, ch, sw = w.getnframes(), w.getnchannels(), w.getsampwidth()
-    b = w.readframes(n)
-    x = np.frombuffer(b, '<i2').astype(np.float64) / 32768 if sw == 2 else np.frombuffer(b, '<f4').astype(np.float64)
-    return x.reshape(-1, ch)
+    """16-bit PCM or 32-bit float WAV (fmodrender writes AC1 renders as float: they may pass full scale)."""
+    b = open(p, 'rb').read()
+    q, fmt = 12, None
+    while q + 8 <= len(b):
+        cid, n = b[q:q + 4], struct.unpack_from('<I', b, q + 4)[0]
+        if cid == b'fmt ':
+            fmt = struct.unpack_from('<HHIIHH', b, q + 8)
+        if cid == b'data' and fmt:
+            n = min(n, len(b) - q - 8)
+            d = b[q + 8:q + 8 + n - n % fmt[4]]
+            x = np.frombuffer(d, '<i2').astype(np.float64) / 32768 if fmt[5] == 16 else np.frombuffer(d, '<f4').astype(np.float64)
+            return x.reshape(-1, fmt[1])
+        q += 8 + n + (n & 1)
+    raise ValueError('no WAV data: ' + p)
 
 
 def kweight(x):

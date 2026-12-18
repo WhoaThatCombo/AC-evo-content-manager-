@@ -84,14 +84,15 @@ impl Ini {
 }
 
 /// The leading number of a value (`"7000 ; rpm"` is already cut; `"0.5f"`,
-/// `"1,"` tolerated).
+/// `"1,"` tolerated), as C's atof reads it: the longest prefix that is a
+/// number (lotus_evora_gte's COLOR=255.0.0 is 255, then nothing).
 pub fn num_of(v: &str) -> Option<f64> {
     let v = v.trim();
     if let Ok(x) = v.parse() {
         return Some(x);
     }
     let end = v.char_indices().take_while(|(i, c)| c.is_ascii_digit() || *c == '.' || ((*c == '-' || *c == '+') && *i == 0) || *c == 'e' || *c == 'E').map(|(i, c)| i + c.len_utf8()).last()?;
-    v[..end].parse().ok()
+    (1..=end).rev().filter(|&e| v.is_char_boundary(e)).find_map(|e| v[..e].parse().ok())
 }
 
 /// Every number in a comma / space separated value.
@@ -166,5 +167,14 @@ mod tests {
         assert_eq!(lut("(|0=0|1000=1|)"), vec![(0.0, 0.0), (1000.0, 1.0)]);
         assert_eq!(lut_at(&lut("(|0=0|1000=1|)"), 250.0), Some(0.25));
         assert_eq!(nums_of("0.1, -2,3e1"), vec![0.1, -2.0, 30.0]);
+    }
+
+    #[test]
+    fn numbers_read_as_atof_does() {
+        assert_eq!(num_of("255.0.0"), Some(255.0));
+        assert_eq!(num_of("0.5f"), Some(0.5));
+        assert_eq!(num_of("1e"), Some(1.0));
+        assert_eq!(num_of("-"), None);
+        assert_eq!(nums_of("255.0.0"), vec![255.0]);
     }
 }

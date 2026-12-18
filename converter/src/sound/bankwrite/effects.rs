@@ -58,14 +58,24 @@ pub fn mapping(class: &str, prop: u32) -> Option<(u16, u16, &'static str, &'stat
             (4.0, 1250.0), (5.0, 2000.0), (6.0, 3200.0), (7.0, 5500.0), (8.0, 10000.0), (9.0, 18000.0), (9.3, 22000.0)]),
         ("ParamEqEffect", 1000) => (3, 0, "{577e50f7-d4bd-488e-889e-4b118d7aa7d1}", &[(0.0, 20.0), (1.0, 100.0), (2.0, 400.0), (3.0, 750.0),
             (4.0, 1250.0), (5.0, 2000.0), (6.0, 3200.0), (7.0, 5500.0), (8.0, 10000.0), (9.0, 18000.0), (10.0, 22000.0)]),
+        ("ThreeEQEffect", 1004) => (3, 0, "{b32d7988-c51c-4050-832b-84b87ef81041}", &[(0.0, 10.0), (1.0, 100.0), (2.0, 400.0), (3.0, 750.0),
+            (4.0, 1250.0), (5.0, 2000.0), (6.0, 3200.0), (7.0, 5500.0), (8.0, 10000.0), (9.0, 18000.0), (9.3, 22000.0)]),
+        ("ParamEqEffect", 1001) => (3, 0, "{d7dd044a-4793-41af-ba26-f54fededc8ff}", &[(0.0, 0.2), (1.0, 1.0), (2.0, 5.0)]),
         ("ParamEqEffect", 1002) => (2, 0, "{1763d487-40e2-4bf2-ae75-63a72e6c1890}", &[(0.0, -30.0), (1.0, 0.0), (2.0, 30.0)]),
         ("LowpassEffect", 1000) => (0, 0, "{afb85753-9f2c-4304-86ca-dd51c48722c3}", FREQ22K),
-        // OURS: the highpass cutoff on the lowpass cutoff's scale (the same range in Studio); the
-        // mapping id is ours, not Studio's
-        ("HighpassEffect", 1000) => (0, 0, "{5d0c7f3e-2b9a-4c61-8e47-a1f3d6b29c80}", FREQ22K),
+        ("LowpassEffect", 1001) => (1, 0, "{7eb2d1c8-6053-4edc-95fd-089e6ac78984}", &[(0.0, 1.0), (1.0, 2.0), (2.0, 5.0), (3.0, 10.0)]),
+        ("GainEffect", 1000) => (2, 1, "{887687bb-7fbe-4539-912b-74b6e2b0bf39}", FADER),
+        ("HighpassSimpleEffect", 1000) => (1, 0, "{5103bef4-77cf-4dd5-89c8-3123c3423eab}", FREQ22K),
+        ("LimiterEffect", 1000) => (3, 0, "{abd01e56-0390-4f5e-b3e0-8723a381435e}", &[(0.0, 1.0), (1.0, 10.0), (2.0, 100.0), (3.0, 1000.0)]),
+        ("LimiterEffect", 1001) => (0, 0, "{2ddf2be0-7951-4417-82fb-0297cf4d5475}", &[(0.0, -12.0), (1.0, -9.0), (2.0, -6.0), (3.0, -3.0), (4.0, 0.0)]),
+        ("LimiterEffect", 1002) => (3, 0, "{241754af-3f6f-41bf-a0c4-7abcae0bd3a1}", &[(0.0, 0.0), (1.0, 3.0), (2.0, 6.0), (3.0, 9.0), (4.0, 12.0)]),
+        ("PitchShifterEffect", 1000) => (3, 0, "{adaaa0ad-9b4c-4e84-a403-fea852a55610}", &[(0.0, 0.5), (1.0, 2.0)]),
+        ("PitchShifterEffect", 1001) => (3, 0, "{91bcd51a-0e5c-4d55-b0cc-197e9ceb2dc2}", &[(0.0, 256.0), (1.0, 4096.0)]),
+        ("HighpassEffect", 1000) => (1, 0, "{50e82d71-a7b6-4a6e-9fbf-d901212c3c9d}", FREQ22K),
         ("LowpassSimpleEffect", 1000) => (1, 0, "{55132a92-d55d-4b98-857b-f57c52272edf}", FREQ22K),
         // OURS: the tremolo's frequency on 1.08's tremolo plugin scale (Hz at -6 .. 4; Assetto Corsa's banks carry
         // it), cut at 2.03's 0.1 Hz minimum; the mapping id is ours, not Studio's
+        ("TremoloEffect", 1001) => (3, 0, "{a5cdb7ef-9d7b-49c8-917a-84ee6eb4d9dd}", &[(0.0, 0.0), (1.0, 1.0)]),
         ("TremoloEffect", 1000) => (3, 0, "{3e9d5b21-7c4a-4f0e-b6d8-52a1c9e07f14}", &[(-3.0, 0.1), (-2.0, 0.2), (-1.0, 0.5), (0.0, 1.0), (1.0, 2.0),
             (2.0, 5.0), (3.0, 10.0), (4.0, 20.0)]),
         ("SpatialiserEffect", 1016) => (1, 0, "{c478cc5f-1a76-4553-b46e-384c5e9ce557}", &[(0.0, 0.0), (1.0, 360.0)]),
@@ -137,7 +147,7 @@ pub fn param_name(class: &str, index: u32) -> Option<String> {
 /// Built-in effect class of a DSP type (the pan DSP 27 is resolved by the caller).
 pub fn class_of_dsp(dsp: u32) -> Option<&'static str> {
     ["SFXReverbEffect", "ThreeEQEffect", "LowpassEffect", "ParamEqEffect", "HighpassEffect", "LowpassSimpleEffect", "DistortionEffect", "CompressorEffect",
-        "LoudnessMeter", "GainEffect", "ChannelMixEffect", "TremoloEffect"].into_iter().find(|c| fx(c).map(|f| f.dsp) == Some(dsp))
+        "LoudnessMeter", "GainEffect", "ChannelMixEffect", "TremoloEffect", "LimiterEffect", "PitchShifterEffect", "HighpassSimpleEffect"].into_iter().find(|c| fx(c).map(|f| f.dsp) == Some(dsp))
 }
 
 const CHANNEL_MIX: [P; 65] = {
@@ -176,6 +186,11 @@ pub fn fx(class: &str) -> Option<Fx> {
         // FMOD_DSP_TREMOLO (OURS: the Studio property names follow its UI labels)
         "TremoloEffect" => Fx { dsp: 22, params: &[F("frequency", 5.0), F("depth", 1.0), F("shape", 0.0), F("skew", 0.0), F("duty", 0.5),
             F("square", 0.0), F("phase", 0.0), F("spread", 0.0)] },
+        // FMOD_DSP_LIMITER: release, ceiling, maximizer gain, linked (Studio's own order: boost, ceiling, release)
+        "LimiterEffect" => Fx { dsp: 11, params: &[F("release", 10.0), F("ceiling", 0.0), F("boost", 0.0), B("linkChannels", true)] },
+        // FMOD_DSP_PITCHSHIFT (Studio's default pitch is 0.5)
+        "PitchShifterEffect" => Fx { dsp: 13, params: &[F("pitch", 0.5), F("fftSize", 1024.0), F("overlap", 4.0), F("maxChannels", 0.0)] },
+        "HighpassSimpleEffect" => Fx { dsp: 26, params: &[F("cutoff", 2000.0)] },
         _ => return None,
     })
 }
