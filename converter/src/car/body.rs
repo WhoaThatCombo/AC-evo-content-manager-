@@ -92,6 +92,47 @@ fn both_sides(i: &Inst, f: &Frame) -> Option<([f64; 3], [f64; 3])> {
     (a[0] > 0.3 && b[0] < -0.3).then_some((a, b))
 }
 
+/// The band either side of the centre line where an inside rear-view mirror
+/// sits (outside mirrors are beyond it on every car in the library).
+const MIRROR_CENTRE: f64 = 0.25;
+
+/// A mirror mesh's x extent and the centroid of its vertices inside the
+/// centre band (EVO axes), if it has any there.
+fn mirror_span(i: &Inst, f: &Frame) -> ((f64, f64), Option<[f64; 3]>) {
+    let m = i.mesh;
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    let (mut c, mut n) = ([0f64; 3], 0f64);
+    for v in 0..m.vertex_count {
+        let p = m.position(v);
+        let q = f.evo(frame::xform(&i.world, [p[0] as f64, p[1] as f64, p[2] as f64]));
+        lo = lo.min(q[0]);
+        hi = hi.max(q[0]);
+        if q[0].abs() < MIRROR_CENTRE {
+            for k in 0..3 {
+                c[k] += q[k];
+            }
+            n += 1.0;
+        }
+    }
+    ((lo, hi), (n >= 3.0).then(|| c.map(|x| x / n)))
+}
+
+/// Which mirror a mesh is: the inside rear-view (MIRROR_0) when it sits on the
+/// centre line - in the cockpit, or a narrow mesh anywhere (ks_porsche_cayman_gt4_
+/// clubsport's mirror_center and bmw_m4_gt3's MIRRORC hang off the exterior;
+/// as outside mirrors the rear-view showed a side view) - else by side.
+fn mirror_of(i: &Inst, f: &Frame, interior: bool) -> &'static str {
+    let c = f.evo(centroid(i));
+    let ((lo, hi), _) = mirror_span(i, f);
+    if c[0].abs() < MIRROR_CENTRE && (interior || hi - lo < 2.0 * MIRROR_CENTRE) {
+        "MIRROR_0"
+    } else if c[0] >= 0.0 {
+        "MIRROR_1"
+    } else {
+        "MIRROR_2"
+    }
+}
+
 /// Area-weighted face normal of an instance in EVO axes (unnormalised).
 fn facing(i: &Inst, f: &Frame) -> [f64; 3] {
     let m = i.mesh;
@@ -232,11 +273,14 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             if let Some((a, b)) = both_sides(i, f).filter(|_| !i.cockpit) {
                 mirror_pos.entry("MIRROR_1").or_insert(a);
                 mirror_pos.entry("MIRROR_2").or_insert(b);
+                // all the car's mirrors in one mesh: its centre is the rear-view
+                if let (_, Some(c)) = mirror_span(i, f) {
+                    mirror_pos.entry("MIRROR_0").or_insert(c);
+                }
                 continue;
             }
-            let c = f.evo(centroid(i));
-            let which = if i.cockpit && c[0].abs() < 0.25 { "MIRROR_0" } else if c[0] >= 0.0 { "MIRROR_1" } else { "MIRROR_2" };
-            mirror_pos.entry(which).or_insert(c);
+            let which = mirror_of(i, f, i.cockpit);
+            mirror_pos.entry(which).or_insert(f.evo(centroid(i)));
         }
     }
     let door_y = midy;
@@ -316,8 +360,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         }
         let mut mirror_bone = String::new();
         let (kind, name_hint) = if kind == Kind::Mirror {
-            let c = f.evo(centroid(i));
-            let which = if interior && c[0].abs() < 0.25 { "MIRROR_0" } else if c[0] >= 0.0 { "MIRROR_1" } else { "MIRROR_2" };
+            let which = mirror_of(i, f, interior);
             mirror_bone = which.to_string();
             (kind, which.to_string())
         } else if matches!(kind, Kind::Lamp | Kind::Led) {
@@ -366,6 +409,15 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
                 sections.len() - 1
             });
             sections[si].parts.push((ii, other.to_string()));
+            // and its centre band, if it has one, the inside rear-view
+            // (bdc_streetspec_aristo_v4's one "mirror" mesh holds all three)
+            if mirror_span(i, f).1.is_some() {
+                let si = *by_key.entry((kind, 0, true, "MIRROR_0".to_string())).or_insert_with(|| {
+                    sections.push(Sec { name: "MIRROR_0".to_string(), kind, material: i.material, interior: true, parts: Vec::new() });
+                    sections.len() - 1
+                });
+                sections[si].parts.push((ii, INT_ROOT.to_string()));
+            }
         }
     }
     // stock cars carry the windows twice: EXT_WINDOWS outside and the cockpit's
@@ -402,6 +454,19 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     }
     notes.push(format!("geometry: {} sections ({} exterior, {} interior, {lamps} lamp), {} wheel parts",
         sections.len(), sections.iter().filter(|s| !s.interior).count(), sections.iter().filter(|s| s.interior).count(), wheel_parts.len()));
+    // WHEEL_xx / TYRE_xx at the AC1 tyre's mid-plane (stock skeletons carry
+    // them off the HUB, always together): the one lathed tyre per axle is
+    // centred on its bone, so a tyre the AC1 model sits off the WHEEL node
+    // (bdc_streetspec_rx7_v4: 21 mm) would otherwise be drawn off its rim;
+    // the wheel stage shifts the rims back by the same amount
+    let offs = crate::car::wheels::tyre_offsets(insts, &wheel_parts, f, k, h);
+    for b in ext.iter_mut() {
+        if let Some(c) = b.name.strip_prefix("WHEEL_").or_else(|| b.name.strip_prefix("TYRE_")) {
+            if let Some(&o) = offs.get(c) {
+                b.local = frame::translation([o, 0.0, 0.0]);
+            }
+        }
+    }
     Plan { ext_bones: ext, int_bones: int, sections, wheel_parts, notes }
 }
 
@@ -667,18 +732,24 @@ fn section_geo(s: &Sec, insts: &[Inst], f: &Frame, bones: &[Bone]) -> (Geo, usiz
         let i = &insts[*ii];
         let m = f.evo_m(&i.world);
         let bi = idx.get(b.as_str()).copied().unwrap_or(0);
+        let from = g.idx.len();
         geometry::append(&mut g, i.mesh, &m, bi);
-    }
-    // an outside mirror keeps the triangles on its side of the car (+X
-    // MIRROR_1, -X MIRROR_2; see `both_sides`)
-    if s.kind == Kind::Mirror && (s.name == "MIRROR_1" || s.name == "MIRROR_2") {
-        let left = s.name == "MIRROR_1";
-        let verts = &g.verts;
-        let idx: Vec<u32> = g.idx.chunks_exact(3).filter(|t| {
-            let x: f32 = t.iter().map(|&v| verts[v as usize].pos[0]).sum();
-            (x >= 0.0) == left
-        }).flatten().copied().collect();
-        g.idx = idx;
+        // a mirror keeps its own triangles: an outside one its side of the car
+        // (+X MIRROR_1, -X MIRROR_2); from a mesh holding every mirror (see
+        // `both_sides`) the sides beyond the centre band and MIRROR_0 the band
+        if s.kind == Kind::Mirror {
+            let all = both_sides(i, f).is_some();
+            let c = MIRROR_CENTRE as f32;
+            let keep = |x: f32| match s.name.as_str() {
+                "MIRROR_1" => if all { x >= c } else { x >= 0.0 },
+                "MIRROR_2" => if all { x <= -c } else { x < 0.0 },
+                _ => !all || x.abs() < c,
+            };
+            let verts = &g.verts;
+            let tail: Vec<u32> = g.idx[from..].chunks_exact(3).filter(|t| keep(t.iter().map(|&v| verts[v as usize].pos[0]).sum::<f32>() / 3.0)).flatten().copied().collect();
+            g.idx.truncate(from);
+            g.idx.extend(tail);
+        }
     }
     let pairs = geometry::split_double_sided(&mut g, 0.0004);
     geometry::compact(&mut g);
@@ -756,8 +827,11 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
             notes.push(note);
         }
     }
-    if int_secs.is_empty() {
-        notes.push("geometry: no interior parts - placeholder interior".into());
+    // no cabin batch (none at all, or only glass / mirrors / lamps copied in:
+    // nohesi_traffic_bmw_x5 has no cockpit, only its windows)
+    let cabin = out.iter().any(|(_, kind, _, interior, _)| *interior && !matches!(kind, Kind::Glass | Kind::GaugeGlass | Kind::Mirror | Kind::Led | Kind::Lamp));
+    if !cabin {
+        notes.push(if int_secs.is_empty() { "geometry: no interior parts - placeholder interior".to_string() } else { "geometry: no cabin parts (only glass / mirrors / lamps) - placeholder interior batch added".to_string() });
         int_secs.push(geometry::placeholder(&format!("{base}\\materials\\INT_PLACEHOLDER.material"), "INT_PLACEHOLDER"));
         // on the interior shader: a car with no cockpit at all
         // (traffic_isuzu_npr, lightning_mcqueen) had only this batch, on

@@ -62,6 +62,32 @@ pub const AUTO_DOWN_OF_LIMITER: f64 = 0.5716034271725826;
 pub const TRACTION_NAMES: [&str; 5] = ["RWD", "FWD", "FourWD", "AWD", "AWDF"];
 
 /// AC1 [TRACTION] TYPE (comments and anything after the first word dropped).
+/// The final drive: drivetrain.ini FINAL when it is a ratio, else the
+/// setup's final-drive list (setup.ini [FINAL_GEAR_RATIO] RATIOS, final.rto
+/// lines "label|ratio") - the "stock" / "default" entry, else the first.
+/// No Hesi cars carry FINAL=9999 and the real ratio only in that list (AC1
+/// applies it from the setup); converted as 9999 they did 0 km/h in top.
+/// Returns the ratio and, when it came from the list, a note.
+pub fn final_drive(dt: &Ini, data: &std::collections::BTreeMap<String, String>) -> (f64, Option<String>) {
+    let plain = dt.num("GEARS", "FINAL").filter(|v| (0.5..=20.0).contains(v));
+    if let Some(v) = plain {
+        return (v, None);
+    }
+    let setup = data.get("setup.ini").map(|t| crate::ac1::ini::parse(t));
+    let file = setup.as_ref().and_then(|s| s.get("FINAL_GEAR_RATIO", "RATIOS")).map(|f| f.trim().to_lowercase()).unwrap_or_else(|| "final.rto".into());
+    let list: Vec<(String, f64)> = data.get(&file).map(|t| t.lines().filter_map(|l| {
+        let (label, r) = l.split_once('|')?;
+        let r: f64 = r.trim().parse().ok()?;
+        (0.5..=20.0).contains(&r).then(|| (label.trim().to_string(), r))
+    }).collect()).unwrap_or_default();
+    let pick = list.iter().find(|(l, _)| { let l = l.to_lowercase(); l.contains("stock") || l.contains("default") }).or(list.first());
+    match pick {
+        Some((label, r)) => (*r, Some(format!("physics: drivetrain.ini FINAL {} is no ratio - the setup's {file} \"{label}\" {r} is used",
+            dt.get("GEARS", "FINAL").map(|s| s.trim().to_string()).unwrap_or_else(|| "(missing)".into())))),
+        None => (4.0, dt.get("GEARS", "FINAL").map(|v| format!("physics: drivetrain.ini FINAL {} is no ratio and the setup lists none - 4.0 used", v.trim()))),
+    }
+}
+
 pub fn ac1_traction(dt: &Ini) -> String {
     let v = dt.get("TRACTION", "TYPE").unwrap_or("RWD").to_uppercase();
     let w: String = v.trim().chars().take_while(|ch| ch.is_ascii_alphanumeric()).collect();
@@ -250,7 +276,10 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         c.note("physics: drivetrain.ini has no gears; a generic 5-speed");
     }
     let reverse = dt.num("GEARS", "GEAR_R").map(|r| r.abs()).filter(|r| *r > 0.1).unwrap_or(gears[0]);
-    let final_drive = dt.num("GEARS", "FINAL").filter(|v| *v > 0.1).unwrap_or(4.0);
+    let (final_drive, why) = final_drive(&dt, &c.car.data);
+    if let Some(n) = why {
+        c.note(&n);
+    }
     if dt.get("GEARS", "USE_GEARSET").is_some() || c.data_text("ratios.rto").is_some() {
         c.note("physics: AC1 gear sets (ratios.rto / final.rto) are not offered; the default ratios are used");
     }
@@ -344,4 +373,29 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     a.fields.sort_by_key(|x| x.num);
     c.note(format!("physics: drivetrain {} (AC1 {}) {} gears {:?}, final {final_drive:.3}, diff {p:.2}/{co:.2}/{pre:.0}", TRACTION_NAMES[traction_type as usize], trac, gears.len(), gears));
     Ok(())
+}
+
+#[cfg(test)]
+mod final_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn data(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn final_drive_from_the_setup_list() {
+        let dt = crate::ac1::ini::parse("[GEARS]\nFINAL=9999\n");
+        let d = data(&[("setup.ini", "[FINAL_GEAR_RATIO]\nRATIOS=final.rto\n"), ("final.rto", "Short|4.0\nStock|3.8\nVery short|4.2\n")]);
+        let (r, note) = final_drive(&dt, &d);
+        assert_eq!(r, 3.8);
+        assert!(note.unwrap().contains("Stock"));
+        // no stock entry: the first
+        let d = data(&[("final.rto", "A|3.1\nB|3.5\n")]);
+        assert_eq!(final_drive(&dt, &d).0, 3.1);
+        // a real FINAL wins
+        let dt = crate::ac1::ini::parse("[GEARS]\nFINAL=3.44\n");
+        assert_eq!(final_drive(&dt, &d), (3.44, None));
+    }
 }

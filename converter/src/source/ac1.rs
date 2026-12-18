@@ -156,7 +156,7 @@ pub fn read(car: &Car, frame: &Frame) -> SourceCar {
         limiter: ei.num("ENGINE_DATA", "LIMITER").unwrap_or_else(|| torque.last().map(|p| p.0).unwrap_or(7000.0)),
         torque,
         gears: (1..=n).filter_map(|k| dt.num("GEARS", &format!("GEAR_{k}"))).filter(|r| *r > 0.0).collect(),
-        final_drive: dt.num("GEARS", "FINAL").filter(|v| *v > 0.1).unwrap_or(4.0),
+        final_drive: crate::car::physics::drivetrain::final_drive(dt, &car.data).0,
         driven: match crate::car::physics::drivetrain::evo_traction(&trac) { 0 => 0, 1 => 1, _ => 2 },
     };
     let bi = car.ini("brakes.ini");

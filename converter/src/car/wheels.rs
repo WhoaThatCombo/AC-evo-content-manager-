@@ -85,6 +85,41 @@ fn tyre_points(insts: &[Inst], parts: &[usize], f: &Frame, c: &str, k: &Kn5, h: 
     (pts, mid)
 }
 
+/// The AC1 rim's outer radius at a corner (99th percentile: a valve stem
+/// stands out), in the wheel frame.
+fn rim_radius_of(insts: &[Inst], parts: &[usize], f: &Frame, c: &str, k: &Kn5, h: &materials::Hints) -> Option<f64> {
+    let mut r: Vec<f64> = corner_geo(insts, parts, f, c, Kind::Rim, k, h).values()
+        .flat_map(|g| g.verts.iter().map(|v| ((v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]) as f64).sqrt())).collect();
+    if r.len() < 50 {
+        return None;
+    }
+    r.sort_by(|a, b| a.total_cmp(b));
+    Some(r[r.len() * 99 / 100])
+}
+
+/// Per corner, how far the AC1 tyre's mid-plane sits off the WHEEL node
+/// along the axle (car x), where it is measurably off (> 2 mm): the WHEEL /
+/// TYRE bones go there and the rims are written relative to it. A corner
+/// without a tyre of its own mirrors the other side's.
+pub fn tyre_offsets(insts: &[Inst], parts: &[usize], f: &Frame, k: &Kn5, h: &materials::Hints) -> BTreeMap<String, f64> {
+    let mut own = BTreeMap::new();
+    for c in CORNERS {
+        let (pts, mid) = tyre_points(insts, parts, f, c, k, h);
+        if pts.len() >= 50 {
+            own.insert(c.to_string(), mid);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for c in CORNERS {
+        let other = match c { "LF" => "RF", "RF" => "LF", "LR" => "RR", _ => "LR" };
+        let m = own.get(c).copied().or_else(|| own.get(other).map(|m| -m)).unwrap_or(0.0);
+        if m.abs() > 0.002 {
+            out.insert(c.to_string(), m);
+        }
+    }
+    out
+}
+
 /// The outer profile of a tyre: (axial offset, radius) from the +x bead over
 /// the tread to the -x bead, symmetric. `pts` = (axial, radius) samples.
 /// Falls back to the stock 215/35 R18 profile shape.
@@ -469,13 +504,26 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
     let mut used_names: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut rim_paths: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut merged = 0usize;
+    // the WHEEL bone sits on the tyre's mid-plane (body::plan): rims relative to it
+    let offs = tyre_offsets(insts, parts, f, k, h);
+    if !offs.is_empty() {
+        notes.push(format!("wheels: AC1 tyres off the wheel node by {} - wheel bones moved there, rims kept in place",
+            offs.iter().map(|(c, o)| format!("{c} {:+.0} mm", o * 1000.0)).collect::<Vec<_>>().join(", ")));
+    }
     for c in CORNERS {
         let lc = c.to_lowercase();
-        let rims = corner_geo(insts, parts, f, c, Kind::Rim, k, h);
+        let mut rims = corner_geo(insts, parts, f, c, Kind::Rim, k, h);
         if rims.is_empty() {
             continue;
         }
-        let blurs = corner_geo(insts, parts, f, c, Kind::RimBlur, k, h);
+        let mut blurs = corner_geo(insts, parts, f, c, Kind::RimBlur, k, h);
+        if let Some(&o) = offs.get(c) {
+            for g in rims.values_mut().chain(blurs.values_mut()) {
+                for v in &mut g.verts {
+                    v.pos[0] -= o as f32;
+                }
+            }
+        }
         // rim mesh: the largest opaque material is EXT_RIM, the rest one
         // EXT_RIM_DECAL (stock rims carry exactly these two)
         let rim_slots = assign(&rims, k, tex, default_skin.as_ref(), false, &mut merged);
@@ -592,7 +640,16 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
                 notes.push(format!("wheels: {} tyres put {ours} body vertices inside the tyre at rest", if ax == 0 { "front" } else { "rear" }));
             }
         }
-        let prof = profile(&pts, ty.radius, draw_w, ty.rim_radius);
+        // the bead: the rim tyres.ini names, unless the model's rim is smaller
+        // (bdc_streetspec_s14_v4: RIM_RADIUS 0.275 on a 0.236 m rim - the
+        // tyre's lower sidewall was cut and a 23 mm ring showed above the rim)
+        let model_rim = rim_radius_of(insts, parts, f, c1, k, h).or_else(|| rim_radius_of(insts, parts, f, c2, k, h));
+        let bead_r = model_rim.map(|m| m.min(ty.rim_radius)).unwrap_or(ty.rim_radius);
+        if bead_r < ty.rim_radius - 0.01 {
+            notes.push(format!("wheels: {} rim is {:.3} m in the model, tyres.ini RIM_RADIUS {:.3} m - the tyre reaches down to the model's rim",
+                if ax == 0 { "front" } else { "rear" }, bead_r, ty.rim_radius));
+        }
+        let prof = profile(&pts, ty.radius, draw_w, bead_r);
         if pts.len() >= 50 {
             let amax = pts.iter().map(|p| p.0.abs()).fold(0.0, f64::max).max(1e-3);
             let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max).max(1e-3);

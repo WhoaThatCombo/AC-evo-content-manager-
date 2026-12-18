@@ -78,7 +78,9 @@ pub fn identity(car: &Car, id: Option<&str>, taken: &HashSet<String>, brands: &c
     let display = car.ui("name").unwrap_or_else(|| car.folder.clone());
     let b = crate::car::brand::resolve(car.ui("brand").as_deref(), car.ui("name").as_deref(), brands);
     let (brand, brand_name, brand_display, stock_brand) = (b.key, b.name, b.label, b.stock);
-    let year = car.ui("year").and_then(|y| y.parse::<f64>().ok()).map(|y| y as u32).filter(|y| (1880..=2100).contains(y)).unwrap_or(2000);
+    let year = car.ui("year").and_then(|y| y.parse::<f64>().ok()).map(|y| y as u32).filter(|y| (1880..=2100).contains(y))
+        .or_else(|| year_in_text(&display, car.ui("description").as_deref()))
+        .unwrap_or(YEAR_UNKNOWN);
     Identity { id, stem, display, brand, brand_name, brand_display, stock_brand, year, folder: car.folder.clone() }
 }
 
@@ -229,10 +231,46 @@ pub fn set_final_state_ids(data: &[u8], n: u64) -> Result<Vec<u8>> {
     Ok(m.encode())
 }
 
+/// The year written when the AC1 car gives none (half of the library:
+/// Kunos's own ui_car.json files mostly have no "year").
+pub const YEAR_UNKNOWN: u32 = 2000;
+
+/// A model year the AC1 text states outright: a year in the car's name
+/// ("Mustang 2015", "Launch Edition 2014"), else "the 1986 model year" /
+/// "1987 model year" in the description. Other years in a description are
+/// history (the RX-7 Spirit R's "since its 1978 launch", the 718's "1950s"),
+/// not the car's.
+pub fn year_in_text(name: &str, description: Option<&str>) -> Option<u32> {
+    fn years(t: &str) -> Vec<(usize, u32)> {
+        let b = t.as_bytes();
+        let mut out = Vec::new();
+        for i in 0..b.len().saturating_sub(3) {
+            let w = &b[i..i + 4];
+            if !w.iter().all(u8::is_ascii_digit) || (i > 0 && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.' || b[i - 1] == b','))
+                || b.get(i + 4).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b',') || (i > 0 && b[i - 1].is_ascii_alphabetic()) {
+                continue;
+            }
+            let y: u32 = std::str::from_utf8(w).unwrap().parse().unwrap();
+            if (1900..=2035).contains(&y) {
+                out.push((i, y));
+            }
+        }
+        out
+    }
+    if let Some(&(_, y)) = years(name).last() {
+        return Some(y);
+    }
+    let d = description?.to_lowercase();
+    years(&d).into_iter().find(|&(i, _)| d[i + 4..].trim_start().starts_with("model year") || d[..i].trim_end().ends_with("model year")).map(|(_, y)| y)
+}
+
 /// Display name, year, brand, final-state ids, localisation of the brand.
 pub fn apply(files: &mut Files, ident: &Identity, car: &Car) -> Result<Vec<String>> {
     let base = ident.base();
     let mut notes = Vec::new();
+    if ident.year == YEAR_UNKNOWN && car.ui("year").is_none() {
+        notes.push(format!("identity: the AC1 car states no year - {YEAR_UNKNOWN} written"));
+    }
     // .moddedcarcontent
     let mc = format!("{base}\\{}.moddedcarcontent", ident.id);
     let b = files.get(&mc).cloned().ok_or_else(|| anyhow!("the donor has no .moddedcarcontent"))?;
@@ -330,6 +368,19 @@ pub fn apply(files: &mut Files, ident: &Identity, car: &Car) -> Result<Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn year_from_the_text() {
+        assert_eq!(year_in_text("Ford Mustang 2015", None), Some(2015));
+        assert_eq!(year_in_text("Giulietta QV Launch Edition 2014", Some("340 Nm at 2000 rpm. The 2013 version")), Some(2014));
+        assert_eq!(year_in_text("BMW M3 E30", Some("Based on the 1986 model year E30 3-Series")), Some(1986));
+        assert_eq!(year_in_text("Ruf Yellowbird", Some("Introduced for the 1987 model year and based")), Some(1987));
+        // history, rpm and decades are not the car's year
+        assert_eq!(year_in_text("Mazda RX-7 Spirit R", Some("among the customers since its 1978 launch")), None);
+        assert_eq!(year_in_text("Porsche 718 Boxster S", Some("won numerous races back in the 1950s and 1960s")), None);
+        assert_eq!(year_in_text("Giulietta QV", Some("340 Nm at 2000 rpm")), None);
+        assert_eq!(year_in_text("Toyota GT86", Some("inspired by the Toyota 2000GT")), None);
+    }
 
     #[test]
     fn descriptions() {
