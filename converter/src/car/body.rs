@@ -40,7 +40,17 @@ pub struct Sec {
     pub interior: bool,
     /// (instance, bone name)
     pub parts: Vec<(usize, String)>,
+    /// the exterior windows copied into the interior (no cockpit-side glass
+    /// in the kn5): drawn `GLASS_INSET` inside the exterior glass
+    pub copied: bool,
 }
+
+/// How far copied interior glass sits inside the exterior glass. Stock cars
+/// carry their cockpit glass inside the exterior windows: ks_mazda_mx5_na's
+/// INT_WINDOWS / INT_WINDSHIELD 2.0 mm, ks_bmw_m4_gt3's 4.5 mm (median
+/// distance to EXT_WINDOWS). A copy on the very same surface drew two
+/// transparent layers in one place (z-fighting, the tint twice).
+const GLASS_INSET: f32 = 0.002;
 
 pub struct Plan {
     pub ext_bones: Vec<Bone>,
@@ -430,7 +440,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         let key = (kind, if one { 0 } else { i.material }, interior, name_hint.clone());
         let si = *by_key.entry(key).or_insert_with(|| {
             let name = if kind == Kind::Mirror || (kind == Kind::Glass && interior) { name_hint.clone() } else { sec_name(kind, interior, &m.name, &mut used) };
-            sections.push(Sec { name, kind, material: i.material, interior, parts: Vec::new() });
+            sections.push(Sec { name, kind, material: i.material, interior, parts: Vec::new(), copied: false });
             sections.len() - 1
         });
         sections[si].parts.push((ii, bone_name));
@@ -439,7 +449,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         if kind == Kind::Mirror && !interior && both_sides(i, f).is_some() {
             let other = if mirror_bone == "MIRROR_1" { "MIRROR_2" } else { "MIRROR_1" };
             let si = *by_key.entry((kind, 0, false, other.to_string())).or_insert_with(|| {
-                sections.push(Sec { name: other.to_string(), kind, material: i.material, interior: false, parts: Vec::new() });
+                sections.push(Sec { name: other.to_string(), kind, material: i.material, interior: false, parts: Vec::new(), copied: false });
                 sections.len() - 1
             });
             sections[si].parts.push((ii, other.to_string()));
@@ -447,7 +457,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             // (bdc_streetspec_aristo_v4's one "mirror" mesh holds all three)
             if mirror_span(i, f).1.is_some() {
                 let si = *by_key.entry((kind, 0, true, "MIRROR_0".to_string())).or_insert_with(|| {
-                    sections.push(Sec { name: "MIRROR_0".to_string(), kind, material: i.material, interior: true, parts: Vec::new() });
+                    sections.push(Sec { name: "MIRROR_0".to_string(), kind, material: i.material, interior: true, parts: Vec::new(), copied: false });
                     sections.len() - 1
                 });
                 sections[si].parts.push((ii, INT_ROOT.to_string()));
@@ -464,7 +474,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             let si = match sections.iter().position(|s| s.kind == Kind::Glass && s.interior && s.name == role) {
                 Some(x) => x,
                 None => {
-                    sections.push(Sec { name: role.to_string(), kind: Kind::Glass, material: mat, interior: true, parts: Vec::new() });
+                    sections.push(Sec { name: role.to_string(), kind: Kind::Glass, material: mat, interior: true, parts: Vec::new(), copied: true });
                     sections.len() - 1
                 }
             };
@@ -800,9 +810,31 @@ fn section_geo(s: &Sec, insts: &[Inst], f: &Frame, bones: &[Bone]) -> (Geo, usiz
             g.idx.extend(tail);
         }
     }
+    if s.copied {
+        inset(&mut g);
+    }
     let pairs = geometry::split_double_sided(&mut g, 0.0004);
     geometry::compact(&mut g);
     (g, pairs)
+}
+
+/// Copied interior glass moved `GLASS_INSET` into the car: along each
+/// vertex normal turned to face away from the cabin centre (0, 0.6, 0) (a
+/// window seen from outside faces out; a double-sided pane's inner face
+/// moves inward too).
+fn inset(g: &mut Geo) {
+    for v in &mut g.verts {
+        let n = v.nrm;
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if !(l > 1e-6) {
+            continue;
+        }
+        let out = v.pos[0] * n[0] + (v.pos[1] - 0.6) * n[1] + v.pos[2] * n[2];
+        let k = if out >= 0.0 { GLASS_INSET / l } else { -GLASS_INSET / l };
+        for c in 0..3 {
+            v.pos[c] -= k * n[c];
+        }
+    }
 }
 
 pub struct Written {
@@ -1144,6 +1176,18 @@ mod tests {
             b.push(bone(&format!("DISC_{c}"), &format!("HUB_{c}"), frame::I4));
         }
         b
+    }
+
+    #[test]
+    fn copied_glass_sits_inside_the_exterior_glass() {
+        // a side window at x 0.7 as an outward face and as its inner twin,
+        // and a windscreen vertex facing forward and up
+        let v = |pos: [f32; 3], nrm: [f32; 3]| Vert { pos, nrm, ..Default::default() };
+        let mut g = Geo { verts: vec![v([0.7, 1.0, 0.0], [1.0, 0.0, 0.0]), v([0.7, 1.0, 0.0], [-1.0, 0.0, 0.0]), v([0.0, 1.1, 0.8], [0.0, 0.6, 0.8])], idx: vec![] };
+        inset(&mut g);
+        assert!((g.verts[0].pos[0] - 0.698).abs() < 1e-6);
+        assert!((g.verts[1].pos[0] - 0.698).abs() < 1e-6);
+        assert!((g.verts[2].pos[1] - (1.1 - 0.0012)).abs() < 1e-6 && (g.verts[2].pos[2] - (0.8 - 0.0016)).abs() < 1e-6);
     }
 
     #[test]

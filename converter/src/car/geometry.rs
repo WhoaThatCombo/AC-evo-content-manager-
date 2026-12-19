@@ -93,7 +93,13 @@ pub fn flatten<'k>(k: &'k Kn5<'k>, notes: &mut Vec<String>) -> Vec<Inst<'k>> {
         let p = if root { String::new() } else if path.is_empty() { n.name.clone() } else { format!("{path}/{}", n.name) };
         let mut cc = Ctx { corner: c.corner, under: c.under, blur: c.blur || is_blur, cockpit: c.cockpit, steer: c.steer };
         if let NodeKind::Transform(_) = &n.kind {
-            if let Some(corner) = frame::corner_of(&n.name) {
+            // AC1 moves only the exact WHEEL_xx / SUSP_xx / HUB_xx / DISC_xx
+            // nodes; a look-alike is an ordinary part of its parent:
+            // ks_porsche_991_turbo_s's SUSP_LF/Wheel_Hub_LF (the upright)
+            // spun with the wheel, ks_maserati_mc12_gt1's DISC_LR/hub_disk_LR
+            // stopped spinning (33 + 4 such nodes in the installed cars)
+            let exact = |pre: &str, c: &str| up.len() == pre.len() + c.len() && up.starts_with(pre) && up.ends_with(c);
+            if let Some(corner) = frame::corner_of(&n.name).filter(|c| ["WHEEL_", "SUSP_", "HUB_", "DISC_"].iter().any(|p| exact(p, c))) {
                 if up.starts_with("WHEEL_") {
                     cc.corner = Some(corner);
                     cc.under = Under::Wheel;

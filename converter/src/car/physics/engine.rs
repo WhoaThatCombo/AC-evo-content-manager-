@@ -80,8 +80,17 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let mut torque = c.lut(&power_file);
     torque.retain(|p| p.0.is_finite() && p.1.is_finite());
     torque.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-    if torque.len() < 2 {
-        anyhow::bail!("engine.ini POWER_CURVE {power_file}: no usable torque curve");
+    if torque.len() < 2 || torque.iter().all(|p| p.1 <= 0.0) {
+        // ohyeah2389_t180_fumee: power.lut `0 | 0`, its turbine driven by
+        // script.lua / script_customdrivetrain.lua (CSP); EVO runs no scripts
+        let scripts: Vec<&str> = c.car.data.keys().filter(|k| k.starts_with("script") && k.ends_with(".lua")).map(|k| k.as_str()).collect();
+        if let Some(first) = scripts.first() {
+            let more = if scripts.len() > 1 { format!(" and {} more", scripts.len() - 1) } else { String::new() };
+            anyhow::bail!("engine.ini POWER_CURVE {power_file} has no torque: the car's power comes from its CSP script ({first}{more}), which EVO cannot run");
+        }
+        if torque.len() < 2 {
+            anyhow::bail!("engine.ini POWER_CURVE {power_file}: no usable torque curve");
+        }
     }
     let peak = torque.iter().fold(0.0f64, |a, p| a.max(p.1));
     let idle = ei.num("ENGINE_DATA", "MINIMUM").filter(|v| *v > 100.0).unwrap_or(900.0);
@@ -203,7 +212,11 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         c.put(&p, b);
     }
     let (pk, at_rpm) = super::check::peak_power(&c.d);
-    c.note(format!("physics: engine {:.0} N m peak, {:.0} kW at {at_rpm:.0} rpm, idle {idle:.0}, limiter {limiter:.0}, {} turbo(s)", peak, pk / 1000.0, turbos.len()));
+    // the peak with boost, as the power figure (`peak` is the AC1 power.lut's,
+    // before boost: the 488 GTB read 266 N m against its 760)
+    let boosted = super::check::peak_torque(&c.d).0;
+    let base = if turbos.is_empty() || (boosted - peak).abs() < 1.0 { String::new() } else { format!(" ({peak:.0} before boost)") };
+    c.note(format!("physics: engine {boosted:.0} N m peak{base}, {:.0} kW at {at_rpm:.0} rpm, idle {idle:.0}, limiter {limiter:.0}, {} turbo(s)", pk / 1000.0, turbos.len()));
     Ok(())
 }
 

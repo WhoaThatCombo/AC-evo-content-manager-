@@ -15,6 +15,10 @@ use super::pbx::{self, f};
 use super::{ac1_v3, Ctx};
 use crate::io::pb::{Msg, Val};
 
+/// The largest believable total drag area (m2): road cars 0.5 .. 1,
+/// prototypes 1 .. 3.
+const MAX_CDA: f64 = 20.0;
+
 pub fn write(c: &mut Ctx) -> Result<()> {
     let a = c.ini("aero.ini").clone();
     let tmpl = c.cd.sub(12).and_then(|x| x.subs(3).into_iter().next()).unwrap_or_default();
@@ -114,5 +118,14 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     ae.fields.sort_by_key(|x| x.num);
     c.note(format!("physics: aero {k} wings, CL.A {cl_area:+.3} m2, CD.A {cd_area:.3} m2"));
+    // a drag area no car has (road cars 0.5 .. 1, prototypes 1 .. 3): the 78
+    // nohesi_* cars ship WING_0 at CL_GAIN / CD_GAIN 750 (CD.A ~500 m2, top
+    // speed ~30 km/h) and set the gains at run time from their CSP script
+    // (ac.setWingGain), which EVO does not run
+    if cd_area > MAX_CDA {
+        let script = c.car.data.iter().any(|(k, v)| k.starts_with("script") && k.ends_with(".lua") && v.contains("setWingGain"));
+        c.note(format!("physics: UNDRIVABLE - aero.ini drag CD.A {cd_area:.0} m2 - the car will not pass ~30 km/h{}",
+            if script { "; its CSP script changes the wing gains while driving (ac.setWingGain), which EVO cannot run" } else { "" }));
+    }
     Ok(())
 }

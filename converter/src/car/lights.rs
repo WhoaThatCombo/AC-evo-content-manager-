@@ -341,12 +341,45 @@ fn centroids(insts: &[Inst], f: &Frame) -> HashMap<String, ([f64; 3], bool)> {
     acc.into_iter().map(|(k, (s, n, c))| (k, ([s[0] / n, s[1] / n, s[2] / n], c))).collect()
 }
 
+/// Lamp nodes that reach both ends of the car: over a tenth of their
+/// vertices 0.3 m in front of the axle midpoint and over a tenth 0.3 m
+/// behind it. ks_alfa_romeo_gta's `front_lights_glass` (LIGHT_1) holds the
+/// rear lamp lenses too, and AC1 lights all of it with the headlamps; by its
+/// centroid it was a low beam, so its rear lenses (the rear reads the low
+/// beam channel as brake) lit only when braking. Such a lamp is a low beam
+/// and a tail lamp: each vertex reads the channel of its own end. 6 lamp
+/// meshes of the 384 installed cars with lamps (traffic_isuzu_npr's side
+/// markers, trr_gte_porsche_911_rsr's lit door numbers, ...).
+fn both_ends(insts: &[Inst], f: &Frame) -> HashSet<String> {
+    let mut acc: HashMap<String, Vec<f64>> = HashMap::new();
+    for i in insts {
+        let e = acc.entry(i.node.to_lowercase()).or_default();
+        for v in 0..i.mesh.vertex_count {
+            let p = i.mesh.position(v);
+            e.push(f.evo(frame::xform(&i.world, [p[0] as f64, p[1] as f64, p[2] as f64]))[2]);
+        }
+    }
+    acc.into_iter().filter(|(_, zs)| reaches_both(zs)).map(|x| x.0).collect()
+}
+
+/// Over a tenth of the z values 0.3 m in front of 0 and over a tenth 0.3 m
+/// behind it (`both_ends`).
+fn reaches_both(zs: &[f64]) -> bool {
+    let (a, b) = (zs.iter().filter(|z| **z > 0.3).count(), zs.iter().filter(|z| **z < -0.3).count());
+    a * 10 > zs.len() && b * 10 > zs.len()
+}
+
 /// Read lights.ini + the CSP config; fill `hints` (lamp meshes, one section
 /// tag per function set, cockpit backlights).
 pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampPlan {
     let mut p = LampPlan::default();
     let cen = centroids(insts, f);
+    let both = both_ends(insts, f);
     let front = |n: &str| cen.get(n).map(|c| c.0[2] > 0.0).unwrap_or(true);
+    // a plain head / rear lamp by position (`both_ends`: both)
+    let by_pos = |n: &str| -> Vec<Func> {
+        if both.contains(n) { vec![Func::Low, Func::Tail] } else if front(n) { vec![Func::Low] } else { vec![Func::Tail] }
+    };
     let cockpit = |n: &str| cen.get(n).map(|c| c.1).unwrap_or(false);
     // node -> its material's ksEmissive
     let mut own_glow: HashMap<String, [f32; 3]> = HashMap::new();
@@ -440,7 +473,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
                         fs.push(Func::High);
                         declared_high = true;
                     }
-                    _ => fs.push(if fr { Func::Low } else { Func::Tail }),
+                    _ => fs.extend(by_pos(&n)),
                 }
             }
             add(&mut p, &n, &fs, sec);
@@ -455,17 +488,23 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
                     continue;
                 }
                 let fr = front(&n);
-                let fun = k.unwrap_or(if fr { Func::Low } else { Func::Tail });
-                if fun == Func::High && fr {
+                let fun = k.map(|x| vec![x]).unwrap_or_else(|| by_pos(&n));
+                if fun.contains(&Func::High) && fr {
                     declared_high = true;
                 }
-                add(&mut p, &n, &[fun], "csp");
+                add(&mut p, &n, &fun, "csp");
             }
         }
         p.notes.push(format!("lights: CSP config {} ({} lamp mesh(es) more)", path.display(), p.funcs.len().saturating_sub(before)));
     }
     // a front Fog / Tail / Reverse has no channel at the front: drop it
+    // (a lamp reaching both ends keeps its low beam and tail lamp)
+    let mut spanning = 0;
     for (n, s) in p.funcs.iter_mut() {
+        if both.contains(n) {
+            spanning += 1;
+            continue;
+        }
         if front(n) {
             for x in [Func::Fog, Func::Tail, Func::Reverse, Func::Brake] {
                 if s.remove(&x) {
@@ -481,6 +520,9 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
                 }
             }
         }
+    }
+    if spanning > 0 {
+        p.notes.push(format!("lights: {spanning} lamp mesh(es) reach both ends of the car - a low beam at the front, a tail lamp at the rear"));
     }
     // A CSP indicator on a mesh that is also another lamp lights only part
     // of that mesh in CSP (UV channels); a whole-mesh mask would blink the
@@ -1057,6 +1099,22 @@ mod tests {
         assert!(g.px[(8 * w * 4) as usize] < 80);
         // a flat texture gives no pattern
         assert!(glow_map(&Image { w, h, px: vec![200; (w * h * 4) as usize] }).is_none());
+    }
+
+    #[test]
+    fn lamp_reaching_both_ends() {
+        // ks_alfa_romeo_gta front_lights_glass: 82 % at the front, 18 % at the rear
+        let mut zs = vec![1.7; 82];
+        zs.extend(vec![-2.0; 18]);
+        assert!(reaches_both(&zs));
+        // a headlamp with a few vertices at the axle line is not
+        let mut zs = vec![1.7; 95];
+        zs.extend(vec![0.0; 5]);
+        assert!(!reaches_both(&zs));
+        // a rear lamp with a 5 % sliver reaching forward is not
+        let mut zs = vec![-1.9; 95];
+        zs.extend(vec![0.5; 5]);
+        assert!(!reaches_both(&zs));
     }
 
     #[test]
