@@ -6,8 +6,9 @@
 //! degrees -> coefficient, positive CL = downforce), CL_GAIN / CD_GAIN,
 //! ANGLE; the four damage values per coefficient are ZONE_FRONT / REAR /
 //! LEFT / RIGHT. Ground-height LUTs (LUT_GH_*) become `lutGH_*_mult`.
-//! AC1 wing controllers (DYNAMIC_CONTROLLER) and adjustable wing angles in
-//! the setup are not converted (a note says so).
+//! AC1 wing controllers ([DYNAMIC_CONTROLLER_n]) become the wing's
+//! `wing_controllers` (WingData f17, `controllers()` below). Adjustable wing
+//! angles in the setup are not converted.
 //!
 //! DRS: AC1 drs.ini -> CarData f14 DRSData, the same vocabulary as AC1
 //! (`drs()` below).
@@ -30,6 +31,8 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // the horizontal wings in f12.f3 order: (section, NAME, ANGLE)
     let mut wing_secs: Vec<(String, String, f64)> = Vec::new();
     let mut curves: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut ctl_notes: Vec<String> = Vec::new();
+    let mut ctl_n = 0;
     let (mut cl_area, mut cd_area) = (0.0, 0.0);
     let mut n = 0;
     for (prefix, vertical) in [("WING_", false), ("FIN_", true)] {
@@ -88,6 +91,13 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             if !vertical {
                 cl_area += cl_at * cl_gain * chord * span;
                 cd_area += cd_at * cd_gain * chord * span;
+                let base = c.base.clone();
+                let (ctl, files) = controllers(&a, &sec, &mut |v| c.lut(v), &|k| format!("{base}\\data\\wing_controller_{k}.curve"), &mut ctl_notes);
+                ctl_n += ctl.len();
+                for m in ctl {
+                    w.push(17, Val::Msg(m));
+                }
+                curves.extend(files);
             }
             w.fields.sort_by_key(|x| x.num);
             if !vertical {
@@ -97,8 +107,18 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             n += 1;
         }
     }
-    if a.sections.keys().any(|k| k.starts_with("DYNAMIC_CONTROLLER")) || a.has("WING_ANIMATIONS") {
-        c.note("physics: AC1 dynamic wing controllers are not converted (fixed angles)");
+    // controllers on a wing that is not there (WING=n without [WING_n])
+    for (s, kv) in a.with_prefix("DYNAMIC_CONTROLLER_") {
+        let wing = kv.get("WING").and_then(|v| crate::ac1::ini::num_of(v)).map(|v| v as i64);
+        if !wing.map_or(false, |n| a.has(&format!("WING_{n}"))) {
+            ctl_notes.push(format!("physics: aero.ini [{s}] WING={} names no wing - left out", kv.get("WING").map_or("(none)", |v| v.as_str())));
+        }
+    }
+    if ctl_n > 0 {
+        c.note(format!("physics: {ctl_n} AC1 wing controller(s) -> WingData wing_controllers (active aero)"));
+    }
+    for s in ctl_notes {
+        c.note(s);
     }
     if wings.iter().all(|w| w.1) {
         c.note("physics: aero.ini has no wings; the car has no drag (top speed unlimited by aero)");
@@ -147,6 +167,77 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             if script { "; its CSP script changes the wing gains while driving (ac.setWingGain), which EVO cannot run" } else { "" }));
     }
     Ok(())
+}
+
+/// AC1 aero.ini [DYNAMIC_CONTROLLER_n] (INPUT) -> WingControllerData.Input
+/// (CarData.proto). None: EVO has no such input.
+fn ctl_input(v: &str) -> Option<i64> {
+    Some(match v.trim().to_uppercase().as_str() {
+        "BRAKE" => 1,
+        "GAS" => 2,
+        "LATG" => 3,
+        "LONG" | "LONGG" | "LONG_G" | "LONGITUDINAL_G" => 4,
+        "STEER" => 5,
+        "SPEED_KMH" | "SPEED" => 6,
+        "SUS_TRAVEL_LR" => 7,
+        "SUS_TRAVEL_RR" => 8,
+        _ => return None,
+    })
+}
+
+/// AC1 aero.ini [DYNAMIC_CONTROLLER_n] of wing `sec` ([WING_k]: the ones
+/// with WING=k), in file order -> WingData f17 `wing_controllers`
+/// (CarData.proto WingControllerData): {1 combinator_mode (1 Add, 2 Mult),
+/// 2 input (1 Brake, 2 Gas, 3 LatG, 4 LonG, 5 Steer, 6 Speed, 7 SusTravelLR,
+/// 8 SusTravelRR), 3 filter, 4 up_limit, 5 down_limit, 6 lut (a `.curve`
+/// path)} - AC1's COMBINATOR, INPUT, FILTER, UP_LIMIT, DOWN_LIMIT and LUT
+/// one to one. Stock cars are AC1 ports with the same values: the
+/// ks_toyota_supra_mkiv FRONT {1 Add, 6 Speed, 0.9986, 10, speed curve}
+/// and the ks_ferrari_f2004 diffusers (Speed Add then Gas Mult on one wing,
+/// in AC1's file order; Steer Mult on DIFFUSER_F) carry AC1's numbers and
+/// LUT points unchanged, so the game combines them as AC1 does (ANGLE, then
+/// each controller adds or multiplies its LUT(input), limited to DOWN_LIMIT
+/// .. UP_LIMIT, smoothed by FILTER). Stock leaves zero values out
+/// (down_limit is never written), and so does this.
+///
+/// AC1 inputs EVO has no counterpart for (RPM, CSP's HEADLIGHTS /
+/// LIGHT_EXTRA_*) and controllers without a LUT are left out with a note.
+/// `lut` resolves a LUT value (file or inline), `path` gives the curve path
+/// for a controller section's number. Returns the messages and the curves.
+pub fn controllers(a: &Ini, sec: &str, lut: &mut dyn FnMut(&str) -> Vec<(f64, f64)>, path: &dyn Fn(&str) -> String,
+    notes: &mut Vec<String>) -> (Vec<Msg>, Vec<(String, Vec<u8>)>) {
+    let (mut out, mut files) = (Vec::new(), Vec::new());
+    let Some(k) = sec.strip_prefix("WING_").and_then(|s| s.parse::<i64>().ok()) else { return (out, files) };
+    for (cs, kv) in a.with_prefix("DYNAMIC_CONTROLLER_") {
+        let num = |key: &str| kv.get(key).and_then(|v| crate::ac1::ini::num_of(v));
+        if num("WING").map(|v| v as i64) != Some(k) {
+            continue;
+        }
+        let input = kv.get("INPUT").map(|s| s.trim()).unwrap_or("");
+        let Some(inp) = ctl_input(input) else {
+            notes.push(format!("physics: aero.ini [{cs}] on {sec}: INPUT={input} has no EVO counterpart - controller left out"));
+            continue;
+        };
+        let l = kv.get("LUT").map(|v| lut(v)).unwrap_or_default();
+        if l.is_empty() {
+            notes.push(format!("physics: aero.ini [{cs}] on {sec}: LUT {} not found or empty - controller left out", kv.get("LUT").map_or("(none)", |v| v.as_str())));
+            continue;
+        }
+        let mult = kv.get("COMBINATOR").map_or(false, |v| v.trim().eq_ignore_ascii_case("MULT"));
+        let mut m = Msg::default();
+        pbx::i(&mut m, 1, if mult { 2 } else { 1 });
+        pbx::i(&mut m, 2, inp);
+        for (field, key) in [(3u32, "FILTER"), (4, "UP_LIMIT"), (5, "DOWN_LIMIT")] {
+            if let Some(v) = num(key).filter(|v| *v != 0.0) {
+                f(&mut m, field, v);
+            }
+        }
+        let p = path(cs.trim_start_matches("DYNAMIC_CONTROLLER_"));
+        m.set_str(6, &p);
+        files.push((p, pbx::curve(&l)));
+        out.push(m);
+    }
+    (out, files)
 }
 
 /// AC1 drs.ini -> CarData f14 DRSData (CarData.proto): {1 ignore_zones,
@@ -248,6 +339,99 @@ mod tests {
         assert_eq!(c.varint(4), Some(4));
         // field order as stock (992 GT3 RS: f1, f3)
         assert_eq!(m.fields.iter().map(|x| x.num).collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
+
+    /// ks_mclaren_p1 aero.ini controllers (file order) and their LUTs
+    const P1_CTL: &str = "[WING_1]\nNAME=FRONT\nANGLE=2\n[WING_2]\nNAME=REAR_H\nANGLE=60\n[WING_3]\nNAME=REAR_ROT\nANGLE=60\n[WING_4]\nNAME=DIFFUSER\nANGLE=1\n\
+        [DYNAMIC_CONTROLLER_0]\nWING=2\nCOMBINATOR=MULT \nINPUT=SPEED_KMH\nLUT=wing_controller_speedR.lut\nFILTER=0.994\nUP_LIMIT=60\nDOWN_LIMIT=0\n\
+        [DYNAMIC_CONTROLLER_1]\nWING=3\nCOMBINATOR=MULT \nINPUT=SPEED_KMH\nLUT=wing_controller_speedR2.lut\nFILTER=0.98\nUP_LIMIT=60\nDOWN_LIMIT=0\n\
+        [DYNAMIC_CONTROLLER_2]\nWING=1\nCOMBINATOR=MULT \nINPUT=SPEED_KMH\nLUT=wing_controller_speedF.lut\nFILTER=0.80\nUP_LIMIT=2\nDOWN_LIMIT=0\n\
+        [DYNAMIC_CONTROLLER_3]\nWING=4\nCOMBINATOR=ADD \nINPUT=SPEED_KMH\nLUT=wing_controller_speedD.lut\nFILTER=0.80\nUP_LIMIT=10\nDOWN_LIMIT=0\n\
+        [DYNAMIC_CONTROLLER_4]\nWING=3\nCOMBINATOR=ADD \nINPUT=BRAKE\nLUT=wing_controller_brake.lut\nFILTER=0.90\nUP_LIMIT=40\nDOWN_LIMIT=0\n";
+
+    fn p1_lut(v: &str) -> Vec<(f64, f64)> {
+        crate::ac1::ini::lut(match v.trim() {
+            "wing_controller_speedR2.lut" => "0|0\n25|0\n26|0.25\n50|0.25\n51|0.5\n257|0.5\n280|0.4\n300|0.3\n320|0.2\n350|0.2\n",
+            "wing_controller_brake.lut" => "0|0\n0.30|1\n0.5|3\n0.65|5\n1|5\n",
+            "wing_controller_speedD.lut" => "0|0\n200|0\n260|7\n280|9\n320|10\n350|10\n",
+            "wing_controller_speedF.lut" => "0|1\n200|1\n260|0.4\n300|0.2\n320|0.0\n350|0.0\n",
+            "wing_controller_speedR.lut" => "0|0\n15|0\n16|0.50\n40|0.50\n41|1\n257|1\n280|0.75\n300|0.55\n320|0.43\n350|0.43\n",
+            other => other,
+        })
+    }
+
+    fn ctl(ini: &str, sec: &str, notes: &mut Vec<String>) -> (Vec<Msg>, Vec<(String, Vec<u8>)>) {
+        controllers(&crate::ac1::ini::parse(ini), sec, &mut |v| p1_lut(v), &|k| format!("content\\cars\\x\\data\\wing_controller_{k}.curve"), notes)
+    }
+
+    #[test]
+    fn p1_rear_wing_speed_then_airbrake() {
+        // REAR_ROT (WING_3): speed MULT (controller 1) then brake ADD
+        // (controller 4), in file order
+        let mut notes = Vec::new();
+        let (m, files) = ctl(P1_CTL, "WING_3", &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].varint(1), m[0].varint(2)), (Some(2), Some(6)));
+        assert_eq!(m[0].f32(3), Some(0.98));
+        assert_eq!(m[0].f32(4), Some(60.0));
+        // DOWN_LIMIT=0 left out, as stock
+        assert_eq!(m[0].f32(5), None);
+        assert_eq!(m[0].str(6).as_deref(), Some("content\\cars\\x\\data\\wing_controller_1.curve"));
+        assert_eq!((m[1].varint(1), m[1].varint(2)), (Some(1), Some(1)));
+        assert_eq!(m[1].f32(3), Some(0.9));
+        assert_eq!(m[1].f32(4), Some(40.0));
+        assert_eq!(m[1].str(6).as_deref(), Some("content\\cars\\x\\data\\wing_controller_4.curve"));
+        // field order as stock (f1 f2 f3 f4 f6)
+        assert_eq!(m[1].fields.iter().map(|x| x.num).collect::<Vec<_>>(), vec![1, 2, 3, 4, 6]);
+        assert_eq!(files.len(), 2);
+        assert_eq!(pbx::read_curve(&files[1].1), vec![(0.0, 0.0), (0.3, 1.0), (0.5, 3.0), (0.65, 5.0), (1.0, 5.0)]
+            .into_iter().map(|(x, y): (f64, f64)| ((x as f32) as f64, (y as f32) as f64)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn p1_every_wing_gets_its_own() {
+        let mut notes = Vec::new();
+        let counts: Vec<usize> = ["WING_0", "WING_1", "WING_2", "WING_3", "WING_4"].iter().map(|s| ctl(P1_CTL, s, &mut notes).0.len()).collect();
+        assert_eq!(counts, vec![0, 1, 1, 2, 1]);
+        let (d, _) = ctl(P1_CTL, "WING_4", &mut notes);
+        assert_eq!((d[0].varint(1), d[0].varint(2), d[0].f32(3), d[0].f32(4)), (Some(1), Some(6), Some(0.8), Some(10.0)));
+        let (fr, _) = ctl(P1_CTL, "WING_1", &mut notes);
+        assert_eq!((fr[0].varint(1), fr[0].f32(4)), (Some(2), Some(2.0)));
+    }
+
+    #[test]
+    fn f2004_matches_stock() {
+        // ks_ferrari_f2004 DIFFUSER_RL (WING_4): AC1 speed ADD then gas MULT;
+        // stock f2004 wing 4 = {1 1, 2 6, 3 0.8, 4 12, 6 ..speed.curve},
+        // {1 2, 2 2, 3 0.8, 4 12, 6 ..gas.curve}
+        let ini = "[WING_4]\nANGLE=1.5\n[DYNAMIC_CONTROLLER_1]\nWING=4\nCOMBINATOR=ADD \nINPUT=SPEED_KMH\nLUT=(|0=12|30=12|120=0|)\nFILTER=0.80\nUP_LIMIT=12\nDOWN_LIMIT=0\n\
+            [DYNAMIC_CONTROLLER_3]\nWING=4\nCOMBINATOR=MULT \nINPUT=GAS\nLUT=(|0=0.92|1=1.0|)\nFILTER=0.80\nUP_LIMIT=12\nDOWN_LIMIT=0\n\
+            [DYNAMIC_CONTROLLER_0]\nWING=3\nCOMBINATOR=MULT\nINPUT=STEER\nLUT=(|-0.7=0.4|0=1|0.7=0.4|)\nFILTER=0.99\nUP_LIMIT=30\nDOWN_LIMIT=0\n";
+        let mut notes = Vec::new();
+        let (m, _) = controllers(&crate::ac1::ini::parse(ini), "WING_4", &mut |v| crate::ac1::ini::lut(v), &|k| k.to_string(), &mut notes);
+        let got: Vec<_> = m.iter().map(|c| (c.varint(1), c.varint(2), c.f32(3), c.f32(4), c.f32(5))).collect();
+        assert_eq!(got, vec![(Some(1), Some(6), Some(0.8), Some(12.0), None), (Some(2), Some(2), Some(0.8), Some(12.0), None)]);
+    }
+
+    #[test]
+    fn unknown_inputs_and_negative_limits() {
+        // j8_honda_nsx_tuned: INPUT=HEADLIGHTS (CSP); ks_porsche_908_lh:
+        // DOWN_LIMIT=-10; SUS_TRAVEL_RR / LATG map to their EVO inputs
+        let ini = "[WING_1]\n[DYNAMIC_CONTROLLER_0]\nWING=1\nCOMBINATOR=ADD\nINPUT=HEADLIGHTS\nLUT=(|0=0|1=10|)\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=0\n\
+            [DYNAMIC_CONTROLLER_1]\nWING=1\nCOMBINATOR=ADD\nINPUT=SUS_TRAVEL_RR\nLUT=(|0=0|1=10|)\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=-10\n\
+            [DYNAMIC_CONTROLLER_2]\nWING=1\nCOMBINATOR=ADD\nINPUT=LATG\nLUT=missing.lut\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=0\n\
+            [DYNAMIC_CONTROLLER_3]\nWING=1\nCOMBINATOR=ADD\nINPUT=RPM\nLUT=(|0=0|1=10|)\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=0\n";
+        let mut notes = Vec::new();
+        let (m, _) = ctl(ini, "WING_1", &mut notes);
+        assert_eq!(m.len(), 1);
+        assert_eq!((m[0].varint(2), m[0].f32(5)), (Some(8), Some(-10.0)));
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes[0].contains("INPUT=HEADLIGHTS"));
+        assert!(notes[1].contains("missing.lut"));
+        assert!(notes[2].contains("INPUT=RPM"));
+        assert_eq!(ctl_input("LATG"), Some(3));
+        assert_eq!(ctl_input("long"), Some(4));
     }
 
     #[test]

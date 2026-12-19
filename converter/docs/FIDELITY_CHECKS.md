@@ -182,9 +182,9 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 139 | Tyre grip curve fit | lateral RMS vs AC1 | less grip than AC1 | done (fit report) |
 | 140 | Tyre compounds | all AC1 compounds converted | only one compound | done (every AC1 compound converted, noted per compound) |
 | 141 | Tyre wear / heat | thermal model vs AC1 | tyres never heat | new |
-| 142 | Aero CL/CD | vs AC1 wings | no downforce | done (noted) |
+| 142 | Aero CL/CD | vs AC1 wings | no downforce | done (noted; CL.A / CD.A are at the static ANGLE, before controllers) |
 | 142a | Drag a car cannot have | total CD.A vs 20 m2 | top speed ~30 km/h (78 nohesi_* cars: WING_0 gain 750, reset by their CSP script) | noted (sweep 3) |
-| 143 | Dynamic wings | AC1 wing controllers | wing angle frozen | done (noted, not converted) |
+| 143 | Dynamic wings | AC1 wing controllers | wing angle frozen | done: aero.ini [DYNAMIC_CONTROLLER_n] -> WingData f17 wing_controllers (mode, input, filter, limits, LUT curve) in file order per wing, as the 7 stock cars that have them (F2004 / Supra values equal AC1's); inputs EVO lacks (RPM, CSP HEADLIGHTS / LIGHT_EXTRA_*) left out with a note; setup wing angles (AeroSettings front / rear_wing_angle) not converted |
 | 144 | ABS / TC | presence and levels vs AC1 electronics | missing assists | done (noted) |
 | 145 | ERS / hybrid | power, battery, harvest vs AC1 | no hybrid boost | done (noted) |
 | 146 | Fuel tank & burn | capacity, consumption vs AC1 | runs dry / never refuels | by construction (car.ini FUEL / MAX_FUEL) |
