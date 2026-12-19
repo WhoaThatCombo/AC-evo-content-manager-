@@ -79,6 +79,9 @@ fn lim(item: &str, value: f64, range: Option<(f64, f64, f64)>) -> Msg {
 }
 
 /// An AC1 setup.ini item's (min, max, step) times `scale`, when present.
+/// mm per AC1 ROD_LENGTH setup unit.
+const ROD_MM: f64 = 0.1;
+
 fn ac1_range(s: &Ini, sec: &str, scale: f64) -> Option<(f64, f64, f64)> {
     let lo = s.num(sec, "MIN")?;
     let hi = s.num(sec, "MAX")?;
@@ -269,7 +272,12 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         aero.push(1, mv(lim("collar", d.collar[ax(k)] * 1000.0, None)));
     }
     for (a, cns) in [(0usize, ["LF", "RF"]), (1, ["LR", "RR"])] {
-        let rod = cns.iter().find_map(|cn| ac1_range(&s, &format!("ROD_LENGTH_{cn}"), 1000.0));
+        // AC1's ROD_LENGTH setup values are tenths of a millimetre (x 0.0001
+        // = the suspensions.ini ROD_LENGTH in metres: ks_porsche_911_gt3_rs
+        // 0.045 m in its 300 .. 600, ks_ferrari_488_gt3 0.005 in -100 .. 200);
+        // read as metres they gave ranges 10 000 times too wide (a 30 mm
+        // span became 300 m, a step 10 m). Stock steps are 1 mm.
+        let rod = cns.iter().find_map(|cn| ac1_range(&s, &format!("ROD_LENGTH_{cn}"), ROD_MM));
         let t = d.target_height_mm[a];
         let r = rod.map(|(lo, hi, st)| (t - (hi - lo) / 2.0, t + (hi - lo) / 2.0, st.abs().max(0.5)));
         aero.push(2 + a as u32, mv(lim("target_height", t, r)));
