@@ -303,6 +303,10 @@ The same lists as 0x50, with these item differences (read from the two banks aga
 decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `content\cars\<id>\sfx\master_bank.bank`
 + `.strings.bank` (bank name = the car id; events `event:/evo_cars/<id>/<role>`), and the actor's audio slots
 (f103.f9: f1 event, f2 type, f6 bank) pointed at them.
+* Emitter positions (`slots::place`, f5 position): AC1's points from sounds.ini `[ENGINE] POSITION` (Kunos' AC Audio
+  Pipeline 1.9): front = the front axle, rear = 0.5 m ahead of the rear axle, absent = the CoG, for the engines, turbo,
+  gearbox and transmission; the backfire 0.5 m behind the rear axle; the horn at the CoG. The game's shared slots (wheels,
+  wind, bodywork, brakes, hubs) keep the donor's origin. Heights OURS: the axle's wheel-centre height, the CoG's.
 * Roles: engine_int / engine_ext / turbo / transmission whole; AC1 `limiter` merged into both engine events on the
   game's `limiter` parameter [0.5, 1] (AC1 loops it on its timeline - 249 of 399 installed banks, 75 under 1 s, the
   Kunos default 0.187 s - restarting a shorter sound each pass: a non-looping instrument at the loop start becomes a

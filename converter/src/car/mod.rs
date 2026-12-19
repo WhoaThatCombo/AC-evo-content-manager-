@@ -464,6 +464,16 @@ pub fn convert(o: &Opts) -> Result<Report> {
             }
         }
     }
+    // sound emitters at AC1's points (sounds.ini [ENGINE] POSITION; docs in sound::slots)
+    match crate::sound::slots::car_emitters(car.ini("sounds.ini"), &frame) {
+        Some((e, pos, note)) => {
+            notes.extend(note);
+            let n = crate::sound::slots::place(&mut files, &id, &e)?;
+            let p = |v: [f32; 3]| format!("({:.2}, {:.2}, {:.2})", v[0], v[1], v[2]);
+            notes.push(format!("sound: emitters ({pos:?} engine) - engine {}, backfire {}, horn {} ({n} slots)", p(e.engine), p(e.backfire), p(e.cog)));
+        }
+        None => notes.push("sound: no wheel positions - the donor's emitter positions kept".into()),
+    }
     let body_bounds = {
         let ep = format!("{base}\\meshes\\{stem}_exterior.mesh");
         files.get(&ep).and_then(|b| Msg::parse(b).ok()).map(|m| {
