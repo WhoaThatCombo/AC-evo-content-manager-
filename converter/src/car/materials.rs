@@ -25,8 +25,10 @@
 //!   0.15..0.5, raised for names that say chrome / metal; no reflection in
 //!   AC1 (no or a zero fresnelMaxLevel) is never metal;
 //! - base colour: the diffuse map; (ksDiffuse + ksAmbient) under 0.6 darkens
-//!   it proportionally (AC1's way of making a part darker); a missing or
-//!   near-black diffuse map gives a neutral 0.18 grey;
+//!   it proportionally (AC1's way of making a part darker); a near-black
+//!   map gives the stock black level (0.05) on a non-metal and its AC1
+//!   reflection level on a metal (black-diffuse chrome), a missing one a
+//!   neutral 0.18 grey;
 //! - alpha-tested / alpha-blended non-glass parts: blendMode 2 with the
 //!   diffuse alpha as opacity map, as stock decals do;
 //! - everything is clamped into the range stock car materials of the same
@@ -1427,6 +1429,9 @@ pub fn build_rim(files: &mut Files, tex: &mut Tex, t: &Templates, m: &Material, 
     s
 }
 
+/// The base colour of a part whose AC1 map is near black (stock black trim).
+const DARK: f32 = 0.05;
+
 fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &str, skin: Option<(&str, &Path)>, rim: Option<RimSlot>) -> Msg {
     let m = inp.m;
     let mut s = tmpl.clone();
@@ -1470,6 +1475,24 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
                     }
                 }
             }
+        }
+        // a near-black map on a non-metal (black.dds, rgba000000ff.dds,
+        // rubber, trim) is black in AC1: the stock black plastics and
+        // rubbers sit at 0.03 .. 0.10 (rubber 0.045, black median 0.08 over
+        // 420 stock materials); the neutral grey stays for a missing map
+        // (metals: below)
+        Some(_) if p.metal < 0.5 => {
+            setp(&mut s, "Base_HasBaseColorMap", &[0.0]);
+            base = [DARK, DARK, DARK, 1.0];
+        }
+        // a near-black metal is AC1's black-diffuse chrome: all its look is
+        // the reflection, min(fresnelC, fresnelMaxLevel) strong - a metal's
+        // base colour is its reflectance (stock chrome 0.58 .. 1, median 0.72)
+        Some(_) => {
+            setp(&mut s, "Base_HasBaseColorMap", &[0.0]);
+            let cap = prop(m, "fresnelMaxLevel").unwrap_or(0.0);
+            let level = prop(m, "fresnelC").unwrap_or(0.0).min(cap).clamp(0.18, 0.9);
+            base = [level, level, level, 1.0];
         }
         _ => {
             setp(&mut s, "Base_HasBaseColorMap", &[0.0]);

@@ -38,7 +38,7 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 19 | Left/right rims mirror images | rim_lf vs rim_rf mirrored extents | one side's rim deeper / offset | done (sweep) |
 | 20 | Every corner has its own rim | rim mesh per corner, borrowed ones noted | rear wheels wear the front design | done (sweep 3: rims kept per corner) |
 | 21 | Rim blur matches its rim | blur mesh radius/width vs static rim | wheel changes size when spinning | done (sweep 3: blur = the AC1 blur; smaller blurs are the authors') |
-| 22 | Tyre width vs body | body vertices inside the tyre vs AC1's own count | tyre through the fender | done (validator, absolute) / new (vs AC1) |
+| 22 | Tyre width vs body | body vertices inside the tyre vs AC1's own count | tyre through the fender | checked (sweep 4): body in the tyre as AC1 draws it (AC1 puts the wheels at the physics positions too) |
 | 23 | Tyre radius vs model | tyres.ini radius vs AC1 tyre mesh | tyre visibly smaller/bigger than modelled | done (noted, by design) |
 | 24 | Sidewall lettering kept | baked tyre texture non-empty where AC1 has decals | plain black tyres | done (the AC1 tyre colour map is baked on) |
 | 25 | Steering wheel position | STEER_BASE vs AC1 STEER_HR | wheel floats in front of the dash | done (sweep 2) |
@@ -78,7 +78,7 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 54 | Digital dash shows | display pages exist when AC1 has digital items | blank screen | done (noted) |
 | 55 | Digital items positioned | display item rects inside the screen mesh UV | text off the screen | new |
 | 56 | Digital font legible | traced font size vs screen resolution | unreadable digits | new |
-| 57 | Gear indicator values | N/R/1-n mapping | shows 0 in first | new |
+| 57 | Gear indicator values | N/R/1-n mapping | shows 0 in first | by construction (the page binds the game's gear, as stock pages) |
 | 58 | Shift lights | LED thresholds vs AC1 RPM_SWITCH, ≤ limiter | lights never come on | done (validator) |
 | 59 | Dash backlights | lit with headlamps / ignition as AC1 | dark dash at night | done (noted) |
 | 60 | Cockpit LODs | interior LOD tris drop sanely | cabin vanishes when close | new |
@@ -101,7 +101,7 @@ Columns: what to check | how to measure it | what a failure looks like.
 | # | Check | Measure | Failure looks like | Status |
 |---|---|---|---|---|
 | 74 | Every AC1 texture referenced | each material's AC1 textures resolve | white / pink parts | done (sweep 4: every material slot resolves; editor\ / common_assets are game files) |
-| 75 | Texture not blank | converted texture mean / variance vs AC1 | flat grey part | new |
+| 75 | Texture not blank | converted texture mean / variance vs AC1 | flat grey part | done (sweep 4): a near-black AC1 map (black.dds, rgba000000ff, rubber, trim) was a flat 0.18 grey, 2-4x the stock black plastics (0.03..0.10, 420 stock materials); now the stock black level (0.05), and on a metal its AC1 reflection level (black-diffuse chrome 0.7, stock chrome median 0.72) |
 | 76 | Normal maps right way up | green channel convention vs AC1 | inside-out bumps | new |
 | 77 | Normal map on the right slot | no colour texture in a normal slot | rainbow shading | done (sweep 4: by the .texture source name, no diffuse in a normal slot or the reverse) |
 | 78 | Alpha-tested parts | AC1 alpha-test materials keep cutout | mesh grilles turn solid | done (sweep 4): a dark cut-out map (ks_corvette_c7r window net, Countach speaker grille, F40 gradient) became a solid grey panel; now keeps its colour and cut. A multimap's alpha stays its detail mask even on _AT shaders (Countach carpet: alpha 0, solid in AC1) |
@@ -110,8 +110,8 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 81 | Emissive parts | AC1 ksEmissive kept on lamps/screens only | body glows | done (partly) |
 | 82 | Metallic / roughness | AC1 ksSpecular / ksSpecularEXP → EVO roughness band | plastic chrome, mirror-like rubber | done (sweep 4): metalness from fresnelC capped at fresnelMaxLevel, none without reflection; 454 of 23782 fleet materials were mirrors (Impala leather 0.8 under a 0.085 cap) |
 | 83 | Chrome stays chrome | high-reflection AC1 materials → metallic | grey chrome | done (sweep 4, as 82; names that say chrome only raise reflective materials) |
-| 84 | Carbon has its weave | carbon textures and scale kept | plain black carbon | new |
-| 85 | Detail maps tile right | detail UV scale vs AC1 detailUVMultiplier | blurry or tiny detail | new |
+| 84 | Carbon has its weave | carbon textures and scale kept | plain black carbon | by construction (detail layer, materials::apply_detail) |
+| 85 | Detail maps tile right | detail UV scale vs AC1 detailUVMultiplier | blurry or tiny detail | by construction (layer UV scale = detailUVMultiplier) |
 | 86 | Texture resolution kept | output size vs AC1 (after budget) | blurry badges | new |
 | 87 | sRGB vs linear | colour textures sRGB, data linear | washed out or too dark | done (sweep 4: colour BC1 / BC7 sRGB, normals BC6H, masks BC4; LCD / LED maps RGBA8 by design) |
 | 88 | Duplicate textures merged | identical textures stored once | bloated package | done (deep pack) |
@@ -144,7 +144,7 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 110 | LOD keeps wheels | wheel parts in every LOD | wheels vanish at distance | done (rims carry the stock wheel LODs) |
 | 111 | Collider vs body | collider bbox vs body bbox | crashes register in mid-air | done: box around the body when the AC1 collider is unusable (was the donor's) |
 | 112 | Shadow footprint | shadow box vs body | shadow too big / offset | done (noted) |
-| 113 | Contact shadow under tyres | tyre shadow present | wheels float | new |
+| 113 | Contact shadow under tyres | tyre shadow present | wheels float | done (sweep 4): tyre contact-shadow decals (actor f103.29 / 30, the stock Tyre_Shadow mask sized as the stock ones) when the AC1 car ships tyre shadows (396 of 399); there were none |
 | 114 | Plate / number boards | plate meshes kept / skin numbers | blank plates | new |
 | 115 | Antennas / thin parts | thin geometry kept (not dropped as degenerate) | missing aerial | new |
 | 116a | Parts parked far away | parts wholly metres from the car (CSP option parts) | wing floating 13 m above the car, chase cam in the sky | done (sweep 2) |

@@ -307,14 +307,25 @@ fn functions(files: &mut Files, id: &str, stem: &str, car: &Car, k: &crate::ac1:
     let (outlets, tier, n) = exhaust::outlets(car, f, k, insts);
     notes.extend(n);
     notes.extend(exhaust::write(files, id, car, &outlets, tier, led_plan.limiter as f64)?);
-    notes.extend(shadow(files, id, body)?);
+    // AC1 draws tyre contact shadows when the car ships them (396 of 399)
+    let tyre_shadows = std::fs::read_dir(&car.dir).map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with("tyre_0_shadow"))).unwrap_or(false);
+    notes.extend(shadow(files, id, body, f, tyre_shadows)?);
     Ok(notes)
 }
+
+/// The stock tyre contact-shadow mask (game content).
+const TYRE_SHADOW: &str = "content\\cars\\common_assets\\parts\\tyres\\textures\\common\\Tyre_Shadow.texture";
 
 /// The body ground shadow, sized and centred on the converted body (ours,
 /// calibrated on 10 stock cars: decal length 1.02..1.07 x body length,
 /// median 1.04, centred on the body's mid z; width 2.12 on every one).
-fn shadow(files: &mut Files, id: &str, body: ([f32; 3], [f32; 3])) -> Result<Vec<String>> {
+///
+/// Tyre contact shadows (f29 front, f30 rear), as AC1's tyre_n_shadow
+/// decals and 28 of 71 stock cars: the shared stock Tyre_Shadow mask, the
+/// game placing one under each wheel; sized as the stock ones are against
+/// their tyres (length the tyre diameter, offset minus the radius, width
+/// 1.4 x the tread: Alfa 75 0.29 m on 195 tyres, BMW M2 0.38 on 245 / 275).
+fn shadow(files: &mut Files, id: &str, body: ([f32; 3], [f32; 3]), f: &frame::Frame, tyre_shadows: bool) -> Result<Vec<String>> {
     let ap = format!("content\\cars\\{id}\\{id}.actor");
     let Some(mut actor) = files.get(&ap).and_then(|b| Msg::parse(b).ok()) else { return Ok(vec![]) };
     let (lo, hi) = body;
@@ -326,8 +337,22 @@ fn shadow(files: &mut Files, id: &str, body: ([f32; 3], [f32; 3])) -> Result<Vec
     sd.set_f32(2, sz);
     sd.set_f32(5, pz);
     sd.remove(8);
+    let mut tyres = Vec::new();
+    for (field, corner) in [(29u32, "LF"), (30, "LR")].into_iter().filter(|_| tyre_shadows) {
+        let t = f.tyre(corner);
+        let (tw, tl) = ((1.4 * t.width) as f32, (2.0 * t.radius) as f32);
+        let mut m = Msg::default();
+        m.set_f32(1, tw);
+        m.set_f32(2, tl);
+        m.set_f32(3, -tl / 2.0);
+        m.set_str(4, TYRE_SHADOW);
+        m.set_f32(6, 0.1);
+        m.set_f32(7, 1.0);
+        a.set(field, Val::Msg(m));
+        tyres.push(format!("{tw:.2} x {tl:.2}"));
+    }
     files.put(&ap, actor.encode());
-    Ok(vec![format!("shadow: {sx:.2} x {sz:.2} m at z {pz:.3} (body {w:.2} x {l:.2})")])
+    Ok(vec![format!("shadow: {sx:.2} x {sz:.2} m at z {pz:.3} (body {w:.2} x {l:.2}); tyre shadows {}", tyres.join(" / "))])
 }
 
 /// Convert one AC1 car.
