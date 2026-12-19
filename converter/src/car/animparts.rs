@@ -23,7 +23,8 @@
 //! = the ksanim locals in the same frame (row-vector, translation 12..14).
 
 use anyhow::Result;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det::{HashMap, HashSet};
 
 use crate::ac1::kn5::{Kn5, Node, NodeKind};
 use crate::ac1::ksanim::{read as ksanim, Track};
@@ -184,7 +185,7 @@ impl Plan {
     /// geometry on - bones and clip tracks go only where they move something.
     /// `bound` = (instance path, interior?) of every part that may follow a bone.
     pub fn settle<'a>(&mut self, bound: impl Iterator<Item = (&'a str, bool)>) {
-        let (mut ext, mut int) = (HashSet::new(), HashSet::new());
+        let (mut ext, mut int) = (HashSet::default(), HashSet::default());
         for (path, interior) in bound {
             let Some((_, b)) = self.bind.iter().filter(|(p, _)| seg_prefix(path, p)).max_by_key(|(p, _)| p.len()) else { continue };
             if interior { int.insert(b.clone()); } else { ext.insert(b.clone()); }
@@ -328,7 +329,7 @@ pub struct Input<'a> {
 
 pub fn plan(inp: &Input) -> Plan {
     let nodes = index(inp.k);
-    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut by_name: HashMap<String, usize> = HashMap::default();
     for (i, n) in nodes.iter().enumerate() {
         // first transform of that name wins (ksanim tracks name transforms)
         if n.is_transform {
@@ -381,7 +382,7 @@ pub fn plan(inp: &Input) -> Plan {
         }
     }
     // a later clip for the same slot (car_shift vs car_shift_up) replaces nothing: keep the first per slot
-    let mut taken: HashSet<u32> = HashSet::new();
+    let mut taken: HashSet<u32> = HashSet::default();
     clips_src.retain_mut(|c| {
         c.1.retain(|s| taken.insert(*s));
         !c.1.is_empty()
@@ -422,8 +423,8 @@ pub fn plan(inp: &Input) -> Plan {
         None
     };
     let base_of = |i: usize| -> String { nodes[i].name.replace(['/', '\\', ' '], "_") };
-    let mut used: HashSet<String> = HashSet::new();
-    let mut base_names: HashMap<usize, String> = HashMap::new();
+    let mut used: HashSet<String> = HashSet::default();
+    let mut base_names: HashMap<usize, String> = HashMap::default();
     let unique = |i: usize, used: &mut HashSet<String>| -> String {
         let mut b = base_of(i);
         let mut n = 2;

@@ -22,7 +22,7 @@
 //! (not a normal map); a model that cannot be read stands 10 m tall and 7 m
 //! wide.
 
-use std::collections::HashMap;
+use crate::det::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -148,7 +148,7 @@ pub fn read(scan: &Scan, track_id: &str) -> Lists {
     lists.sort();
     let ext_dir = scan.src.dir.join("extension");
     let cfg_dir = cfg_path.parent().map(Path::to_path_buf).unwrap_or_else(|| ext_dir.clone());
-    let mut models: HashMap<PathBuf, Option<Model>> = HashMap::new();
+    let mut models: HashMap<PathBuf, Option<Model>> = HashMap::default();
     for (li, (_, rel)) in lists.iter().enumerate() {
         if rel.is_empty() {
             continue;

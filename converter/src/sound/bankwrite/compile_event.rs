@@ -1,7 +1,7 @@
 //! Events: buses, timelines, parameter sheets (layouts), instruments, automation curves.
 
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use crate::det::{HashMap, HashSet};
 
 use super::compile::{prps, unsupported, Ctx, Prop};
 use super::compile_mixer::{self, bus_item, EGBUS, EMBUS, ERBUS, IBUS};
@@ -258,7 +258,7 @@ struct Ev<'a> {
 }
 
 pub fn events(cx: &mut Ctx, events: &[&Obj], samples: &mut Vec<(Guid, fsb::Sample)>) -> Result<()> {
-    let mut audio: HashSet<Guid> = HashSet::new();
+    let mut audio: HashSet<Guid> = HashSet::default();
     for e in events {
         event(cx, e, &mut audio)?;
     }
@@ -295,7 +295,7 @@ fn event(cx: &mut Ctx, e: &Obj, audio: &mut HashSet<Guid>) -> Result<()> {
     cx.cur_event = Some(e.id);
     let p = cx.p;
     let tl = e.r1("timeline").unwrap_or(Guid::ZERO);
-    let mut ev = Ev { o: e, inst_bus: HashMap::new(), inst_sheet: HashMap::new(), timeline: tl };
+    let mut ev = Ev { o: e, inst_bus: HashMap::default(), inst_sheet: HashMap::default(), timeline: tl };
     // tracks: master + groups
     let mt = cx.obj(&e.r1("masterTrack").unwrap_or(Guid::ZERO))?;
     let master_bus = mt.r1("mixerGroup").unwrap_or(Guid::ZERO);
@@ -329,7 +329,7 @@ fn event(cx: &mut Ctx, e: &Obj, audio: &mut HashSet<Guid>) -> Result<()> {
     }
     // ---- buses
     let ifmt: HashMap<Guid, u32> = {
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         for (i, b) in &ev.inst_bus {
             let f = inst_fmt(cx, cx.obj(i)?)?;
             let e = m.entry(*b).or_insert(2u32);
@@ -672,7 +672,7 @@ fn transition(cx: &mut Ctx, e: &Obj, mo: &Obj, sec: impl Fn(f64) -> u32) -> Resu
 
 /// TRTL body: transition timeline sounds (bus, sound) pairs and their fade curves.
 fn transition_timeline(cx: &mut Ctx, e: &Obj, tt: &Obj, sec: &impl Fn(f64) -> u32) -> Result<Vec<u8>> {
-    let mut bus_of: HashMap<Guid, Guid> = HashMap::new();
+    let mut bus_of: HashMap<Guid, Guid> = HashMap::default();
     let mt = cx.obj(&e.r1("masterTrack").unwrap_or(Guid::ZERO))?;
     let mut tracks: Vec<&Obj> = vec![mt];
     for t in e.r("groupTracks") {
@@ -909,7 +909,7 @@ fn instrument_x(cx: &mut Ctx, ev: &Ev, o: &Obj, audio: &mut HashSet<Guid>, membe
             let sounds = o.r("sounds").to_vec();
             let n = sounds.len().max(1) as f32;
             // play percentages: PlayPercentage {percentage, sound}; sounds without one share the rest
-            let mut pct: HashMap<Guid, f32> = HashMap::new();
+            let mut pct: HashMap<Guid, f32> = HashMap::default();
             for pp in o.r("playPercentages") {
                 let p = cx.obj(pp)?;
                 if let Some(s) = p.r1("sound") {

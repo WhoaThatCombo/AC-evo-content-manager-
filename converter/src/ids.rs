@@ -27,7 +27,7 @@
 //! see `donor.rs`), so the id does not have to match the donor's length.
 
 use anyhow::Result;
-use std::collections::HashSet;
+use crate::det::HashSet;
 use std::path::{Path, PathBuf};
 
 const B36: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn ids_are_valid_and_stable() {
-        let none = HashSet::new();
+        let none = HashSet::default();
         for f in ["ks_mazda_miata", "Honda S2000 (A-Spec)", "rss_formula_hybrid_2023_extremely_long_name", "1000km", "--", "ks_toyota_ae86"] {
             let c = car_id(f, &none);
             assert!(valid("cars", &c), "{c}");
@@ -275,8 +275,8 @@ mod tests {
 
     #[test]
     fn clash_grows_suffix() {
-        let first = car_id("x", &HashSet::new());
-        let taken: HashSet<String> = [first.clone()].into();
+        let first = car_id("x", &HashSet::default());
+        let taken: HashSet<String> = [first.clone()].into_iter().collect();
         let second = car_id("x", &taken);
         assert_ne!(first, second);
         assert_eq!(second.len(), first.len() + 1);

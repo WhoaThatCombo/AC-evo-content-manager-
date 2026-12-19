@@ -34,7 +34,7 @@
 //! (the electronics template) is the stock file.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::HashMap;
+use crate::det::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::io::kspkg::Pkg;
@@ -220,7 +220,7 @@ impl Renamer {
     /// `aliases`: (stock path the layout names, the path the game now ships
     /// it under) - a renamed stock file maps to the same donor-local path.
     fn with_aliases(aliases: &[(String, String)]) -> Renamer {
-        let mut local_map = HashMap::new();
+        let mut local_map = HashMap::default();
         for l in LOCAL.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty()) {
             let (a, b) = l.split_once('\t').unwrap();
             local_map.insert(a.to_lowercase(), b.to_string());

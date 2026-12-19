@@ -19,7 +19,8 @@
 //! is kept and each copy is pushed 0.4 mm out along its own normal (ours):
 //! no coincident depth, no self-shadowing between the copies.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::det::HashMap;
 
 use crate::ac1::kn5::{Kn5, Mesh, Node, NodeKind};
 use crate::car::frame::{self, M4};
@@ -155,7 +156,13 @@ pub struct Vert {
     pub uv1: [f32; 2],
     pub tan: [f32; 4],
     pub bone: u16,
+    /// Always zero. Spelt out so the struct has no padding: meshopt welds
+    /// vertices by comparing their raw bytes, and uninitialised padding made
+    /// the weld (and the vertex count) differ from run to run.
+    pub pad: u16,
 }
+
+const _: () = assert!(std::mem::size_of::<Vert>() == 15 * 4);
 
 impl meshopt::DecodePosition for Vert {
     fn decode_position(&self) -> [f32; 3] {
@@ -266,6 +273,7 @@ pub fn append(g: &mut Geo, mesh: &Mesh, m: &M4, bone: u16) {
             uv1: [0.0; 2],
             tan: [tt[0] as f32, tt[1] as f32, tt[2] as f32, 1.0],
             bone,
+            pad: 0,
         });
     }
     let ic = mesh.index_count() / 3 * 3;
@@ -326,7 +334,7 @@ fn fix_handedness(g: &mut Geo, from: usize) {
 pub fn split_double_sided(g: &mut Geo, eps: f32) -> usize {
     let q = |p: [f32; 3]| [(p[0] * 2000.0).round() as i64, (p[1] * 2000.0).round() as i64, (p[2] * 2000.0).round() as i64];
     let nt = g.tris();
-    let mut by_set: HashMap<[[i64; 3]; 3], Vec<usize>> = HashMap::new();
+    let mut by_set: HashMap<[[i64; 3]; 3], Vec<usize>> = HashMap::default();
     let key = |g: &Geo, t: usize| {
         let mut k = [q(g.verts[g.idx[t * 3] as usize].pos), q(g.verts[g.idx[t * 3 + 1] as usize].pos), q(g.verts[g.idx[t * 3 + 2] as usize].pos)];
         k.sort();
@@ -716,7 +724,7 @@ mod tests {
     use super::*;
 
     fn quad() -> Geo {
-        let v = |x: f32, z: f32| Vert { pos: [x, 0.0, z], nrm: [0.0, 1.0, 0.0], uv: [x, z], uv1: [0.0; 2], tan: [1.0, 0.0, 0.0, 1.0], bone: 0 };
+        let v = |x: f32, z: f32| Vert { pos: [x, 0.0, z], nrm: [0.0, 1.0, 0.0], uv: [x, z], uv1: [0.0; 2], tan: [1.0, 0.0, 0.0, 1.0], bone: 0, pad: 0 };
         Geo { verts: vec![v(0., 0.), v(1., 0.), v(1., 1.), v(0., 1.)], idx: vec![0, 2, 1, 0, 3, 2] }
     }
 

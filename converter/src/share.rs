@@ -36,7 +36,8 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::det::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -724,7 +725,7 @@ pub fn unpack(src: &Path, out: &Path, game: Option<&Path>) -> Result<UnpackRepor
     drop(file);
     // group streams: a blob's `at` is relative to its group's concatenation
     let group = |name: &str| name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
-    let mut streams: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut streams: HashMap<String, Vec<u8>> = HashMap::default();
     for (s, r) in man.segments.iter().zip(raw) {
         let g = streams.entry(group(&s.name)).or_default();
         g.extend_from_slice(&r);

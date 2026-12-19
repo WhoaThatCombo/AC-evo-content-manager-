@@ -27,7 +27,7 @@
 //!   far above the stock numbers, stable per car and file.
 
 use anyhow::{anyhow, Result};
-use std::collections::HashSet;
+use crate::det::HashSet;
 
 use crate::ac1::car::Car;
 use crate::files::Files;

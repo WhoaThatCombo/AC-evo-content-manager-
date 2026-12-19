@@ -116,7 +116,7 @@ pub struct DisplayPlan {
     /// cluster backgrounds: (screen, page rect in the null's u / v metres) -> RGBA
     pub backdrops: Vec<Backdrop>,
     /// rpm / fuel bar segments the page draws (lower-case nodes)
-    pub series_used: std::collections::HashSet<String>,
+    pub series_used: crate::det::HashSet<String>,
 }
 
 pub struct Backdrop {
@@ -200,7 +200,7 @@ const MAX_H: u32 = 1024;
 /// (binding, value); shown from their value up): the ones beside a
 /// cluster are drawn by the page (`DisplayPlan::series_used`).
 pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::car::geometry::Inst], files: &Files, id: &str,
-               live: &std::collections::HashSet<String>, series: &std::collections::HashMap<String, (&'static str, f32)>) -> DisplayPlan {
+               live: &crate::det::HashSet<String>, series: &crate::det::HashMap<String, (&'static str, f32)>) -> DisplayPlan {
     let mut p = DisplayPlan {
         screens: Vec::new(),
         template: files.get(&format!("content\\cars\\{id}\\materials\\INT_DISPLAY.material")).and_then(|b| Msg::parse(b).ok()),
@@ -380,7 +380,7 @@ fn merge_coplanar(screens: &mut Vec<Screen>, fonts: &[(String, Option<BitmapFont
 /// The rpm / fuel bar segments (`series` nodes) lying flat on a screen:
 /// their page rect (the null's u / v metres) and depth.
 fn bar_segments(s: &Screen, insts: &[crate::car::geometry::Inst],
-                series: &std::collections::HashMap<String, (&'static str, f32)>) -> Vec<([f64; 4], f64)> {
+                series: &crate::det::HashMap<String, (&'static str, f32)>) -> Vec<([f64; 4], f64)> {
     let mut out = Vec::new();
     let Some(inv) = frame::inv(&s.ac1_world) else { return out };
     for i in insts.iter().filter(|i| series.contains_key(&i.node.to_lowercase())) {
@@ -408,7 +408,7 @@ fn bar_segments(s: &Screen, insts: &[crate::car::geometry::Inst],
 /// other's text (ks_mclaren_570s: DISPLAY_DATA_R's fuel cell took in the
 /// rpm arc over the centre and covered DISPLAY_DATA's gear and speed).
 fn merge_grown(screens: &mut Vec<Screen>, fonts: &[(String, Option<BitmapFont>)], insts: &[crate::car::geometry::Inst],
-               series: &std::collections::HashMap<String, (&'static str, f32)>, notes: &mut Vec<String>) {
+               series: &crate::det::HashMap<String, (&'static str, f32)>, notes: &mut Vec<String>) {
     'again: loop {
         let cs: Vec<Vec<Cluster>> = screens.iter().map(|s| clusters(s, fonts)).collect();
         for a in 0..screens.len() {
@@ -895,8 +895,8 @@ fn is_hud(s: &Screen) -> bool {
     s.parent.to_ascii_uppercase().contains("HUD")
 }
 
-fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live: &std::collections::HashSet<String>,
-            series: &std::collections::HashMap<String, (&'static str, f32)>, sweeps: &[Sweep], s: &Screen, rect: [f64; 4], z: f64,
+fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live: &crate::det::HashSet<String>,
+            series: &crate::det::HashMap<String, (&'static str, f32)>, sweeps: &[Sweep], s: &Screen, rect: [f64; 4], z: f64,
             cache: &mut Vec<(String, Option<crate::io::texture::Image>)>) -> Option<Backdrop> {
     let Some(inv) = frame::inv(&s.ac1_world) else { return None };
     let mut tris: Vec<Tri> = Vec::new();
@@ -1088,7 +1088,7 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
     };
     let lows: Vec<(usize, f64)> = active.iter().map(|&wi| (wi, sweeps[wi].lut[0].0)).collect();
     pose(&mut tris, &lows);
-    let mut per_tex: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut per_tex: crate::det::HashMap<usize, usize> = crate::det::HashMap::default();
     let clear = is_hud(s);
     let (rgba, hit) = raster(&tris, cache, rect, w, h, win, Some(&mut per_tex), clear);
     if hit * 2 < (w * h) as usize {
@@ -1187,7 +1187,7 @@ fn changed(prev: &[u8], cur: &[u8], w: u32, h: u32, channel: &'static str, value
 /// over. Returns the RGBA (alpha 0 where nothing covers) and the covered
 /// count.
 fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], rect: [f64; 4], w: u32, h: u32, win: (f64, f64),
-                      mut per_tex: Option<&mut std::collections::HashMap<usize, usize>>, clear: bool) -> (Vec<u8>, usize) {
+                      mut per_tex: Option<&mut crate::det::HashMap<usize, usize>>, clear: bool) -> (Vec<u8>, usize) {
     // the triangles binned into 8 x 8 texel cells
     const CELL: u32 = 8;
     let (gw, gh) = ((w + CELL - 1) / CELL, (h + CELL - 1) / CELL);

@@ -11,7 +11,7 @@
 //! several `<value>`s and a relationship several `<destination>`s. Values come
 //! back as written (entities not decoded; `prj` unescapes them).
 
-use std::collections::HashMap;
+use crate::det::HashMap;
 
 #[derive(Debug, Default, Clone)]
 pub struct XmlObj {

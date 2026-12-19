@@ -20,7 +20,8 @@
 //! MIRROR_0, SEATBELT_ON / OFF.
 
 use anyhow::Result;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det::{HashMap, HashSet};
 
 use crate::ac1::kn5::Kn5;
 use crate::car::frame::{self, Frame, M4, CORNERS};
@@ -352,8 +353,8 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     int.push(bone("SEATBELT_OFF", INT_ROOT, frame::I4));
     // sections
     let mut sections: Vec<Sec> = Vec::new();
-    let mut by_key: HashMap<(Kind, usize, bool, String), usize> = HashMap::new();
-    let mut used: HashMap<String, usize> = HashMap::new();
+    let mut by_key: HashMap<(Kind, usize, bool, String), usize> = HashMap::default();
+    let mut used: HashMap<String, usize> = HashMap::default();
     let mut wheel_parts = Vec::new();
     let mut bound: Vec<(String, bool)> = Vec::new();
     let named = disc_named(k, insts);
@@ -685,7 +686,7 @@ pub fn stock_discs(mesh: &[u8]) -> BTreeMap<&'static str, Geo> {
         let Some(b) = names.iter().position(|n| *n == format!("DISC_{c}")) else { continue };
         let Some(to_bone) = frame::inv(&frame::m64(&worlds[b])) else { continue };
         let mut g = Geo::default();
-        let mut remap: HashMap<usize, u32> = HashMap::new();
+        let mut remap: HashMap<usize, u32> = HashMap::default();
         for s in lod.subs(4).iter().filter(|s| s.str(1).as_deref() == Some("EXT_DISC")) {
             let (st, n) = (s.varint(2).unwrap_or(0) as usize, s.varint(3).unwrap_or(0) as usize);
             for t in idx.get(st..st + n).unwrap_or(&[]).chunks_exact(3) {
@@ -705,6 +706,7 @@ pub fn stock_discs(mesh: &[u8]) -> BTreeMap<&'static str, Geo> {
                             uv1: [0.0; 2],
                             tan: [e[0] as f32, e[1] as f32, e[2] as f32, tan[v * 4 + 3]],
                             bone: 0,
+                            pad: 0,
                         });
                         g.verts.len() as u32 - 1
                     });
@@ -977,7 +979,7 @@ fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Ve
     }
     let idx: HashMap<&str, u16> = ext.bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i as u16)).collect();
     // LOD0 sections by (material name, kind)
-    let mut by_mat: HashMap<(String, Kind), (String, String)> = HashMap::new();
+    let mut by_mat: HashMap<(String, Kind), (String, String)> = HashMap::default();
     for s in p.sections.iter().filter(|s| !s.interior) {
         let mname = k0.materials[s.material].name.to_lowercase();
         if let Some(sec) = ext.lods[0].iter().find(|x| x.name == s.name) {

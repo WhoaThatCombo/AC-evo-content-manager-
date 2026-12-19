@@ -27,7 +27,7 @@
 //! - surface_type from the kind, so kerbs sound like kerbs.
 //! IS_PITLANE has no surface field in EVO: pit lanes are zones (track-ai-pits).
 
-use std::collections::HashMap;
+use crate::det::HashMap;
 
 use super::classes::{surface_kind, Kind};
 use super::scan::Surface;
@@ -130,9 +130,9 @@ fn ac1_reference(k: Kind) -> f32 {
 /// The factory entries: cloned from the game's stock Surface Defs when
 /// `pkg` can be read, else the built-in copy of the same values.
 pub fn factory(pkg: Option<&Pkg>) -> HashMap<Kind, Factory> {
-    let mut out: HashMap<Kind, Factory> = HashMap::new();
+    let mut out: HashMap<Kind, Factory> = HashMap::default();
     if let Some(p) = pkg {
-        let mut by_track: HashMap<&str, Vec<Msg>> = HashMap::new();
+        let mut by_track: HashMap<&str, Vec<Msg>> = HashMap::default();
         for (t, _, _) in STOCK_SOURCES {
             if by_track.contains_key(t) {
                 continue;

@@ -38,7 +38,7 @@ fn candidates(kind: &str, ac1: &Path) -> Vec<String> {
     v
 }
 
-fn done(report: &Path) -> std::collections::HashSet<String> {
+fn done(report: &Path) -> crate::det::HashSet<String> {
     std::fs::read_to_string(report).unwrap_or_default().lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter_map(|v| v["folder"].as_str().map(String::from)).collect()

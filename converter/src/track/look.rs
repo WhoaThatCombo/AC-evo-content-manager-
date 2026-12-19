@@ -65,7 +65,7 @@
 //! lin(tex) x (E x exposure)^2.2; a multilayer adds lin(sum m x detail) x
 //! magicMult^2.2 (products of gamma values stay products in linear light).
 
-use std::collections::HashMap;
+use crate::det::HashMap;
 
 use super::classes::{material_classes, MatClass};
 use super::scan::{Role, Scan};
@@ -247,7 +247,7 @@ struct Conditions {
 
 impl Conditions {
     fn new(csp: Option<&Ini>) -> Conditions {
-        let mut by_name = HashMap::new();
+        let mut by_name = HashMap::default();
         if let Some(c) = csp {
             for (_, s) in c.with_prefix("CONDITION") {
                 let Some(name) = s.get("NAME") else { continue };
@@ -382,7 +382,7 @@ pub fn assign(scan: &Scan) -> Looks {
     // ---- variants: CSP night emissive / blink, AC1 constant ksEmissive, semaphore
     let mut variants = vec![Variant::default()];
     let mut of_mesh = vec![0u16; scan.meshes.len()];
-    let mut index: HashMap<String, u16> = HashMap::new();
+    let mut index: HashMap<String, u16> = HashMap::default();
     let mut add = |v: Variant, variants: &mut Vec<Variant>| -> u16 {
         let key = format!("{:?}", (v.emissive, v.blink, v.start_light));
         *index.entry(key).or_insert_with(|| {

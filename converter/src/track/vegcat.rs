@@ -32,7 +32,7 @@
 //!   tropical, subtropical / Mediterranean, temperate, boreal.
 
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use crate::det::{HashMap, HashSet};
 
 use crate::io::kspkg::Pkg;
 use crate::io::pb::Msg;
@@ -329,7 +329,7 @@ pub fn load(pkg: &Pkg) -> Catalogue {
         })
     }).collect();
     // duplicates (the same model exported twice) keep the first path
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for s in found.into_iter().flatten() {
         let stem = s.name.rsplit('/').next().unwrap_or("").to_string();
         let key = (s.family, (s.height * 100.0) as i32, (s.width * 100.0) as i32, stem);

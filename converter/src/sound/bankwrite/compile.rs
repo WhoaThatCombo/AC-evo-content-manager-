@@ -1,7 +1,8 @@
 //! Project graph -> runtime bank model items -> RIFF bytes.
 
 use anyhow::{anyhow, Result};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det::{HashMap, HashSet};
 
 use super::effects::{self, g};
 use super::fsb;
@@ -82,8 +83,8 @@ pub fn build_with(p: &Project, vorbis: Option<f32>) -> Result<Banks> {
         return unsupported("bank is not a master bank");
     }
     let name = bank.name().to_string();
-    let mut cx = Ctx { p, items: BTreeMap::new(), maps: BTreeMap::new(), dyn_maps: BTreeMap::new(), strings: Vec::new(), fmt: HashMap::new(),
-        n_events: 0, bank: bank.id, params_used: HashSet::new(), layout_ctrls: HashMap::new(), event_ctrls: HashMap::new(), cur_event: None, cond_params: Vec::new(), timeline_ctrls: Vec::new() };
+    let mut cx = Ctx { p, items: BTreeMap::new(), maps: BTreeMap::new(), dyn_maps: BTreeMap::new(), strings: Vec::new(), fmt: HashMap::default(),
+        n_events: 0, bank: bank.id, params_used: HashSet::default(), layout_ctrls: HashMap::default(), event_ctrls: HashMap::default(), cur_event: None, cond_params: Vec::new(), timeline_ctrls: Vec::new() };
     cx.strings.push((format!("bank:/{name}"), bank.id));
     cx.strings.push((format!("bank:/{name}.strings"), bank.id.xor(&g(C_STRINGS))));
     let events: Vec<&Obj> = p.class("Event").into_iter().filter(|e| e.r("banks").contains(&bank.id)).collect();

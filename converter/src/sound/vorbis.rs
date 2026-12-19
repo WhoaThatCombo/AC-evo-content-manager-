@@ -13,7 +13,7 @@
 use anyhow::{anyhow, bail, Result};
 use lewton::audio::{read_audio_packet_generic, PreviousWindowRight};
 use lewton::header::{read_header_ident, read_header_setup};
-use std::collections::HashMap;
+use crate::det::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -86,7 +86,7 @@ impl<'a> Pe<'a> {
 /// rebuilt header starts with `\x05vorbis` and its CRC32 equals the stored
 /// one, so a different FMOD build either yields its own table or nothing.
 pub fn setups_from_dll(d: &[u8]) -> HashMap<u32, Vec<u8>> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let Some(pe) = Pe::parse(d) else { return out };
     let rd = |o: usize| -> (u64, u32, u32) {
         (u64::from_le_bytes(d[o..o + 8].try_into().unwrap()), u32::from_le_bytes(d[o + 8..o + 12].try_into().unwrap()), u32::from_le_bytes(d[o + 12..o + 16].try_into().unwrap()))

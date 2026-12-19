@@ -30,7 +30,7 @@
 //!   start lights.
 
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use crate::det::{HashMap, HashSet};
 use std::path::Path;
 
 use super::look::{Looks, Shade, Variant};
@@ -634,7 +634,7 @@ pub const RENDER_TO_ALBEDO: f32 = 1.079;
 /// Build every material message from planned textures: (message, render
 /// shade, file stem), in `keys` order.
 fn build_all(scan: &Scan, looks: &Looks, tpl: &Templates, tx: &Textures, keys: &[(usize, bool, u16)], planned: &[Planned]) -> Vec<(Msg, Shade, String)> {
-    let mut names: HashSet<String> = HashSet::new();
+    let mut names: HashSet<String> = HashSet::default();
     let mut out = Vec::with_capacity(keys.len());
     for (&(g, two, vi), p) in keys.iter().zip(planned) {
         let v = &looks.variants[vi as usize];
@@ -714,7 +714,7 @@ fn measured(m: &Msg, stem: &str, means: &HashMap<String, [f32; 4]>) -> Option<(&
 /// every key and, per class, (median, class factor). `first`: the first
 /// round (sand takes SAND_TWIN_K there only).
 fn fit(seen: &[Option<(&'static str, f32)>], area: &[f32], first: bool) -> (Vec<f32>, Vec<(&'static str, f32, f32)>) {
-    let mut by: HashMap<&'static str, Vec<f32>> = HashMap::new();
+    let mut by: HashMap<&'static str, Vec<f32>> = HashMap::default();
     let mut road: Vec<(f32, f32)> = Vec::new();
     for (i, f) in seen.iter().enumerate() {
         let Some((c, e)) = f else { continue };
@@ -725,7 +725,7 @@ fn fit(seen: &[Option<(&'static str, f32)>], area: &[f32], first: bool) -> (Vec<
             }
         }
     }
-    let mut scale: HashMap<&'static str, f32> = HashMap::new();
+    let mut scale: HashMap<&'static str, f32> = HashMap::default();
     let mut rep = Vec::new();
     for (class, lo, hi, _, _) in STOCK_CLASS {
         let Some(v) = by.get_mut(class) else { continue };
@@ -795,7 +795,7 @@ fn road_area(scan: &Scan, looks: &Looks) -> HashMap<usize, f32> {
         }).sum();
         (m.material, a)
     }).collect();
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for (g, a) in parts {
         *out.entry(g).or_insert(0.0) += a;
     }
@@ -882,8 +882,8 @@ pub fn write(scan: &Scan, id: &str, out: &Path, used: &HashSet<(usize, bool, u16
     let planned: Vec<Planned> = keys.iter().zip(&lifts).map(|(&(g, _, v), &lift)| plan_textures(scan, id, looks, &mut tx, g, &looks.variants[v as usize], lift)).collect();
     let fit_report = format!("{}; {rounds} probe round(s), last measured medians {last}", first_report.unwrap_or_default());
     tx.write_all(scan, out)?;
-    let mut by_key = HashMap::new();
-    let mut shaders: HashMap<String, usize> = HashMap::new();
+    let mut by_key = HashMap::default();
+    let mut shaders: HashMap<String, usize> = HashMap::default();
     let mut albedo = Vec::new();
     let final_means = tx.probe_means(scan);
     let mut clamped: Vec<String> = Vec::new();

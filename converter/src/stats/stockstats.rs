@@ -13,7 +13,8 @@
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::det::HashMap;
 use std::path::Path;
 
 use super::{fit, ranges, Fit, Metrics, Stock};

@@ -138,7 +138,7 @@ const LYING_ON_M: f32 = 0.25;
 /// lies on PITS, and stock draws it with the road shader (DynamicTrack, its
 /// albedo in the road range), not as a building. Votes are triangle counts
 /// scaled to the material's own (so they compare with drawn-physics votes).
-fn lying_on(scan: &Scan, kinds: &[Kind], votes: &mut [std::collections::HashMap<Kind, usize>]) {
+fn lying_on(scan: &Scan, kinds: &[Kind], votes: &mut [crate::det::HashMap<Kind, usize>]) {
     let multilayer = |g: usize| {
         let m = scan.material(g);
         m.shader.to_ascii_lowercase().starts_with("ksmultilayer") && m.blend_mode == 0 && !m.alpha_tested
@@ -160,7 +160,7 @@ fn lying_on(scan: &Scan, kinds: &[Kind], votes: &mut [std::collections::HashMap<
     if ground.is_empty() {
         return;
     }
-    let mut area: Vec<std::collections::HashMap<Kind, f64>> = vec![Default::default(); scan.materials.len()];
+    let mut area: Vec<crate::det::HashMap<Kind, f64>> = vec![Default::default(); scan.materials.len()];
     let mut up_area = vec![0f64; scan.materials.len()];
     let mut ntri = vec![0usize; scan.materials.len()];
     for m in scan.meshes.iter().filter(|m| matches!(m.role, Role::Visual) && want[m.material]) {
@@ -197,7 +197,7 @@ fn lying_on(scan: &Scan, kinds: &[Kind], votes: &mut [std::collections::HashMap<
 pub fn material_classes(scan: &Scan) -> Vec<MatClass> {
     let kinds: Vec<Kind> = scan.surfaces.iter().map(surface_kind).collect();
     // triangles per (material, kind)
-    let mut votes: Vec<std::collections::HashMap<Kind, usize>> = vec![Default::default(); scan.materials.len()];
+    let mut votes: Vec<crate::det::HashMap<Kind, usize>> = vec![Default::default(); scan.materials.len()];
     for m in &scan.meshes {
         if let Role::Physics { surface, drawn: true } = m.role {
             *votes[m.material].entry(kinds[surface]).or_default() += scan.mesh(m).index_count() / 3;

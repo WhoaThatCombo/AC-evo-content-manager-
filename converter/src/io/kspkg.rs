@@ -68,7 +68,7 @@ pub fn write(out: &Path, files: &mut [(String, Vec<u8>)]) -> Result<()> {
     // the game finds a file by the hash of its lower-cased path: two paths
     // that differ only in case are one file to it, and one of them would get
     // the other's data
-    let mut seen: std::collections::HashMap<u64, &str> = std::collections::HashMap::new();
+    let mut seen: crate::det::HashMap<u64, &str> = crate::det::HashMap::default();
     for (path, _) in files.iter() {
         if let Some(prev) = seen.insert(entry_id(path), path) {
             bail!("two files differ only in case: {prev} and {path}");

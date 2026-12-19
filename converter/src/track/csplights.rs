@@ -171,7 +171,7 @@ pub fn read(scan: &Scan) -> (Vec<Group>, Vec<String>) {
         let fixed = if by_normal { None } else { v3(c, sec, "DIRECTION").and_then(unit) };
         let cluster = c.num(sec, "CLUSTER_THRESHOLD").unwrap_or(1.0).max(0.2) as f32;
         // vertices of the matching meshes, clustered on a grid of the threshold
-        let mut cells: std::collections::HashMap<(i32, i32, i32), ([f64; 3], [f64; 3], u32)> = std::collections::HashMap::new();
+        let mut cells: crate::det::HashMap<(i32, i32, i32), ([f64; 3], [f64; 3], u32)> = crate::det::HashMap::default();
         for (mi, m) in scan.meshes.iter().enumerate() {
             let names = super::look::names_of(scan, mi);
             let hit = (!meshes.is_empty() && names.iter().any(|n| super::look::name_match(&meshes, n)))

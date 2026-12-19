@@ -15,7 +15,8 @@
 //!
 //! `aceconv albedo <track dir | content.kspkg> [stock track id...]`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::det::HashMap;
 
 use crate::io::material::{get_prop, get_slot};
 use crate::io::pb::{self, Msg};

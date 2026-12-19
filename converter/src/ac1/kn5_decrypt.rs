@@ -6,7 +6,7 @@
 //! enc_version (u32).
 
 use anyhow::{bail, Result};
-use std::collections::HashMap;
+use crate::det::HashMap;
 use std::io::{Cursor, Read, Write};
 
 const MAGIC: &[u8] = b"__AC_SHADERS_PATCH_KN5ENC_v1__";
@@ -76,7 +76,7 @@ fn salt_candidates(folders: &[String], acd: Option<&[u8]>) -> Vec<String> {
             out.push(base);
         }
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::det::HashSet::default();
     out.retain(|x| seen.insert(x.clone()));
     out
 }
@@ -225,14 +225,14 @@ pub fn geometry_check(path: &std::path::Path) -> Result<(u32, Option<GeoCheck>)>
     let salt = resolve_salt(&sidecar, &salt_candidates(&folders, acd.as_deref()))
         .ok_or_else(|| anyhow::anyhow!("could not work out the per-file key"))?;
     let masks = decrypt_vertex_masks(&sidecar, &salt, ver)?;
-    let (_, check) = rebuild_kn5(&data[..off as usize], &HashMap::new(), &masks, ver)?;
+    let (_, check) = rebuild_kn5(&data[..off as usize], &HashMap::default(), &masks, ver)?;
     Ok((ver, check))
 }
 
 // ── sidecar ──────────────────────────────────────────────────────────
 
 fn read_sidecar(data: &[u8], start: usize, end: usize) -> Result<HashMap<String, Vec<u8>>> {
-    let mut map = HashMap::new();
+    let mut map = HashMap::default();
     let mut pos = start;
     while pos < end {
         if pos + 4 > end { break; }
@@ -309,7 +309,7 @@ fn decrypt_textures(
     sidecar: &HashMap<String, Vec<u8>>,
     car_key: &str,
 ) -> Result<HashMap<String, Vec<u8>>> {
-    let mut result = HashMap::new();
+    let mut result = HashMap::default();
     let mut tex_names: Vec<String> = Vec::new();
     for k in sidecar.keys() {
         if let Some(rest) = k.strip_prefix("tex.") {
@@ -352,7 +352,7 @@ fn decrypt_vertex_masks(
     car_key: &str,
     enc_version: u32,
 ) -> Result<HashMap<String, (Vec<u8>, f32)>> {
-    let mut result = HashMap::new();
+    let mut result = HashMap::default();
     let mut names: Vec<String> = Vec::new();
     for k in sidecar.keys() {
         if let Some(rest) = k.strip_prefix("ver.") {
@@ -760,7 +760,7 @@ fn base64_nopad(data: &[u8]) -> String {
 use std::sync::LazyLock;
 
 static KEY_TABLE: LazyLock<HashMap<u32, &'static [u8; 32]>> = LazyLock::new(|| {
-    let mut m = HashMap::new();
+    let mut m = HashMap::default();
     for &(id, ref key) in KEYS.iter() {
         m.insert(id, key);
     }

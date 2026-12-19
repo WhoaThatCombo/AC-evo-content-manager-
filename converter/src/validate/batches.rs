@@ -12,7 +12,8 @@
 //! (`aceconv check-car-stock`: they all pass) - the allowed shader sets are
 //! exactly what stock uses for each name.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det::HashMap;
 
 use super::Report;
 use crate::io::pb::Msg;
@@ -118,11 +119,11 @@ pub fn check(id: &str, own: &[String], get: &dyn Fn(&str) -> Option<Vec<u8>>, r:
     let Some(actor) = get(&format!("{base}{id}.actor")).and_then(|b| Msg::parse(&b).ok()) else { return };
     let Some(car) = actor.sub(103) else { return };
     let bm = car.sub(12).unwrap_or_default();
-    let mut shader_cache: HashMap<String, Option<String>> = HashMap::new();
+    let mut shader_cache: HashMap<String, Option<String>> = HashMap::default();
     let mut shader = |p: &str| -> Option<String> {
         shader_cache.entry(p.to_lowercase()).or_insert_with(|| get(p).and_then(|b| Msg::parse(&b).ok()).and_then(|m| m.str(1))).clone()
     };
-    let mut mesh_cache: HashMap<String, Option<Vec<Vec<Batch>>>> = HashMap::new();
+    let mut mesh_cache: HashMap<String, Option<Vec<Vec<Batch>>>> = HashMap::default();
     fn load_in(c: &mut HashMap<String, Option<Vec<Vec<Batch>>>>, get: &dyn Fn(&str) -> Option<Vec<u8>>, p: &str) -> bool {
         let k = p.to_lowercase();
         if !c.contains_key(&k) {

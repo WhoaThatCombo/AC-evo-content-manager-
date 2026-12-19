@@ -177,7 +177,7 @@ pub struct Written {
 }
 
 /// Write the TV containers of layout `stem` (AC1 `data` inis of that layout).
-pub fn write(b: &mut SceneBuilder, track: &str, stem: &str, data: &std::collections::HashMap<String, Ini>, line: &Line) -> Written {
+pub fn write(b: &mut SceneBuilder, track: &str, stem: &str, data: &crate::det::HashMap<String, Ini>, line: &Line) -> Written {
     let mut w = Written { stems: Vec::new(), files: Vec::new(), cameras: 0 };
     if line.samples.len() < 2 {
         return w;

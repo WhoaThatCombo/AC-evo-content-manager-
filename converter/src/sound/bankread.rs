@@ -8,7 +8,8 @@
 //! a feature the writer does not model, and the reader says so in `Bank::notes`.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::det::HashMap;
 
 use super::bankwrite::prj::Guid;
 

@@ -27,7 +27,8 @@
 //! texture is only repointed when ALL its referrers can be rewritten.
 
 use anyhow::Result;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det::HashMap;
 use std::path::Path;
 
 use crate::io::pb::{Msg, Val};
@@ -265,7 +266,7 @@ struct Memo {
 const MEMO_REC: usize = 49;
 
 fn memo_load(p: &Path) -> HashMap<(u64, u64), Memo> {
-    let mut m = HashMap::new();
+    let mut m = HashMap::default();
     if let Ok(b) = std::fs::read(p) {
         for r in b.chunks_exact(MEMO_REC) {
             let off = u64::from_le_bytes(r[0..8].try_into().unwrap());
@@ -281,8 +282,8 @@ fn memo_load(p: &Path) -> HashMap<(u64, u64), Memo> {
 impl Base {
     pub fn open(p: &Path) -> Result<Base> {
         let pkg = crate::io::kspkg::Pkg::open(p)?;
-        let mut by_size: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut by_path = HashMap::new();
+        let mut by_size: HashMap<usize, Vec<usize>> = HashMap::default();
+        let mut by_path = HashMap::default();
         for (i, e) in pkg.entries.iter().enumerate() {
             by_path.insert(e.path.to_ascii_lowercase(), i);
             if e.path.len() > 12 && e.path[e.path.len() - 12..].eq_ignore_ascii_case(".texturemips") {
@@ -413,7 +414,7 @@ impl Base {
 
     /// size -> entries, for `find_file` (built once per package)
     pub fn size_index(&self) -> HashMap<usize, Vec<usize>> {
-        let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut m: HashMap<usize, Vec<usize>> = HashMap::default();
         for (i, e) in self.pkg.entries.iter().enumerate() {
             m.entry(e.size).or_default().push(i);
         }
@@ -471,7 +472,7 @@ pub fn slim(files: &mut BTreeMap<String, Vec<u8>>, prefix: &str, base: Option<&B
             (k.clone(), s, blank)
         }).collect();
         let mut all = BTreeSet::new();
-        let mut who: HashMap<String, Vec<String>> = HashMap::new();
+        let mut who: HashMap<String, Vec<String>> = HashMap::default();
         let mut blob = Vec::new();
         for (k, s, b) in parts {
             for r in s {

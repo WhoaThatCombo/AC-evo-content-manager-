@@ -42,7 +42,8 @@
 //! - Saved Games\ACE\CarCameras / CarMirrors keep per-id settings the game
 //!   re-applies over a reinstalled actor (`car::usersettings`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -174,7 +175,7 @@ pub fn check_table(name: &str, recs: &[Record], nameless: usize, data_end: u64, 
     let mut bad_id = Vec::new();
     let mut prev: Option<u64> = None;
     let mut unsorted = 0;
-    let mut seen: HashMap<u64, &str> = HashMap::new();
+    let mut seen: HashMap<u64, &str> = HashMap::default();
     let mut dups: Vec<(String, String)> = Vec::new();
     for r in recs {
         if r.id != entry_id(&r.path) {
@@ -379,7 +380,7 @@ pub fn track_content(files: &BTreeMap<String, Vec<u8>>, id: &str, read: &dyn Fn(
     // scenes of the track: the main one and every container it lists,
     // containers of containers too (the Nordschleife nests them)
     let mut scenes: Vec<(String, Vec<u8>)> = vec![(main_path.clone(), main.clone())];
-    let mut seen: HashSet<String> = [main_path.clone()].into();
+    let mut seen: HashSet<String> = [main_path.clone()].into_iter().collect();
     let mut i = 0;
     while i < scenes.len() {
         let mut next = Vec::new();
@@ -397,7 +398,7 @@ pub fn track_content(files: &BTreeMap<String, Vec<u8>>, id: &str, read: &dyn Fn(
         scenes.extend(next);
         i += 1;
     }
-    let mut surfaces: HashSet<String> = HashSet::new();
+    let mut surfaces: HashSet<String> = HashSet::default();
     let mut uses: Vec<(String, String, String)> = Vec::new(); // (scene, entity, surface)
     let mut track_info = false;
     for (sp, b) in &scenes {
@@ -645,7 +646,7 @@ pub fn mods_dir(dir: &Path, ctx: &Ctx, o: &mut Outcome) -> Result<()> {
     let mut pkgs: Vec<PathBuf> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e.eq_ignore_ascii_case("kspkg")).unwrap_or(false)).collect();
     pkgs.sort();
     // which package provides which path
-    let mut owner: HashMap<String, (String, PathBuf)> = HashMap::new();
+    let mut owner: HashMap<String, (String, PathBuf)> = HashMap::default();
     // the bytes of one path in one package
     let bytes_of = |pkg: &Path, path: &str| -> Option<Vec<u8>> {
         let k = crate::io::kspkg::Pkg::open(pkg).ok()?;

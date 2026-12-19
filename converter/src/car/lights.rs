@@ -63,7 +63,8 @@
 //!   twin of the AC1 Miata) per function; the AC1 colour only says whether a
 //!   lamp is lit at all.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det::{HashMap, HashSet};
 
 use anyhow::Result;
 
@@ -232,7 +233,7 @@ pub fn tokens(name: &str) -> Vec<String> {
 fn keywords() -> &'static HashMap<String, (Func, f64)> {
     static K: std::sync::OnceLock<HashMap<String, (Func, f64)>> = std::sync::OnceLock::new();
     K.get_or_init(|| {
-        let mut k = HashMap::new();
+        let mut k = HashMap::default();
         for l in include_str!("../../data/lamp_tokens.tsv").lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.starts_with('#')).skip(1) {
             let c: Vec<&str> = l.split('\t').collect();
             let (Some(kw), Some(prec)) = (c.last(), c.len().checked_sub(2).and_then(|i| c[i].parse::<f64>().ok())) else { continue };
@@ -318,7 +319,7 @@ pub fn csp_lamps(secs: &[fx::CspSection]) -> Vec<(Vec<String>, Option<Func>)> {
 
 /// EVO-space centroid of every instance of a node name (lower case).
 fn centroids(insts: &[Inst], f: &Frame) -> HashMap<String, ([f64; 3], bool)> {
-    let mut acc: HashMap<String, ([f64; 3], f64, bool)> = HashMap::new();
+    let mut acc: HashMap<String, ([f64; 3], f64, bool)> = HashMap::default();
     for i in insts {
         let m = i.mesh;
         let n = m.vertex_count.max(1);
@@ -351,7 +352,7 @@ fn centroids(insts: &[Inst], f: &Frame) -> HashMap<String, ([f64; 3], bool)> {
 /// meshes of the 384 installed cars with lamps (traffic_isuzu_npr's side
 /// markers, trr_gte_porsche_911_rsr's lit door numbers, ...).
 fn both_ends(insts: &[Inst], f: &Frame) -> HashSet<String> {
-    let mut acc: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut acc: HashMap<String, Vec<f64>> = HashMap::default();
     for i in insts {
         let e = acc.entry(i.node.to_lowercase()).or_default();
         for v in 0..i.mesh.vertex_count {
@@ -382,7 +383,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
     };
     let cockpit = |n: &str| cen.get(n).map(|c| c.1).unwrap_or(false);
     // node -> its material's ksEmissive
-    let mut own_glow: HashMap<String, [f32; 3]> = HashMap::new();
+    let mut own_glow: HashMap<String, [f32; 3]> = HashMap::default();
     for i in insts {
         let e = k.materials.get(i.material).and_then(|m| m.prop("ksEmissive")).map(|p| p.v3).unwrap_or([0.0; 3]);
         let g = own_glow.entry(i.node.to_lowercase()).or_insert([0.0; 3]);
@@ -770,9 +771,9 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
         (names.len() == 1).then(|| (s.name.clone(), names.into_iter().next().unwrap()))
     }).collect();
     let tex = crate::car::materials::Tex::new(k, id);
-    let mut glow_done: HashMap<String, Option<Image>> = HashMap::new();
+    let mut glow_done: HashMap<String, Option<Image>> = HashMap::default();
     // ---- materials: masks + colours
-    let mut tex_done: HashMap<([u8; 4], String), String> = HashMap::new();
+    let mut tex_done: HashMap<([u8; 4], String), String> = HashMap::default();
     let mut tex_for = |files: &mut Files, rgba: [u8; 4], srgb: bool, glow: Option<(&str, &Image)>| -> String {
         let key = (rgba, glow.map(|g| g.0.to_string()).unwrap_or_default());
         if let Some(p) = tex_done.get(&key) {

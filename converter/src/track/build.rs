@@ -8,7 +8,8 @@
 //! pits, TV cameras, lighting bakes and vegetation.
 
 use anyhow::{bail, Context, Result};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+use crate::det::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::classes::{surface_kind, Kind};
@@ -67,7 +68,7 @@ fn names(scan: &Scan) -> (String, Vec<String>) {
     }
     let track = common.trim_end_matches(|c: char| c == '-' || c == ' ' || c == ':' || c == '(').trim().to_string();
     let track = if track.len() >= 3 { track } else { first.clone() };
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let lays = scan.layouts.iter().zip(&ui).map(|(l, u)| {
         let rest = u.strip_prefix(&track).unwrap_or("").trim_start_matches(|c: char| c == '-' || c == ' ' || c == ':' || c == '(').trim_end_matches(')').trim().to_string();
         // AC1 often names the main layout exactly like the track (Black Cat
@@ -249,8 +250,8 @@ fn bake(scan: &Scan, id: &str, out: &Path, mo: &meshes::Output, mats: &super::ma
     track_flags: &[bool], bounds: &[([f32; 2], [f32; 2])], canopies: (super::vegetation::Occ, super::vegetation::Occ), b: &mut SceneBuilder) -> Result<Vec<String>> {
     use super::bakes::{self, MatInfo, MeshRef};
     let prefix = format!("content\\tracks\\{id}\\");
-    let albedo: std::collections::HashMap<&str, [f32; 3]> = mats.albedo.iter().map(|(n, _, _, a)| (n.as_str(), *a)).collect();
-    let mut materials = std::collections::HashMap::new();
+    let albedo: crate::det::HashMap<&str, [f32; 3]> = mats.albedo.iter().map(|(n, _, _, a)| (n.as_str(), *a)).collect();
+    let mut materials = crate::det::HashMap::default();
     for (&(g, _, v), w) in &mats.by_key {
         let stem = w.path.rsplit('\\').next().unwrap_or("").trim_end_matches(".material");
         let var = looks.variants.get(v as usize);
@@ -278,7 +279,7 @@ fn bake(scan: &Scan, id: &str, out: &Path, mo: &meshes::Output, mats: &super::ma
         hi = [hi[0].max(c[0]), hi[1].max(c[1])];
     }
     // the pigment's ground: grass / sand / verge materials' base maps
-    let ground_maps: std::collections::HashMap<String, super::pigment::VarMap> = {
+    let ground_maps: crate::det::HashMap<String, super::pigment::VarMap> = {
         use rayon::prelude::*;
         let want: Vec<(String, usize)> = mats.by_key.iter().filter(|(&(g, _, _), _)| {
             let c = &looks.class[g];
@@ -456,7 +457,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
         }
     }
     // two AC1 layout folders may slug to the same stem
-    let mut stems = HashSet::new();
+    let mut stems = HashSet::default();
     for w in &mut work {
         while !stems.insert(w.stem.clone()) {
             w.stem.push('x');

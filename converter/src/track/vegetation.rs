@@ -70,7 +70,8 @@
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::det::HashMap;
 
 use super::bakes::hash3;
 use super::classes::Kind;
@@ -809,7 +810,7 @@ pub fn plan(inp: &Inputs) -> Plan {
         }
     }
     // ---- drawn ground near the plants (the soil outside the physics area)
-    let occupied: std::collections::HashSet<(i32, i32)> = seeds.iter().map(|(s, _)| ((s.x / 32.0).floor() as i32, (s.z / 32.0).floor() as i32)).collect();
+    let occupied: crate::det::HashSet<(i32, i32)> = seeds.iter().map(|(s, _)| ((s.x / 32.0).floor() as i32, (s.z / 32.0).floor() as i32)).collect();
     let vis_tris: Vec<Tri> = scan.meshes.par_iter().enumerate().filter(|(i, m)| {
         matches!(m.role, Role::Visual) && class[&m.material].is_none() && !super::materials::transparent(scan, m.material) && scan.mesh(m).lod_in <= 0.0 && *i < usize::MAX
     }).flat_map_iter(|(_, m)| {
@@ -985,7 +986,7 @@ pub fn plan(inp: &Inputs) -> Plan {
             *demand.entry((w.fam, sp)).or_default() += 1;
         }
     }
-    let mut palette: HashMap<Family, Vec<usize>> = HashMap::new();
+    let mut palette: HashMap<Family, Vec<usize>> = HashMap::default();
     for fam in [Family::Tree, Family::Bush, Family::Impostor] {
         let mut v: Vec<(usize, usize)> = demand.iter().filter(|((f, _), _)| *f == fam).map(|((_, sp), n)| (*sp, *n)).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1057,7 +1058,7 @@ pub fn plan(inp: &Inputs) -> Plan {
     }
     // far LOD copies of a dropped card (same model node family): drop when
     // their material is a card material and a near copy of it was dropped
-    let dropped_mats: std::collections::HashSet<usize> = (0..scan.meshes.len()).filter(|&i| out.drop[i]).map(|i| scan.meshes[i].material).collect();
+    let dropped_mats: crate::det::HashSet<usize> = (0..scan.meshes.len()).filter(|&i| out.drop[i]).map(|i| scan.meshes[i].material).collect();
     for (i, _) in &far {
         if dropped_mats.contains(&scan.meshes[*i].material) {
             out.drop[*i] = true;

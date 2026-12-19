@@ -74,7 +74,7 @@ fn pretty(f: &str) -> String {
 /// The content of every texture a material resolves to under a skin (the
 /// skin's file or the kn5's): many mods copy every texture into every skin,
 /// so a skin's own file does not mean a different look.
-fn signature(m: &crate::ac1::kn5::Material, skin: &Skin, tex: &Tex, cache: &mut std::collections::HashMap<String, u64>) -> Vec<u64> {
+fn signature(m: &crate::ac1::kn5::Material, skin: &Skin, tex: &Tex, cache: &mut crate::det::HashMap<String, u64>) -> Vec<u64> {
     m.textures.iter().map(|(_, t)| {
         let key = match crate::ac1::car::find_ci(&skin.dir, t) {
             Some(p) => p.to_string_lossy().to_lowercase(),
@@ -225,7 +225,7 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
     let mut visuals: Vec<String> = Vec::new();
     let mut colours: Vec<String> = Vec::new();
     let n_liv = skins.len().max(1);
-    let mut sig_cache = std::collections::HashMap::new();
+    let mut sig_cache = crate::det::HashMap::default();
     for li in 0..n_liv {
         let i = li + 1;
         let skin = skins.get(li);

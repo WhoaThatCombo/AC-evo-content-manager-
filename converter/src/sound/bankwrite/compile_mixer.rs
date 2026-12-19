@@ -1,7 +1,7 @@
 //! Mixer: buses, effects, sends, VCAs, snapshots, global parameters.
 
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use crate::det::{HashMap, HashSet};
 
 use super::compile::{prps, unsupported, Ctx, Prop, C_GLOBAL, C_PMAP, C_SNAP, C_SNAPBUS};
 use super::effects::{self, g, speaker_mode};
@@ -38,7 +38,7 @@ fn panner_override(cx: &Ctx, bus: &Obj) -> Option<u32> {
 pub fn formats(cx: &mut Ctx, events: &[&Obj]) -> Result<()> {
     // inputs: bus -> list of input buses' output formats
     let p = cx.p;
-    let mut inputs: HashMap<Guid, Vec<u32>> = HashMap::new();
+    let mut inputs: HashMap<Guid, Vec<u32>> = HashMap::default();
     // event mixer inputs feed their output bus with the event format
     for e in events {
         let fmt = speaker_mode(e.i("outputFormat", 0));
@@ -89,7 +89,7 @@ pub fn formats(cx: &mut Ctx, events: &[&Obj]) -> Result<()> {
         cx.fmt.insert(id, (fin, fout));
         (fin, fout)
     }
-    let mut by_out: HashMap<Guid, Vec<Guid>> = HashMap::new();
+    let mut by_out: HashMap<Guid, Vec<Guid>> = HashMap::default();
     for b in &buses {
         if let Some(o) = b.r1("output") {
             by_out.entry(o).or_default().push(b.id);
@@ -270,7 +270,7 @@ pub fn mixer(cx: &mut Ctx, events: &[&Obj]) -> Result<()> {
     let p = cx.p;
     let _ = events;
     // VCAs: controlled buses
-    let mut vca_buses: HashMap<Guid, Vec<Guid>> = HashMap::new();
+    let mut vca_buses: HashMap<Guid, Vec<Guid>> = HashMap::default();
     for o in p.objs.values() {
         for v in o.r("masters") {
             vca_buses.entry(*v).or_default().push(o.id);
@@ -355,7 +355,7 @@ pub fn panner(cx: &mut Ctx, e: &Obj, out: u32) -> Result<()> {
 
 /// Snapshot targets: (effect id) -> list of (property index, value, snapshot)
 fn snapshot_targets(cx: &Ctx) -> HashMap<Guid, Vec<u32>> {
-    let mut m: HashMap<Guid, Vec<u32>> = HashMap::new();
+    let mut m: HashMap<Guid, Vec<u32>> = HashMap::default();
     for sp in cx.p.class("SnapshotProperty") {
         if let (Some(t), Some(name)) = (sp.r1("automatableObject"), sp.p("propertyName")) {
             if let Some(o) = cx.p.get(&t) {
@@ -375,7 +375,7 @@ fn snapshot_targets(cx: &Ctx) -> HashMap<Guid, Vec<u32>> {
 fn effect_props(cx: &mut Ctx, e: &Obj) -> Result<Vec<Prop>> {
     let mut props: Vec<Prop> = Vec::new();
     let mut idx: Vec<u32> = snapshot_targets(cx).remove(&e.id).unwrap_or_default();
-    let mut curves: HashMap<u32, Vec<Guid>> = HashMap::new();
+    let mut curves: HashMap<u32, Vec<Guid>> = HashMap::default();
     for a in e.r("automators") {
         let au = cx.obj(a)?;
         let name = au.p("nameOfPropertyBeingAutomated").unwrap_or("");
@@ -587,7 +587,7 @@ pub fn parameters(cx: &mut Ctx) -> Result<()> {
     }
     used.sort();
     used.dedup();
-    let mut presets: HashMap<Guid, &Obj> = HashMap::new();
+    let mut presets: HashMap<Guid, &Obj> = HashMap::default();
     for pr in p.class("ParameterPreset") {
         if let Some(gp) = pr.r1("parameter") {
             presets.insert(gp, pr);

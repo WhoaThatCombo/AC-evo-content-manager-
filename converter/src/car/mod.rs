@@ -33,7 +33,7 @@ pub mod usersettings;
 pub mod wheels;
 
 use anyhow::{Context, Result};
-use std::collections::HashSet;
+use crate::det::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::ac1::car::Car;
@@ -59,7 +59,7 @@ pub struct Report {
 
 /// Textures any AC1 skin of the car replaces (lower-case file names).
 fn skin_textures(car: &Car) -> HashSet<String> {
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for s in &car.skins {
         for e in std::fs::read_dir(car.skin_dir(s)).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().to_lowercase();
@@ -259,7 +259,7 @@ fn prune(files: &mut Files, id: &str) -> usize {
     };
     let mut total = 0;
     loop {
-        let skip = HashSet::new();
+        let skip = HashSet::default();
         let refs = mentioned(files, &skip);
         let has = |p: &str| -> bool {
             let i = refs.partition_point(|r| r.as_str() < p);
@@ -363,7 +363,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
     // and the rims' `ext_Wheel_paint1` (skin textures, paint-like names)
     // counted as "the car has paint", its only real paint was the parked GT
     // wing, and the body itself went unpainted.
-    let live_mats: std::collections::HashSet<usize> = insts.iter().filter(|i| !i.cockpit && i.under == geometry::Under::Body && !body::parked(i, &frame)).map(|i| i.material).collect();
+    let live_mats: crate::det::HashSet<usize> = insts.iter().filter(|i| !i.cockpit && i.under == geometry::Under::Body && !body::parked(i, &frame)).map(|i| i.material).collect();
     let mats: Vec<_> = k.materials.iter().enumerate().filter(|(n, _)| live_mats.contains(n)).map(|(_, m)| m.clone()).collect();
     hints.paint = materials::paint_fallback(&mats, &hints);
     hints.damage_not_paint = materials::damage_not_paint(&mats, &hints);
@@ -389,7 +389,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
     // a dash backlight on an LED lights the surface the page sits on: not
     // something live in front of it (bmw_z4_gt3's INT_HR_SUB4 holds the
     // whole screen, and the page lost its backdrop and bar segments)
-    let live: std::collections::HashSet<String> = hints.leds.iter()
+    let live: crate::det::HashSet<String> = hints.leds.iter()
         .filter(|n| !led_plan.leds.iter().any(|l| &l.node == *n && matches!(l.what, leds::LedKind::Lights(..))))
         .cloned().collect();
     let disp_plan = display::prepare(&car, &k, &frame, &insts, &files, &id, &live, &bars);
@@ -493,7 +493,7 @@ pub fn physics_donor(donor_zip: &Path) -> Result<std::collections::BTreeMap<Stri
 /// setup and AI, without building the package (a library sweep).
 pub fn physics_dry_run(ac1: &Path, donor: &std::collections::BTreeMap<String, Vec<u8>>, content: Option<&Path>) -> Result<serde_json::Value> {
     let car = Car::open(ac1)?;
-    let ident = identity::identity(&car, None, &HashSet::new(), &Default::default());
+    let ident = identity::identity(&car, None, &HashSet::default(), &Default::default());
     let mut d = Files::default();
     for (k, v) in donor {
         d.put(k, v.clone());

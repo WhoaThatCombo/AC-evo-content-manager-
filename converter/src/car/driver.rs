@@ -50,7 +50,7 @@
 //! A failed stage leaves the donor's driver (the caller rolls the journal
 //! back).
 
-use std::collections::HashMap;
+use crate::det::HashMap;
 
 use anyhow::{anyhow, bail, Result};
 
@@ -269,8 +269,8 @@ struct Ac1 {
 
 impl Ac1 {
     fn joints(&self, over: &HashMap<String, M4>) -> HashMap<String, V3> {
-        let mut w: HashMap<String, M4> = HashMap::new();
-        let mut out = HashMap::new();
+        let mut w: HashMap<String, M4> = HashMap::default();
+        let mut out = HashMap::default();
         for (n, l, p) in &self.nodes {
             let l = over.get(n).copied().unwrap_or(*l);
             let m = match p.as_ref().and_then(|p| w.get(p)) {
@@ -401,7 +401,7 @@ fn read_anim(files: &Files, path: &str) -> Option<Vec<(String, Vec<M4>)>> {
 
 /// Driver slot -> its first animation path (actor f103.31).
 fn slot_paths(actor: &Msg) -> HashMap<u32, String> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let Some(car) = actor.sub(103) else { return out };
     let Some(da) = car.sub(31) else { return out };
     for f in &da.fields {
@@ -423,7 +423,7 @@ fn ksanim(car: &Car, name: &str) -> Option<Vec<crate::ac1::ksanim::Track>> {
 
 /// Frame `f` (fractional) of an AC1 clip as locals by node name.
 fn ac1_frame(tr: &[crate::ac1::ksanim::Track], f: f64) -> HashMap<String, M4> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for t in tr {
         if t.frames.is_empty() {
             continue;
@@ -494,7 +494,7 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
     let donor_steer = read_anim(files, &steer_path).ok_or_else(|| anyhow!("{steer_path} unreadable"))?;
     // the donor's seat: position frame 0, the steer clip's middle frame (grip)
     let parent: HashMap<String, String> = RIG.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-    let mut base_pose = Pose { local: HashMap::new(), parent: parent.clone() };
+    let mut base_pose = Pose { local: HashMap::default(), parent: parent.clone() };
     for (b, fr) in &donor_pos {
         if let Some(m) = fr.first() {
             base_pose.local.insert(b.clone(), *m);
@@ -532,7 +532,7 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
     // seat
     let jt0 = match &steer {
         Some(tr) => ac1.joints(&ac1_frame(tr, (tr.iter().map(|t| t.frames.len()).max().unwrap_or(1) - 1) as f64 / 2.0)),
-        None => ac1.joints(&HashMap::new()),
+        None => ac1.joints(&HashMap::default()),
     };
     let mut seat = base_pose.clone();
     solve_body(&mut seat, &jt0)?;
@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn two_bone_ik_reaches() {
         let parent: HashMap<String, String> = [("a", ""), ("b", "a"), ("c", "b")].iter().map(|(x, y)| (x.to_string(), y.to_string())).collect();
-        let mut p = Pose { local: HashMap::new(), parent };
+        let mut p = Pose { local: HashMap::default(), parent };
         p.local.insert("a".into(), frame::I4);
         p.local.insert("b".into(), frame::translation([0.3, 0.0, 0.0]));
         p.local.insert("c".into(), frame::translation([0.25, 0.0, 0.0]));

@@ -397,7 +397,7 @@ pub fn lathe(prof: &[(f64, f64)], seg: usize) -> Geo {
             let nrm = [na as f32, (nr * sn) as f32, (nr * cs) as f32];
             // along u (the circumference); w = -1 like the stock tyre
             let tan = [0.0, cs as f32, -sn as f32, -1.0];
-            g.verts.push(Vert { pos, nrm, uv: [s as f32 / seg as f32, (arc[j] / total) as f32], uv1: [0.0; 2], tan, bone: 0 });
+            g.verts.push(Vert { pos, nrm, uv: [s as f32 / seg as f32, (arc[j] / total) as f32], uv1: [0.0; 2], tan, bone: 0, pad: 0 });
         }
     }
     for s in 0..seg {

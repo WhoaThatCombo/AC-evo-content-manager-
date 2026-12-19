@@ -20,7 +20,7 @@
 
 use anyhow::Result;
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use crate::det::{HashMap, HashSet};
 use std::path::Path;
 
 use super::scan::Scan;

@@ -309,7 +309,7 @@ pub fn trace(cov: &[u8], w: usize, h: usize, up: usize, tol: f32) -> Vec<Vec<(f3
     }
     let f = |x: i64, y: i64| x >= 0 && y >= 0 && (x as usize) < fw && (y as usize) < fh && fill[y as usize * fw + x as usize];
     // directed edges, covered side on the left (y down): left of (dx, dy) is (dy, -dx)
-    let mut out_edges: std::collections::HashMap<(i64, i64), Vec<(i64, i64)>> = std::collections::HashMap::new();
+    let mut out_edges: crate::det::HashMap<(i64, i64), Vec<(i64, i64)>> = crate::det::HashMap::default();
     for y in 0..fh as i64 {
         for x in 0..fw as i64 {
             if !f(x, y) {

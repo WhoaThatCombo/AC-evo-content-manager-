@@ -7,7 +7,7 @@
 //! order the keys are asked for, which is deterministic for one input. 0 is
 //! never handed out (proto3 would drop it).
 
-use std::collections::HashMap;
+use crate::det::HashMap;
 
 pub struct Ids {
     track: String,
@@ -19,7 +19,7 @@ pub struct Ids {
 
 impl Ids {
     pub fn new(track: &str) -> Ids {
-        Ids { track: track.to_string(), used: HashMap::new(), given: HashMap::new() }
+        Ids { track: track.to_string(), used: HashMap::default(), given: HashMap::default() }
     }
 
     /// The id of entity `name` of kind `kind` (the same key always gets

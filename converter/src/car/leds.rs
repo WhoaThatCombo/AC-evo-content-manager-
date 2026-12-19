@@ -40,7 +40,8 @@
 //! is set past it, and a car without AC1 LEDs keeps none of the donor's
 //! rules (every group emptied).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det::{HashMap, HashSet};
 
 use anyhow::Result;
 
@@ -200,7 +201,7 @@ fn tex_info(k: &Kn5, name: &str) -> Option<([f32; 3], crate::io::texture::Image)
 /// light, black while off.
 pub fn screen_series(car: &Car, insts: &[Inst]) -> HashMap<String, (&'static str, f32)> {
     let all: HashSet<String> = insts.iter().map(|i| i.node.to_lowercase()).collect();
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for (n, rpm) in series_segments(car) {
         if all.contains(&n) {
             out.entry(n).or_insert(("rpm", rpm));
@@ -298,14 +299,14 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
         let v = |n: &str| m.prop(n).map_or(1.0, |p| p.value);
         v("ksDiffuse") < 0.02 && v("ksAmbient") < 0.02
     })).map(|i| i.node.to_lowercase()).collect();
-    let mut tex_cache: HashMap<String, Option<([f32; 3], crate::io::texture::Image)>> = HashMap::new();
-    let mut tex_raw: HashMap<String, Option<crate::io::texture::Image>> = HashMap::new();
+    let mut tex_cache: HashMap<String, Option<([f32; 3], crate::io::texture::Image)>> = HashMap::default();
+    let mut tex_raw: HashMap<String, Option<crate::io::texture::Image>> = HashMap::default();
     let di = car.ini("digital_instruments.ini");
     let num = |kv: &indexmap::IndexMap<String, String>, k: &str| kv.get(k).and_then(|v| crate::ac1::ini::num_of(v)).map(|v| v as f32);
     // (node, what, AC1 EMISSIVE (None: second method))
     let mut want: Vec<(String, LedKind, Option<[f32; 3]>)> = Vec::new();
     // RPM_SERIE segments (they may share an index, see below)
-    let mut series: HashSet<String> = HashSet::new();
+    let mut series: HashSet<String> = HashSet::default();
     let mut unmapped: BTreeMap<String, usize> = BTreeMap::new();
     let water_paged = water_segments(car);
     let mut n_drop = 0;
@@ -461,7 +462,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
         }
         b
     };
-    let mut extra: HashMap<String, Vec<(f32, [f32; 3])>> = HashMap::new();
+    let mut extra: HashMap<String, Vec<(f32, [f32; 3])>> = HashMap::default();
     let overlays: Vec<(String, f32)> = want.iter().filter_map(|(n, w, e)| match (w, e) {
         (LedKind::Rpm(r, _), None) => Some((n.clone(), *r)),
         _ => None,
@@ -492,7 +493,7 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], files: &Files, id: &str, hint
     // theirs, an rpm series shares the rest - consecutive segments light
     // together (ks_lamborghini_sesto_elemento: 55 bar segments listed
     // before its 8 LED_n took every index, the shift lights were left out)
-    let mut leader: HashMap<String, String> = HashMap::new();
+    let mut leader: HashMap<String, String> = HashMap::default();
     {
         let usable = |n: &str| nodes.get(n).is_some_and(|x| x.0);
         let singles = want.iter().filter(|w| !series.contains(&w.0) && usable(&w.0)).count();
@@ -696,7 +697,7 @@ fn instance(led: usize, value: f32, colour: [f32; 3], blink: Option<f32>, intens
 pub fn led_system(tmpl: &Msg, p: &LedPlan) -> Msg {
     let lim = p.limiter.max(1000.0);
     let mut groups: BTreeMap<u32, Vec<Msg>> = BTreeMap::new();
-    let mut done: HashSet<usize> = HashSet::new();
+    let mut done: HashSet<usize> = HashSet::default();
     // (segments sharing an index: one set of rules)
     for l in p.leds.iter().filter(|l| done.insert(l.index)) {
         match l.what {

@@ -17,7 +17,8 @@
 //! conversions of one AC1 car under different ids never collide in FMOD.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -74,7 +75,7 @@ pub fn open_source(car_dir: &Path) -> Result<Source> {
             }
         };
         drop(data);
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         let mut paths = Vec::new();
         for (k, v) in &guids {
             if ac1.bank.events.contains_key(k) {
@@ -231,7 +232,7 @@ struct Game {
 
 fn game(content: &Path) -> Result<Arc<Game>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Game>>>> = OnceLock::new();
-    let m = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let m = CACHE.get_or_init(|| Mutex::new(HashMap::default()));
     let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(x) = g.get(content) {
         return Ok(x.clone());
@@ -239,9 +240,9 @@ fn game(content: &Path) -> Result<Arc<Game>> {
     let src = mkfmod::Src::open(content)?;
     let params = mkfmod::game_params(&src)?;
     let strings = br::strings(&src.bank("master_bank.strings.bank")?)?;
-    let mut by_name = HashMap::new();
-    let mut bus = HashMap::new();
-    let mut banks: HashMap<&str, Bank> = HashMap::new();
+    let mut by_name = HashMap::default();
+    let mut bus = HashMap::default();
+    let mut banks: HashMap<&str, Bank> = HashMap::default();
     for (role, bank, path, _) in mkfmod::ROLES {
         if !banks.contains_key(bank) {
             banks.insert(bank, br::read_meta(&src.bank(&format!("{bank}.bank"))?)?);
@@ -763,7 +764,7 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
     let mut level_note = String::from("level: not measured");
     let mut horn_note = String::new();
     // dB on the merged AC1 limiter of each engine event (<= 0)
-    let mut lim_trim: HashMap<Role, f32> = HashMap::new();
+    let mut lim_trim: HashMap<Role, f32> = HashMap::default();
     if game_dir.join("fmodstudio.dll").is_file() {
         for round in 0..3 {
             let b = pass(&src_bank, &gm, o, &cd, &gains, &lim_trim, None)?;
@@ -844,7 +845,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     let a = &src_bank.ac1;
     let mut notes: Vec<String> = Vec::new();
     // AC1 events by leaf name
-    let mut by_leaf: HashMap<String, Guid> = HashMap::new();
+    let mut by_leaf: HashMap<String, Guid> = HashMap::default();
     for (p, g) in &src_bank.paths {
         by_leaf.entry(p.rsplit('/').next().unwrap_or("").to_lowercase()).or_insert(*g);
     }
@@ -877,7 +878,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         None => bus_off("engine_int"),
     };
     // AC1 parameter -> game parameter
-    let mut pmap: HashMap<Guid, Guid> = HashMap::new();
+    let mut pmap: HashMap<Guid, Guid> = HashMap::default();
     for p in a.bank.params.values() {
         if let Some(n) = evo_name(p) {
             match gm.by_name.get(n) {
@@ -901,7 +902,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     // (Kunos' sheets span 0 .. 350), the game the driven wheels' spin in rad/s (FMOD range 0 .. 300), so
     // AC1 = game x 3.6 r (read as km/h, the R8's transmission whine, autopitched on it, played 2.1 semitones flat).
     let plain = pmap.clone();
-    let mut follow: HashMap<Guid, (Guid, f32)> = HashMap::new(); // follower -> (game parameter, game units per AC1 unit)
+    let mut follow: HashMap<Guid, (Guid, f32)> = HashMap::default(); // follower -> (game parameter, game units per AC1 unit)
     for p in a.bank.params.values() {
         let Some(gp) = pmap.get(&p.id).copied() else { continue };
         let speed = a.seek.get(&p.id).and_then(|sk| sk.data.get(4..8)).map(|b| f32::from_le_bytes(b.try_into().unwrap())).unwrap_or(0.0);
@@ -924,7 +925,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     };
     let mut out = Bank { id: seeded(&o.car_id, "bank", &a.bank.id), maps: a.bank.maps.clone(), ..Default::default() };
     let mut out_params: BTreeMap<Guid, ParamDef> = BTreeMap::new();
-    let mut out_curve_param: HashMap<Guid, Guid> = HashMap::new();
+    let mut out_curve_param: HashMap<Guid, Guid> = HashMap::default();
     let mut events: Vec<(Guid, String, String)> = Vec::new();
     let mut built: Vec<(Role, String)> = Vec::new();
     let keep: BTreeSet<Guid> = gm.params.params.keys().copied().chain(gm.bus.values().copied()).collect();
@@ -1590,7 +1591,7 @@ impl Work<'_> {
         let tag = format!("copy:{i}");
         let nid = |g: &Guid| seeded(car, &tag, g);
         let mut todo = vec![i];
-        let mut map: HashMap<Guid, Guid> = HashMap::new();
+        let mut map: HashMap<Guid, Guid> = HashMap::default();
         while let Some(x) = todo.pop() {
             if map.contains_key(&x) {
                 continue;

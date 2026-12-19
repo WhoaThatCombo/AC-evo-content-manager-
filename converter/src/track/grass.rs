@@ -48,7 +48,7 @@
 //! - seeds: SplitMix64 of FNV-1a of (track id, cell); deterministic.
 
 use rayon::prelude::*;
-use std::collections::HashSet;
+use crate::det::HashSet;
 
 use super::classes::Kind;
 use super::csptrees::{fnv, splitmix, uniform};
@@ -499,12 +499,12 @@ pub fn build(inp: &Inputs) -> Carpet {
     let mut used: Vec<u32> = shown_info.iter().map(|c| c.0).collect();
     used.sort();
     used.dedup();
-    let masks: std::collections::HashMap<u32, BareMask> = used.par_iter().filter_map(|&g| bare_mask(scan, g as usize).map(|(m, l)| (g, m, l))).collect::<Vec<_>>()
+    let masks: crate::det::HashMap<u32, BareMask> = used.par_iter().filter_map(|&g| bare_mask(scan, g as usize).map(|(m, l)| (g, m, l))).collect::<Vec<_>>()
         .into_iter().map(|(g, m, l)| { out.report.push(l); (g, m) }).collect();
     let bare_mat: Vec<bool> = (0..scan.materials.len()).map(|g| bare_kind(classes[g].kind)).collect();
     let skipped = std::sync::atomic::AtomicUsize::new(0);
     // per material: tufts kept off (bare class, bare mask layer)
-    let skip_by: std::sync::Mutex<std::collections::HashMap<u32, [usize; 2]>> = Default::default();
+    let skip_by: std::sync::Mutex<crate::det::HashMap<u32, [usize; 2]>> = Default::default();
     // ---- seed
     let seed0 = fnv(inp.track_id);
     let rows: Vec<Vec<(usize, Inst, f32)>> = (0..nz).into_par_iter().map(|j| {

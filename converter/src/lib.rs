@@ -24,6 +24,7 @@ pub mod ac1 {
 }
 pub mod batch;
 pub mod car;
+pub mod det;
 pub mod donor;
 pub mod files;
 pub mod ids;

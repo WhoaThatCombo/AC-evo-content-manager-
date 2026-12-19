@@ -3,7 +3,7 @@
 //! AC1 Custom Shaders Patch config, uniform mask textures, per-section edits
 //! of an encoded `.mesh`, camera / emitter angles.
 
-use std::collections::HashMap;
+use crate::det::HashMap;
 
 use crate::ac1::car::Car;
 use crate::files::Files;
@@ -242,7 +242,7 @@ pub fn set_stream(lod: &mut Msg, f: u32, v: &[f32]) {
 
 /// Section name -> (min, max) of its LOD0 vertices, for a mesh in `files`.
 pub fn section_bounds(files: &Files, mesh: &str) -> HashMap<String, ([f32; 3], [f32; 3])> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let Some(top) = files.get(mesh).and_then(|b| Msg::parse(b).ok()) else { return out };
     let Some(lod) = top.subs(5).into_iter().next() else { return out };
     let pos = stream(&lod, 5);

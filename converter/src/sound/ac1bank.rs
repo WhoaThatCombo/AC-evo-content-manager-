@@ -13,7 +13,8 @@
 //! * the event bus list (2.03 EVTB) is rebuilt from the bus graph.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use crate::det::HashMap;
 
 use super::bankread::{self as br, Bank, Bus, Curve, Ctrl, Effect, Event, Inst, Instrument, Layout, Marker, Modu, Node, PVal, Param, Prop, Timeline,
     Tran, R};
@@ -261,7 +262,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
     // ---- timelines: TLNB {guid, guid event, [guid u32 u32], [guid u32 start u32 length], [u32 code],
     //      [guid u32 position str name], [..]} (the first list: non-timelocked instruments); TRNB {guid, guid destination, u32 start,
     //      u32 end, [guid parameter, f32 min, f32 max], u32, u32, f32 probability, u32, u8}
-    let mut tl_event: HashMap<Guid, Guid> = HashMap::new();
+    let mut tl_event: HashMap<Guid, Guid> = HashMap::default();
     for it in items(proj, b"TLNS") {
         let mut r = R::new(chunk(it, b"TLNB")?);
         let id = r.guid()?;
@@ -306,7 +307,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
     }
     // ---- parameters: PRMB {guid, u8 flags, u32 type (0 game, 1 distance, 2 cone angle, 4 direction ...),
     //      str name, f32 min, f32 max, f32 initial, f32 velocity, f32 seek speed, [guid], u8}
-    let mut seek = HashMap::new();
+    let mut seek = HashMap::default();
     for it in items(proj, b"PRMS") {
         let mut r = R::new(chunk(it, b"PRMB")?);
         let id = r.guid()?;
@@ -327,8 +328,8 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         bk.params.insert(id, Param { id, flags, ptype, name, min, max, init, labels: Vec::new(), props: br::prps(it)? });
     }
     // ---- parameter layouts: PMLB {guid layout (= parameter), guid parameter, guid event, [guid instrument, f32 start, f32 length]}
-    let mut placed: HashMap<Guid, (Guid, f32, f32)> = HashMap::new();
-    let mut event_insts: HashMap<Guid, Vec<Guid>> = HashMap::new();
+    let mut placed: HashMap<Guid, (Guid, f32, f32)> = HashMap::default();
+    let mut event_insts: HashMap<Guid, Vec<Guid>> = HashMap::default();
     for it in items(proj, b"PMLS") {
         let mut r = R::new(chunk(it, b"PMLB")?);
         let id = r.guid()?;
@@ -348,7 +349,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         }
     }
     // ---- automation: CTRL {guid, guid target, guid parameter, guid curve, u32 property}
-    let mut curve_param = HashMap::new();
+    let mut curve_param = HashMap::default();
     for it in items(proj, b"CTRS") {
         if let Node::Chunk(_, b) = it {
             let mut r = R::new(b);
@@ -414,7 +415,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         bk.instruments.insert(id, Instrument::Scatter { id, poly, total, tmin, tmax, steal: steal.clamp(2, 3), rate, sound, inst: i });
     }
     // sheet placement -> the first trigger term
-    let mut cond = HashMap::new();
+    let mut cond = HashMap::default();
     for ins in bk.instruments.values_mut() {
         let id = ins.id();
         let i = match ins {
@@ -570,7 +571,7 @@ fn fold_base_volume(bk: &mut Bank) {
             }
         }
     }
-    let mut done = std::collections::HashSet::new();
+    let mut done = crate::det::HashSet::default();
     for (c, map, v, bus) in edits {
         // (a curve shared by several instruments is folded once)
         if !done.insert(c) {

@@ -110,7 +110,7 @@ pub fn eye(car: &Car, f: &Frame, body: ([f32; 3], [f32; 3])) -> Cams {
 fn ac1_head(car: &Car, f: &Frame) -> Option<[f64; 3]> {
     let p = crate::ac1::car::find_ci(&car.dir, "driver_base_pos.knh")?;
     let k = crate::ac1::knh::parse(&std::fs::read(p).ok()?).ok()?;
-    let mut w: std::collections::HashMap<String, frame::M4> = std::collections::HashMap::new();
+    let mut w: crate::det::HashMap<String, frame::M4> = crate::det::HashMap::default();
     for (n, l, par) in k.flat() {
         let m = match par.as_ref().and_then(|p| w.get(p)) {
             Some(pw) => frame::mul(&l, pw),

@@ -42,7 +42,7 @@
 //!   [`LIFT`] is the one place to change that.
 
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use crate::det::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::ac1::ai::{self, AiLine};
@@ -515,7 +515,7 @@ impl<'s> Scan<'s> {
             v.into_iter().next()
         });
         let mut textures: Vec<TexRef> = Vec::new();
-        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::default();
         for (mi, m) in models.iter_mut().enumerate() {
             let stem = m.file.rsplit_once('.').map(|x| x.0).unwrap_or(&m.file).to_string();
             for (ti, t) in m.textures.iter().enumerate() {
@@ -544,7 +544,7 @@ impl<'s> Scan<'s> {
         // ---- materials: one global entry per (name, content)
         let mut materials: Vec<MatRef> = Vec::new();
         let mut mat_sig: Vec<u64> = Vec::new();
-        let mut mat_names: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut mat_names: HashMap<String, Vec<usize>> = HashMap::default();
         for mi in 0..models.len() {
             let stem = models[mi].file.rsplit_once('.').map(|x| x.0).unwrap_or(&models[mi].file).to_string();
             let mut glob = Vec::new();
@@ -591,7 +591,7 @@ impl<'s> Scan<'s> {
                     }
                 }
             }
-            let mut data = HashMap::new();
+            let mut data = HashMap::default();
             if let Ok(rd) = std::fs::read_dir(&l.data_dir) {
                 for e in rd.flatten() {
                     let p = e.path();
@@ -621,8 +621,8 @@ impl<'s> Scan<'s> {
         let globals = surfaces_of(&ini::parse(&global_ini), true);
         // ---- placed meshes and dummies
         let mut meshes: Vec<MeshInst> = Vec::new();
-        let mut placed: HashMap<(String, [u32; 6]), Vec<usize>> = HashMap::new();
-        let mut unknown_keys: HashMap<String, usize> = HashMap::new();
+        let mut placed: HashMap<(String, [u32; 6]), Vec<usize>> = HashMap::default();
+        let mut unknown_keys: HashMap<String, usize> = HashMap::default();
         for (li, l) in src.layouts.iter().enumerate() {
             for mref in &l.models {
                 let Some(mi) = models.iter().position(|m| m.file.eq_ignore_ascii_case(&mref.file)) else { continue };

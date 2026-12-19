@@ -12,7 +12,8 @@
 //! - brake / hub parts stay at their wheel (a bone under HUB/SUSP whose
 //!   origin is far from the wheel swings round it when steering).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det::{HashMap, HashSet};
 
 use crate::io::pb::{Msg, Val};
 
@@ -104,7 +105,7 @@ fn geometry_under(m: &Mesh) -> HashMap<String, usize> {
             own[b] += 1;
         }
     }
-    let mut out: HashMap<String, usize> = HashMap::new();
+    let mut out: HashMap<String, usize> = HashMap::default();
     for i in 0..m.names.len() {
         let mut j = Some(i);
         let mut g = 0;
@@ -172,7 +173,7 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, id: &str) -> Found {
     }
     let ext = body.iter().find(|(p, _)| p.ends_with("exterior.mesh")).map(|x| &x.1);
     let under: HashMap<String, usize> = {
-        let mut u = HashMap::new();
+        let mut u = HashMap::default();
         for (_, m) in &body {
             for (k, v) in geometry_under(m) {
                 *u.entry(k).or_insert(0) += v;

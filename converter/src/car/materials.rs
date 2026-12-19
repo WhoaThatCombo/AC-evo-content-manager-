@@ -32,7 +32,7 @@
 //!   Basecolor alpha 0.24..0.72).
 
 use anyhow::{anyhow, Result};
-use std::collections::{HashMap, HashSet};
+use crate::det::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ac1::kn5::{Kn5, Material};
@@ -130,7 +130,7 @@ fn re(p: &str) -> regex::Regex {
 impl Hints {
     pub fn from_data(lights: &crate::ac1::ini::Ini, mirrors: &crate::ac1::ini::Ini, skin_textures: HashSet<String>) -> Hints {
         let dash = re(r"(?i)(needle|arrow|gauge|dash|cockpit|display|digit|led|rpm|speedo|lcd|interior|int_)");
-        let mut lamps = HashSet::new();
+        let mut lamps = HashSet::default();
         for (sec, kv) in lights.sections.iter() {
             if !(sec.starts_with("LIGHT_") || sec.starts_with("BRAKE_")) {
                 continue;
@@ -160,7 +160,7 @@ pub fn paint_fallback(mats: &[Material], h: &Hints) -> HashSet<String> {
         m.shader.to_lowercase().contains("damage_dirt") || (h.skin_textures.contains(&tex) && body.is_match(&m.name.to_lowercase()))
     });
     if usual {
-        return HashSet::new();
+        return HashSet::default();
     }
     let not_body = re(r"(int_|interior|cockpit|glass|window|tyre|tire|rim|wheel|disc|light|lamp|driver|helmet|suit|glove|decal|number|logo)");
     let named = re(r"(paint|livery|carpaint|bodywork|body|coach)");
@@ -193,7 +193,7 @@ pub fn damage_not_paint(mats: &[Material], h: &Hints) -> HashSet<String> {
         h.skin_textures.contains(&tex) || body.is_match(&m.name.to_lowercase())
     };
     if !dd.iter().any(|m| paint(m)) {
-        return HashSet::new();
+        return HashSet::default();
     }
     dd.into_iter().filter(|m| !paint(m)).map(|m| m.name.to_lowercase()).collect()
 }
@@ -582,7 +582,7 @@ impl<'a> Tex<'a> {
         let by_name = k.textures.iter().enumerate().filter(|(_, t)| t.active).map(|(i, t)| (t.name.to_lowercase(), i)).collect();
         let lim = std::env::var("ACECONV_TEXMAX").ok().and_then(|v| v.parse().ok()).unwrap_or(4096u32);
         Tex {
-            k, by_name, base: format!("content\\cars\\{id}"), done: HashMap::new(), used_names: HashSet::new(), means: HashMap::new(), means_under: HashMap::new(), cover: HashMap::new(),
+            k, by_name, base: format!("content\\cars\\{id}"), done: HashMap::default(), used_names: HashSet::default(), means: HashMap::default(), means_under: HashMap::default(), cover: HashMap::default(),
             max_color: lim.min(4096), max_other: lim.min(2048), default_skin: None, count: 0, bytes: 0, notes: Vec::new(),
         }
     }
@@ -1132,7 +1132,7 @@ impl Templates {
             let p = format!("content\\cars\\{id}\\materials\\{name}");
             crate::donor::plain(files.get(&p).ok_or_else(|| anyhow!("donor has no {p}"))?)
         };
-        let mut rim = HashMap::new();
+        let mut rim = HashMap::default();
         for (slot, f) in [(RimSlot::Rim, "EXT_RIM"), (RimSlot::Decal, "EXT_RIM_DECAL"), (RimSlot::Blur, "EXT_RIM_BLUR"), (RimSlot::BlurStatic, "EXT_RIM_BLUR_STATIC"), (RimSlot::DecalBlur, "EXT_RIM_DECAL_BLUR")] {
             rim.insert(slot, plain(&format!("{f}.material"))?);
         }

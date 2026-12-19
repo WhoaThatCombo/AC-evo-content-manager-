@@ -1,7 +1,7 @@
 //! The FMOD Studio project object graph (metadata\**\*.xml), the bank writer's input.
 
 use anyhow::{anyhow, Context, Result};
-use std::collections::HashMap;
+use crate::det::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::studioxml::parse as vp;
@@ -108,7 +108,7 @@ pub struct Project {
 
 impl Project {
     pub fn load(dir: &Path) -> Result<Project> {
-        let mut objs = HashMap::new();
+        let mut objs = HashMap::default();
         let meta = dir.join("metadata");
         let mut files = Vec::new();
         walk(&meta, &mut files)?;

@@ -157,7 +157,7 @@ pub fn encode(p: &Preset) -> Result<Vec<u8>> {
 use super::ai::Line;
 use super::classes::Kind;
 use super::ground::Ground;
-use std::collections::{HashMap, HashSet};
+use crate::det::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -237,7 +237,7 @@ const BLOCK: f32 = 8.0;
 const REACH: f32 = 40.0;
 
 fn line_mask(lines: &[&Line]) -> HashSet<(i32, i32)> {
-    let mut m = HashSet::new();
+    let mut m = HashSet::default();
     let r = (REACH / BLOCK).ceil() as i32;
     for l in lines {
         let mut last: Option<[f32; 3]> = None;
@@ -330,7 +330,7 @@ pub fn build(g: &Ground, kinds: &[Kind], lines: &[&Line], frame: &Frame) -> (Pre
     let mn = frame.min();
     let cell = frame.cell();
     let ncell = (TILES as usize * CELLS) as i64;
-    let mut tiles: HashMap<u32, Buf> = HashMap::new();
+    let mut tiles: HashMap<u32, Buf> = HashMap::default();
     let class_of = |s: u16| match kinds.get(s as usize).copied().unwrap_or(Kind::Road) {
         Kind::Road => ROAD,
         Kind::Kerb | Kind::FlatKerb => KERB,
@@ -343,7 +343,7 @@ pub fn build(g: &Ground, kinds: &[Kind], lines: &[&Line], frame: &Frame) -> (Pre
     const COARSE: f32 = 2.0;
     const VERGE_M: f32 = 12.0;
     let r = (VERGE_M / COARSE).ceil() as i32;
-    let mut road_coarse: HashSet<(i32, i32)> = HashSet::new();
+    let mut road_coarse: HashSet<(i32, i32)> = HashSet::default();
     for t in g.triangles() {
         let c = class_of(t.surface);
         if c == EMPTY || c == VERGE {
@@ -356,7 +356,7 @@ pub fn build(g: &Ground, kinds: &[Kind], lines: &[&Line], frame: &Frame) -> (Pre
             road_coarse.insert(((x / COARSE).floor() as i32, (z / COARSE).floor() as i32));
         });
     }
-    let mut near: HashSet<(i32, i32)> = HashSet::with_capacity(road_coarse.len() * 4);
+    let mut near: HashSet<(i32, i32)> = HashSet::with_capacity_and_hasher(road_coarse.len() * 4, Default::default());
     for &(x, z) in &road_coarse {
         for dz in -r..=r {
             for dx in -r..=r {
@@ -415,7 +415,7 @@ pub fn build(g: &Ground, kinds: &[Kind], lines: &[&Line], frame: &Frame) -> (Pre
     }
     // line samples in an 8 m hash
     const HB: f32 = 8.0;
-    let mut hash: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+    let mut hash: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
     for (i, s) in line.samples.iter().enumerate() {
         hash.entry(((s.pos[0] / HB).floor() as i32, (s.pos[2] / HB).floor() as i32)).or_default().push(i as u32);
     }

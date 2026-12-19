@@ -32,7 +32,8 @@
 //!   points upright and facing along the nearest line.
 
 use anyhow::Result;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det::HashSet;
 use std::path::Path;
 
 pub mod batches;
@@ -74,7 +75,7 @@ impl Report {
 pub struct Game {
     paths: HashSet<String>,
     pkg: Pkg,
-    idx: std::collections::HashMap<String, usize>,
+    idx: crate::det::HashMap<String, usize>,
 }
 
 impl Game {
@@ -272,7 +273,7 @@ fn check_mesh_lighting(name: &str, b: &[u8], r: &mut Report) -> usize {
             let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             (l.is_finite() && l > 1e-20).then(|| [n[0] / l, n[1] / l, n[2] / l])
         };
-        let mut seen: std::collections::HashMap<(String, [(i64, i64, i64); 3]), (bool, Option<[f32; 3]>)> = std::collections::HashMap::new();
+        let mut seen: crate::det::HashMap<(String, [(i64, i64, i64); 3]), (bool, Option<[f32; 3]>)> = crate::det::HashMap::default();
         for s in body.subs(4) {
             let mat = s.str(4).unwrap_or_default();
             let (start, count) = (s.varint(2).unwrap_or(0) as usize, s.varint(3).unwrap_or(0) as usize);
@@ -332,7 +333,7 @@ pub fn track_lighting(dir: &Path) -> Result<Report> {
 
 /// SMesh entity f13 xz box against the mesh bounds (plain translation only).
 fn check_smesh_boxes(files: &BTreeMap<String, Vec<u8>>, r: &mut Report) {
-    let by_low: std::collections::HashMap<String, &Vec<u8>> = files.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+    let by_low: crate::det::HashMap<String, &Vec<u8>> = files.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
     for (k, b) in files.iter().filter(|(k, _)| k.to_lowercase().ends_with(".scene")) {
         for e in entities(b) {
             if entity_kind(&e).as_deref() != Some("SMesh") {
@@ -432,7 +433,7 @@ fn check_probes(scene: &[u8], files: &BTreeMap<String, Vec<u8>>, r: &mut Report)
 /// Resolve references; `own` = (lower-case path) -> exists in the output.
 fn check_refs(files: &BTreeMap<String, Vec<u8>>, own_prefix: &str, game: &Game, r: &mut Report) {
     let own: HashSet<String> = files.keys().map(|k| k.to_lowercase()).collect();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::default();
     for (name, b) in files {
         let low = name.to_lowercase();
         if low.ends_with(".texturemips") || low.ends_with(".bank") || low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".html") || low.ends_with(".json") || low.ends_with(".ttf") || low.ends_with(".otf") || low.ends_with(".dynamictrackpresetcompressed") {
@@ -517,7 +518,7 @@ pub fn car(kspkg: &Path, game: &Game) -> Result<Report> {
     check_brand(&files, &id, game, &mut r);
     // batch names / shaders the car renderer looks up (validate::batches)
     {
-        let low: std::collections::HashMap<String, &Vec<u8>> = files.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+        let low: crate::det::HashMap<String, &Vec<u8>> = files.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
         let get = |p: &str| low.get(&p.to_lowercase()).map(|v| (*v).clone()).or_else(|| game.read(p));
         let own: Vec<String> = files.keys().cloned().collect();
         batches::check(&id, &own, &get, &mut r);
@@ -582,7 +583,7 @@ pub fn car(kspkg: &Path, game: &Game) -> Result<Report> {
 /// are present.
 fn check_brand(files: &BTreeMap<String, Vec<u8>>, id: &str, game: &Game, r: &mut Report) {
     use crate::car::brand::{loc_rows, ui_id, ui_loc_key, Brands};
-    let low: std::collections::HashMap<String, &Vec<u8>> = files.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+    let low: crate::det::HashMap<String, &Vec<u8>> = files.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
     let base = format!("content\\cars\\{id}\\").to_lowercase();
     let Some(mc) = low.get(&format!("{base}{id}.moddedcarcontent")) else {
         return r.err(format!("brand: no {id}.moddedcarcontent"));
@@ -808,7 +809,7 @@ pub fn track(dir: &Path, id: &str, game: &Game) -> Result<Report> {
             r.err("track_decl.json has no container rows".into());
         }
         let tv_re = regex::Regex::new(r"(?i)^tv\d+_cameras").unwrap();
-        let mut any_row: HashSet<String> = HashSet::new();
+        let mut any_row: HashSet<String> = HashSet::default();
         // containers listed by a Race row (f5 is_instant_race) / a Hotstint row (f7 is_hot_stint)
         let (mut race, mut hotstint): (HashSet<String>, HashSet<String>) = Default::default();
         let mut race_rows = 0;

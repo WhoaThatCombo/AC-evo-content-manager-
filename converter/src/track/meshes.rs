@@ -52,7 +52,8 @@
 
 use anyhow::Result;
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det::{HashMap, HashSet};
 use std::path::Path;
 
 use super::classes::{surface_kind, Kind};
@@ -277,9 +278,9 @@ pub fn plan_except(scan: &Scan, variants: &[u16], dropped: &[bool]) -> Plan {
     // keep one triangle on a two-sided material, drop the rest; otherwise
     // push every copy about 1 cm along its own normal (opposite windings
     // part), at a distance where it lands on no other triangle
-    let mut fates: HashMap<usize, Vec<Fate>> = HashMap::new();
+    let mut fates: HashMap<usize, Vec<Fate>> = HashMap::default();
     let (mut merged, mut pushed, mut retries) = (0usize, 0usize, 0usize);
-    let mut cache = InstCache { scan, map: HashMap::new() };
+    let mut cache = InstCache { scan, map: HashMap::default() };
     let mut i = 0;
     while i < keys.len() {
         let mut j = i + 1;
@@ -352,7 +353,7 @@ pub fn plan_except(scan: &Scan, variants: &[u16], dropped: &[bool]) -> Plan {
     drop(keys);
     // ---- groups
     let mut groups: BTreeMap<GroupKey, Vec<(usize, Vec<u32>)>> = BTreeMap::new();
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     let mut backdrops = 0;
     for (mi, m) in scan.meshes.iter().enumerate() {
         if skip[mi] {
@@ -641,7 +642,7 @@ pub fn write(scan: &Scan, plan: &Plan, id: &str, out: &Path, material_path: &dyn
     std::fs::create_dir_all(out.join("static_mesh").join("physics"))?;
     let kinds: Vec<Kind> = scan.surfaces.iter().map(surface_kind).collect();
     let mut written = Vec::new();
-    let mut names: HashSet<String> = HashSet::new();
+    let mut names: HashSet<String> = HashSet::default();
     let mut fixed_normals = 0;
     let mut lod_levels = 0;
     for (key, members) in &plan.groups {

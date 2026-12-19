@@ -16,7 +16,8 @@
 //! the output is the same on every run.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::bankread::{self as br, Bank, Effect, Instrument, PVal, Prop};
@@ -987,7 +988,7 @@ impl<'a> Gen<'a> {
         let mut top: Vec<(Guid, Guid)> = bk.instruments.values().filter(|i| busset.contains(&i.inst().bus)).map(|i| (i.id(), i.inst().bus)).collect();
         top.sort();
         // formats: writer's inference per event bus
-        let mut ifmt: HashMap<Guid, u32> = HashMap::new();
+        let mut ifmt: HashMap<Guid, u32> = HashMap::default();
         for (i, b) in &top {
             let f = bk.instruments[i].inst().fmt;
             let e = ifmt.entry(*b).or_insert(2);
@@ -1076,7 +1077,7 @@ impl<'a> Gen<'a> {
             v
         });
         let mut marker_tracks = Vec::new();
-        let mut mt_of: HashMap<Guid, Guid> = HashMap::new();
+        let mut mt_of: HashMap<Guid, Guid> = HashMap::default();
         for (k, m) in order.iter().enumerate() {
             let t = dg(&format!("markertrack:{ev_id}:{k}"));
             marker_tracks.push(t);
@@ -1088,7 +1089,7 @@ impl<'a> Gen<'a> {
             marker_tracks.push(t);
             objs.push(X::new("MarkerTrack", t));
         }
-        let mut loop_x: HashMap<Guid, X> = HashMap::new();
+        let mut loop_x: HashMap<Guid, X> = HashMap::default();
         for m in &tl.markers {
             if m.len > 0 {
                 loop_x.insert(m.id, X::new("LoopRegion", m.id).p("position", fd(secs(m.pos))).p("length", fd(secs(m.len))));
@@ -1334,7 +1335,7 @@ impl<'a> Gen<'a> {
         // VCAs on them
         let vcas: BTreeSet<Guid> = inc.iter().filter_map(|b| mb.buses.get(b)).flat_map(|b| b.vcas.iter().copied()).collect();
         // snapshots whose targets are all in the included mixer
-        let mut owned: HashSet<Guid> = HashSet::new();
+        let mut owned: HashSet<Guid> = HashSet::default();
         for b in &inc {
             if let Some(bus) = mb.buses.get(b) {
                 owned.insert(*b);
@@ -1343,7 +1344,7 @@ impl<'a> Gen<'a> {
         }
         let snaps: Vec<&br::Snap> = mb.snaps.values().filter(|s| s.props.iter().all(|p| owned.contains(&p.1))).collect();
         // formats: inputs = event feeds + child buses
-        let mut feeds: HashMap<Guid, u32> = HashMap::new();
+        let mut feeds: HashMap<Guid, u32> = HashMap::default();
         for (b, f) in &self.feeds {
             let e = feeds.entry(*b).or_insert(2);
             *e = wider(*e, *f);
@@ -1801,7 +1802,7 @@ fn platform_51(bk: &mut Bank) -> bool {
 /// Also: curve id -> driving parameter from every layout.
 fn scan_params(src: &Src, banks: &[String], notes: &mut Vec<String>) -> Result<(BTreeMap<Guid, ParamDef>, HashMap<Guid, Guid>)> {
     let mut out: BTreeMap<Guid, ParamDef> = BTreeMap::new();
-    let mut cp = HashMap::new();
+    let mut cp = HashMap::default();
     for name in banks {
         let data = src.bank(name)?;
         if name.to_lowercase().ends_with(".strings.bank") {
@@ -1871,14 +1872,14 @@ pub fn generate(src: &Src, events: &[(String, String, String, String)], game: Op
         bank: master.id,
     };
     // the DSP plugins the events may use (parameter names for Studio)
-    let mut plugins: HashMap<String, Vec<(i32, String, i32, String)>> = HashMap::new();
+    let mut plugins: HashMap<String, Vec<(i32, String, i32, String)>> = HashMap::default();
     if let Some(p) = game.and_then(|g| plugin_params(&g.join("fmod_distance_filter.dll"))) {
         plugins.insert("FMOD Distance Filter".into(), p);
     }
     let mut gn = Gen { params: &params, names: &names, plugins, files: BTreeMap::new(), assets: BTreeMap::new(), audio: BTreeMap::new(),
         asset_dirs: BTreeSet::new(), feeds: Vec::new(), notes, curve_param, params_used: BTreeSet::new(), off_sheet_fades: 0, ids, bank_name: "master_bank_template".into(),
         folders: BTreeMap::new() };
-    let mut banks: HashMap<String, Bank> = HashMap::new();
+    let mut banks: HashMap<String, Bank> = HashMap::default();
     let mut evs_out = Vec::new();
     for (bank, path, name, dir) in events {
         if !banks.contains_key(bank) {
@@ -1959,7 +1960,7 @@ pub fn generate_foreign(src: &Src, gp: &GameParams, f: &Foreign, game: Option<&P
         encoding: dg("encodingsetting"),
         bank: f.bank_id,
     };
-    let mut plugins: HashMap<String, Vec<(i32, String, i32, String)>> = HashMap::new();
+    let mut plugins: HashMap<String, Vec<(i32, String, i32, String)>> = HashMap::default();
     if let Some(p) = game.and_then(|g| plugin_params(&g.join("fmod_distance_filter.dll"))) {
         plugins.insert("FMOD Distance Filter".into(), p);
     }

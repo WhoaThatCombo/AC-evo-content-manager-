@@ -26,7 +26,7 @@
 
 use anyhow::{Context, Result};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use crate::det::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::bvh::Bvh;
@@ -207,7 +207,7 @@ pub fn run(inp: &Inputs, sw: Switches, scene: &mut super::scene::SceneBuilder, g
     let t0 = std::time::Instant::now();
     // ---- palette of material albedos
     let mut palette: Vec<[f32; 3]> = Vec::new();
-    let mut pal_of: HashMap<String, (u32, MatInfo)> = HashMap::new();
+    let mut pal_of: HashMap<String, (u32, MatInfo)> = HashMap::default();
     let mut keys: Vec<&String> = inp.materials.keys().collect();
     keys.sort();
     for k in keys {
@@ -216,7 +216,7 @@ pub fn run(inp: &Inputs, sw: Switches, scene: &mut super::scene::SceneBuilder, g
         palette.push(m.albedo);
     }
     // extra occluders share one palette entry per albedo
-    let mut by_albedo: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut by_albedo: HashMap<[u32; 3], u32> = HashMap::default();
     let mut entry = |a: [f32; 3], palette: &mut Vec<[f32; 3]>| -> u32 {
         *by_albedo.entry(a.map(f32::to_bits)).or_insert_with(|| {
             palette.push(a);

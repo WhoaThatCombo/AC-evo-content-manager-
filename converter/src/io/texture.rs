@@ -546,18 +546,18 @@ pub fn encode(img: &Image, fmt: Fmt, srgb: bool, source_name: &str) -> Encoded {
 pub fn encode_batch(items: &[(&Image, Fmt, bool, &str)]) -> Vec<Encoded> {
     use rayon::prelude::*;
     let keys: Vec<u64> = items.par_iter().map(|(img, fmt, srgb, _)| cache_key(img, *fmt, *srgb)).collect();
-    let mut first: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut first: crate::det::HashMap<u64, usize> = crate::det::HashMap::default();
     for (i, k) in keys.iter().enumerate() {
         first.entry(*k).or_insert(i);
     }
     let mut uniq: Vec<(u64, usize)> = first.into_iter().collect();
     uniq.sort_by_key(|x| x.1);
-    let mut done: std::collections::HashMap<u64, Paged> = uniq.par_iter().map(|&(k, i)| {
+    let mut done: crate::det::HashMap<u64, Paged> = uniq.par_iter().map(|&(k, i)| {
         let (img, fmt, srgb, _) = items[i];
         (k, paged_cached(img, fmt, srgb, k))
     }).collect();
     // the last user of an encoding takes it (no second copy of every mip chain)
-    let mut left: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut left: crate::det::HashMap<u64, usize> = crate::det::HashMap::default();
     for k in &keys {
         *left.entry(*k).or_default() += 1;
     }
