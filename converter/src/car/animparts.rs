@@ -15,7 +15,9 @@
 //!   that moves the hub as the AC1 clip moves its hub (the game picks the
 //!   frame from the hub);
 //! - `wing_animations.ini` clips -> optional animations (slot 118) played by
-//!   speed, as the stock Giulia GTAm / AMG GT 63 splitters (`WingDrive`);
+//!   speed, as the stock Giulia GTAm / AMG GT 63 splitters, by speed and
+//!   brake (airbrakes), DRS or the setup (`WingDrive`); CSP speed / rpm
+//!   gauge clips -> optional animations played by speed / engine rpm;
 //! - `analog_instruments.ini` needles -> an interior bone at the needle node
 //!   (its frame: the needle turns about its local Z), the needle meshes
 //!   forced interior and skinned to it, a `.caranalogicsystem` written from
@@ -148,9 +150,13 @@ pub struct Clip {
 /// ADD / MULT of LUT(INPUT), each clamped to DOWN_LIMIT .. UP_LIMIT). EVO's
 /// optional animations take one input; the stock speed-driven ones (the
 /// Giulia GTAm / AMG GT 63 splitters) are a speed -> 0..1 LUT, so the wing's
-/// speed controllers are sampled with the other inputs (brake, gas, steer,
-/// g) at rest: the P1's airbrake and steering trim are left out. A wing
-/// without a speed controller that `drs.ini` names opens with DRS, as the
+/// speed controllers are sampled with the other inputs (gas, steer, g) at
+/// rest. A wing that a BRAKE controller also moves (an airbrake: LaFerrari,
+/// Huayra BC) becomes an Advanced drive, a speed LUT and a brake LUT
+/// combined by max or min (`airbrake_fit`), as the stock AMG GT 63 Aero
+/// Wing, when that follows AC1 (the P1's +5 degrees do not: left out); a
+/// wing only the brake moves becomes a CarControlInputs brake LUT.
+/// A wing without a speed controller that `drs.ini` names opens with DRS, as the
 /// stock SF-25 DRS flap (DRS on: the angle x EFFECT, or ANGLE in MODE=ANGLE).
 /// A wing with neither whose angle the driver sets in the setup (AC1
 /// setup.ini [WING_n], `aero::setup_wings`) follows the setup, as the stock
@@ -167,6 +173,131 @@ pub struct WingDrive {
     pub setup: Option<(bool, Vec<f64>)>,
     /// AC1 SPEED: how fast the animation follows
     pub rate: f64,
+    /// (brake 0..1, playhead): with `speed` an Advanced drive (the two LUTs
+    /// combined by max when `greatest`, else by min), alone a
+    /// CarControlInputs brake drive; empty = no brake input
+    pub brake: Vec<(f64, f64)>,
+    pub greatest: bool,
+    /// (rpm, playhead): a CarEngineRpm drive (a CSP rpm gauge clip)
+    pub rpm: Vec<(f64, f64)>,
+}
+
+/// CSP `[ANIMATION_...]` gauge clips: INPUT = SPEED / RPM with
+/// INPUT_AS_PROGRESS = 1 plays FILE at INPUT_LUT(input) (0..1 of the clip),
+/// the needles of the No Hesi BMW M5 / X3 M / X5 M dashes (speed.ksanim,
+/// rpm.ksanim; their nodes rotate about a pivot off the node origin, so
+/// they stay clips rather than analogic needles). -> an optional animation
+/// driven by CarSpeedKmh / CarEngineRpm, the CSP LUT clamped to 0..1 (with
+/// the points where it crosses 0 and 1). FUEL has no EVO drive (noted).
+/// TIME (s) -> rate 1 / TIME. By lower-case file stem.
+fn csp_gauges(secs: &[crate::car::fx::CspSection], notes: &mut Vec<String>) -> HashMap<String, WingDrive> {
+    let mut out = HashMap::default();
+    for s in secs.iter().filter(|s| s.name.to_uppercase().starts_with("ANIMATION")) {
+        let num = |k: &str| s.get(k).and_then(crate::ac1::ini::num_of);
+        if num("INPUT_AS_PROGRESS") != Some(1.0) {
+            continue;
+        }
+        let input = s.get("INPUT").unwrap_or("").trim().to_uppercase();
+        let (Some(file), Some(lut)) = (s.get("FILE"), s.get("INPUT_LUT")) else { continue };
+        let file = file.trim().to_lowercase();
+        if file.contains(',') || !file.ends_with(".ksanim") {
+            continue;
+        }
+        let stem = file.trim_end_matches(".ksanim").to_string();
+        let pts = crate::ac1::ini::lut(lut.trim());
+        if pts.len() < 2 || !matches!(input.as_str(), "SPEED" | "RPM") {
+            if matches!(input.as_str(), "FUEL" | "OIL_TEMP" | "OIL_PRESSURE" | "WATER_TEMP") {
+                notes.push(format!("CSP animation {stem} ({input}): no EVO optional-animation drive reads it - left at its kn5 pose"));
+            }
+            continue;
+        }
+        // clamp to 0..1, keeping the crossings
+        let mut l: Vec<(f64, f64)> = Vec::new();
+        for w in pts.windows(2) {
+            let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+            if l.is_empty() {
+                l.push((x0, y0.clamp(0.0, 1.0)));
+            }
+            for edge in [0.0, 1.0] {
+                if (y0 - edge) * (y1 - edge) < 0.0 {
+                    l.push((x0 + (x1 - x0) * (edge - y0) / (y1 - y0), edge));
+                }
+            }
+            l.push((x1, y1.clamp(0.0, 1.0)));
+        }
+        l.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let rate = num("TIME").filter(|t| *t > 0.0).map_or(1.0, |t| 1.0 / t).clamp(0.25, 8.0);
+        let (speed, rpm, name) = if input == "SPEED" { (l, Vec::new(), "AC1 speed gauge") } else { (Vec::new(), l, "AC1 rpm gauge") };
+        out.insert(stem, WingDrive { name: name.into(), speed, drs: None, setup: None, rate, brake: Vec::new(), greatest: false, rpm });
+    }
+    out
+}
+
+/// EVO's optional animations read gas and brake as 0 below this speed
+/// (km/h; exe 2026-12-09 FUN_14114c910, DAT_14349a694).
+const EVO_INPUT_KMH: f64 = 5.0;
+
+/// Fit an AC1 wing that the brake moves - `play(km/h, brake)` = its playhead
+/// - with EVO's Advanced drive: speed LUT and brake LUT, the greater of the
+/// two (`greatest`) or the smaller. Max: the speed LUT is the wing at rest
+/// (the brake lifts it, LaFerrari); min: the speed LUT is the wing at full
+/// brake (a speed gate, the Huayra BC flaps that open only above 60 km/h).
+/// Each brake sample's value is fitted (0.01 steps) over 0..300 km/h, as EVO
+/// plays it (brake 0 below `EVO_INPUT_KMH`). Error: RMS playhead over 0..300
+/// km/h x brake 0..1 (0.1 steps), the no-brake row weighted 10 (most of a
+/// lap); a fit that moves the wing off the brake (0.02 at any speed) is
+/// refused. Returns (speed LUT at `knots`, brake LUT, greatest, error,
+/// speed-only error); no fit = empty LUTs and error f64::MAX.
+fn airbrake_fit(play: &dyn Fn(f64, f64) -> f64, knots: &[f64]) -> (Vec<(f64, f64)>, Vec<(f64, f64)>, bool, f64, f64) {
+    let ss: Vec<f64> = (0..=60).map(|i| i as f64 * 5.0).collect();
+    let bs: Vec<f64> = (0..=10).map(|i| i as f64 / 10.0).collect();
+    let truth: Vec<Vec<f64>> = bs.iter().map(|&b| ss.iter().map(|&s| play(s, b)).collect()).collect();
+    let w = |k: usize| if k == 0 { 10.0 } else { 1.0 };
+    let wsum: f64 = (0..bs.len()).map(|k| w(k) * ss.len() as f64).sum();
+    // model(s, b) for b index k: comb(spd(s), q[k] or q[0] below EVO_INPUT_KMH)
+    let err = |model: &dyn Fn(usize, usize) -> f64| -> f64 {
+        let mut e = 0.0;
+        for k in 0..bs.len() {
+            for j in 0..ss.len() {
+                e += w(k) * (model(j, k) - truth[k][j]).powi(2);
+            }
+        }
+        (e / wsum).sqrt()
+    };
+    let e_speed = err(&|j, _| truth[0][j]);
+    let mut best: Option<(Vec<(f64, f64)>, Vec<(f64, f64)>, bool, f64)> = None;
+    for greatest in [true, false] {
+        let comb = |a: f64, b: f64| if greatest { a.max(b) } else { a.min(b) };
+        let spd: Vec<f64> = ss.iter().map(|&s| play(s, if greatest { 0.0 } else { 1.0 })).collect();
+        let mut q = vec![0.0; bs.len()];
+        for k in 0..bs.len() {
+            let mut fit = (f64::MAX, 0.0);
+            for v in (0..=100).map(|i| i as f64 / 100.0) {
+                let e: f64 = (0..ss.len()).map(|j| {
+                    let qv = if ss[j] >= EVO_INPUT_KMH || k == 0 { v } else { q[0] };
+                    (comb(spd[j], qv) - truth[k][j]).powi(2)
+                }).sum();
+                if e < fit.0 - 1e-12 {
+                    fit = (e, v);
+                }
+            }
+            q[k] = fit.1;
+        }
+        // off the brake the wing must stay where AC1 puts it (the showroom
+        // pose at 0 km/h included): a min fit that would tilt it is no fit
+        if (0..ss.len()).any(|j| (comb(spd[j], q[0]) - truth[0][j]).abs() > 0.02) {
+            continue;
+        }
+        let e = err(&|j, k| comb(spd[j], if ss[j] >= EVO_INPUT_KMH { q[k] } else { q[0] }));
+        if best.as_ref().map_or(true, |b| e < b.3 - 1e-9) {
+            let sl = knots.iter().map(|&s| (s, play(s, if greatest { 0.0 } else { 1.0 }))).collect();
+            best = Some((sl, bs.iter().copied().zip(q.iter().copied()).collect(), greatest, e));
+        }
+    }
+    match best {
+        Some((sl, bl, g, e)) => (sl, bl, g, e, e_speed),
+        None => (Vec::new(), Vec::new(), false, f64::MAX, e_speed),
+    }
 }
 
 /// Pedal clips listed in `wing_animations.ini` (the BDC drift cars' throttle
@@ -234,11 +365,16 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
             let p = ((angle - min) / (max - min)).clamp(0.0, 1.0);
             if inverted { 1.0 - p } else { p }
         };
-        // the wing's angle from `base` through its controllers at speed s, other inputs at rest
-        let chain_from = |base: f64, s: f64| {
+        // the wing's angle from `base` through its controllers at speed s
+        // and brake b, other inputs at rest
+        let chain_from = |base: f64, s: f64, b: f64| {
             let mut angle = base;
             for (input, mult, lut, up, down) in &ctrl {
-                let x = if input == "SPEED_KMH" { s } else { 0.0 };
+                let x = match input.as_str() {
+                    "SPEED_KMH" => s,
+                    "BRAKE" => b,
+                    _ => 0.0,
+                };
                 let v = crate::ac1::ini::lut_at(lut, x).unwrap_or(if *mult { 1.0 } else { 0.0 });
                 angle = if *mult { angle * v } else { angle + v };
                 if let Some(u) = up {
@@ -250,8 +386,13 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
             }
             angle
         };
-        let chain = |s: f64| chain_from(base, s);
+        let chain = |s: f64| chain_from(base, s, 0.0);
+        let play = |s: f64, b: f64| pos(chain_from(base, s, b));
         let rate = num("SPEED").filter(|v| *v > 0.0).unwrap_or(1.0).clamp(0.25, 8.0);
+        let has_brake = ctrl.iter().any(|c| c.0 == "BRAKE" && c.2.len() >= 2);
+        let drive = |speed: Vec<(f64, f64)>, brake: Vec<(f64, f64)>, greatest: bool| WingDrive {
+            name: format!("AC1 wing {wing}"), speed, drs: None, setup: None, rate, brake, greatest, rpm: Vec::new(),
+        };
         if !ctrl.iter().any(|c| c.0 == "SPEED_KMH" && c.2.len() >= 2) {
             let drs = crate::ac1::ini::parse(data.get("drs.ini").map(|s| s.as_str()).unwrap_or(""));
             let ws = format!("WING_{wing}");
@@ -262,12 +403,16 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
                 } else {
                     closed * drs.num(&ws, "EFFECT").unwrap_or(0.0)
                 };
-                out.insert(stem.clone(), WingDrive { name: "DRS".into(), speed: Vec::new(), drs: Some((pos(closed), pos(open))), setup: None, rate });
+                out.insert(stem.clone(), WingDrive { name: "DRS".into(), speed: Vec::new(), drs: Some((pos(closed), pos(open))), setup: None, rate, brake: Vec::new(), greatest: false, rpm: Vec::new() });
             } else if let Some((k, w)) = setup.iter().enumerate().find_map(|(k, w)| w.as_ref().filter(|w| w.range.is_some() && w.secs.contains(&ws)).map(|w| (k, w))) {
                 // the playhead at each setup click (the game's click index
                 // into lut_normalized_positions), other inputs at rest
-                let stops: Vec<f64> = w.clicks().iter().map(|&a| pos(chain_from(a, 0.0))).collect();
-                out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed: Vec::new(), drs: None, setup: Some((k == 0, stops)), rate });
+                let stops: Vec<f64> = w.clicks().iter().map(|&a| pos(chain_from(a, 0.0, 0.0))).collect();
+                out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed: Vec::new(), drs: None, setup: Some((k == 0, stops)), rate, brake: Vec::new(), greatest: false, rpm: Vec::new() });
+            } else if has_brake {
+                // only the brake moves it (a brake duct, an airbrake flap)
+                let brake = (0..=10).map(|i| i as f64 / 10.0).map(|b| (b, play(0.0, b))).collect();
+                out.insert(stem.clone(), drive(Vec::new(), brake, true));
             } else {
                 notes.push(format!("animation {stem} ({sec}): wing {wing} has no speed controller or DRS - left at its kn5 pose"));
             }
@@ -280,7 +425,18 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
         let speed: Vec<(f64, f64)> = xs.iter().map(|&s| (s, pos(chain(s)))).collect();
-        out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed, drs: None, setup: None, rate });
+        if has_brake {
+            // an airbrake: speed + brake LUTs when they follow AC1 clearly
+            // better than the speed LUT alone (else the brake is left out)
+            let (sl, bl, greatest, e, e0) = airbrake_fit(&play, &xs);
+            if e < 0.9 * e0 && e0 - e > 0.005 {
+                out.insert(stem.clone(), drive(sl, bl, greatest));
+                continue;
+            }
+            let e = if e == f64::MAX { "-".to_string() } else { format!("{e:.3}") };
+            notes.push(format!("animation {stem} ({sec}): wing {wing}'s brake controller left out (speed + brake LUTs no closer to AC1: rms {e} vs {e0:.3} by speed alone)"));
+        }
+        out.insert(stem.clone(), drive(speed, Vec::new(), false));
     }
     out
 }
@@ -356,18 +512,32 @@ fn centre_on_rest(h: &mut Hub, keyed: &mut [(String, Vec<M4>)]) -> usize {
     plan.len()
 }
 
-/// The hub motion of a CAR_SUSP_xx clip: its HUB_xx track (else SUSP_xx,
-/// WHEEL_xx, DISC_xx: some rear clips move SUSP_xx), as the node's world
-/// place per frame minus its kn5 place. None when no such node moves 2 mm.
+/// The hub motion of a CAR_SUSP_xx clip: the HUB_xx node (else SUSP_xx,
+/// WHEEL_xx, DISC_xx: some rear clips move SUSP_xx), as its world place per
+/// frame minus its kn5 place. The world goes through every track of the
+/// node's chain: the ks_porsche_917_k / ks_maserati_250f rear clips leave
+/// HUB_xx / SUSP_xx still and move the arm it hangs under (L_SUSP_1 >
+/// L_SUSP_2 > HUB_LR; main_suspension_LR > SUSP_LR, a de Dion half), as AC1
+/// plays them. None when no such node moves 2 mm.
 fn susp_hub(nodes: &[NodeInfo], by_name: &HashMap<String, usize>, tracks: &[Track], corner: usize) -> Option<Hub> {
+    let by_track: HashMap<String, &Track> = tracks.iter().filter(|t| !t.frames.is_empty()).map(|t| (t.node.to_lowercase(), t)).collect();
+    let n = by_track.values().map(|t| t.frames.len()).max()?;
     for pre in ["HUB_", "SUSP_", "WHEEL_", "DISC_"] {
         let want = format!("{pre}{}", CORNER[corner]).to_lowercase();
-        let Some(t) = tracks.iter().find(|t| t.node.to_lowercase() == want && !t.frames.is_empty()) else { continue };
         let Some(&i) = by_name.get(&want) else { continue };
-        let pw = nodes[i].parent.map(|p| nodes[p].world).unwrap_or(I4);
+        let world = |f: usize| {
+            let mut m = I4;
+            let mut j = Some(i);
+            while let Some(x) = j {
+                let l = by_track.get(&nodes[x].name.to_lowercase()).map(|t| t.frames[f.min(t.frames.len() - 1)]).unwrap_or(nodes[x].local);
+                m = mul(&m, &l);
+                j = nodes[x].parent;
+            }
+            m
+        };
         let rest = nodes[i].world;
-        let delta: Vec<[f64; 3]> = t.frames.iter().map(|f| {
-            let w = mul(f, &pw);
+        let delta: Vec<[f64; 3]> = (0..n).map(|f| {
+            let w = world(f);
             [w[12] - rest[12], w[13] - rest[13], w[14] - rest[14]]
         }).collect();
         let (lo, hi) = delta.iter().fold((f64::MAX, f64::MIN), |a, d| (a.0.min(d[1]), a.1.max(d[1])));
@@ -423,10 +593,16 @@ fn seg_prefix(path: &str, prefix: &str) -> bool {
 }
 
 impl Plan {
-    /// The bone (mesh-side name) an instance at `path` follows, if any.
+    /// The bone (mesh-side name) an instance at `path` follows, if any. Not
+    /// a part under a wheel node below the moving part (the 917 K's HUB_LR
+    /// under its arm L_SUSP_2, the 250F's SUSP_LR under its de Dion half):
+    /// AC1 places those with the wheel, and so does the body stage.
     pub fn bone_for(&self, path: &str, interior: bool) -> Option<String> {
-        self.bind.iter().filter(|(p, _)| seg_prefix(path, p)).max_by_key(|(p, _)| p.len())
-            .map(|(_, b)| if interior { int_name(b) } else { ext_name(b) })
+        let (p, b) = self.bind.iter().filter(|(p, _)| seg_prefix(path, p)).max_by_key(|(p, _)| p.len())?;
+        if String::from_utf8_lossy(&path.as_bytes()[p.len()..]).split('/').any(wheel_node) {
+            return None;
+        }
+        Some(if interior { int_name(b) } else { ext_name(b) })
     }
     pub fn force_interior(&self, path: &str) -> bool {
         self.interior.iter().any(|p| seg_prefix(path, p))
@@ -595,7 +771,14 @@ pub fn plan(inp: &Input) -> Plan {
     let mut p = Plan::default();
     // ---- car ksanims: which nodes they move
     let mut clips_src: Vec<(String, Vec<u32>, u64, Vec<Track>, Option<Hub>)> = Vec::new();
-    let wings = wing_animations(inp.data, &mut p.notes);
+    let mut wings = wing_animations(inp.data, &mut p.notes);
+    // CSP speed / rpm gauge clips (a wing_animations.ini clip of the same name wins)
+    let folder = inp.ac1_dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    if let Some((_, secs)) = crate::car::fx::csp_config_at(inp.ac1_dir, &folder) {
+        for (k, v) in csp_gauges(&secs, &mut p.notes) {
+            wings.entry(k).or_insert(v);
+        }
+    }
     let pedals = wing_pedals(inp.data);
     if let Ok(rd) = std::fs::read_dir(inp.ac1_dir.join("animations")) {
         let mut files: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e.eq_ignore_ascii_case("ksanim")).unwrap_or(false)).collect();
@@ -881,8 +1064,14 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
                 (Some((cl, op)), _) => notes.push(format!("animation {} -> optional \"{}\" ({} frames, {} bones; closed {cl:.2}, open {op:.2})", c.stem, o.name, c.frames, c.tracks.len())),
                 (None, Some((front, stops))) => notes.push(format!("animation {} -> optional \"{}\" by the setup's {} wing angle ({} frames, {} bones; {} clicks {:.2} .. {:.2})",
                     c.stem, o.name, if *front { "front" } else { "rear" }, c.frames, c.tracks.len(), stops.len(), stops.first().copied().unwrap_or(0.0), stops.last().copied().unwrap_or(0.0))),
-                (None, None) => notes.push(format!("animation {} -> optional \"{}\" by speed ({} frames, {} bones; at 0 / 100 / 200 / 300 km/h {:.2} / {:.2} / {:.2} / {:.2})",
-                    c.stem, o.name, c.frames, c.tracks.len(), at(&o.speed, 0.0), at(&o.speed, 100.0), at(&o.speed, 200.0), at(&o.speed, 300.0))),
+                (None, None) if !o.rpm.is_empty() => notes.push(format!("animation {} -> optional \"{}\" by engine rpm ({} frames, {} bones; at 1000 / 4000 / 7000 rpm {:.2} / {:.2} / {:.2})",
+                    c.stem, o.name, c.frames, c.tracks.len(), at(&o.rpm, 1000.0), at(&o.rpm, 4000.0), at(&o.rpm, 7000.0))),
+                (None, None) if o.speed.is_empty() => notes.push(format!("animation {} -> optional \"{}\" by the brake ({} frames, {} bones; brake 0 / 0.5 / 1 {:.2} / {:.2} / {:.2})",
+                    c.stem, o.name, c.frames, c.tracks.len(), at(&o.brake, 0.0), at(&o.brake, 0.5), at(&o.brake, 1.0))),
+                (None, None) => notes.push(format!("animation {} -> optional \"{}\" by speed{} ({} frames, {} bones; at 0 / 100 / 200 / 300 km/h {:.2} / {:.2} / {:.2} / {:.2}{})",
+                    c.stem, o.name, if o.brake.is_empty() { "" } else if o.greatest { " + brake (greater)" } else { " + brake (smaller)" },
+                    c.frames, c.tracks.len(), at(&o.speed, 0.0), at(&o.speed, 100.0), at(&o.speed, 200.0), at(&o.speed, 300.0),
+                    if o.brake.is_empty() { String::new() } else { format!("; brake 0.5 / 1 {:.2} / {:.2}", at(&o.brake, 0.5), at(&o.brake, 1.0)) })),
             }
             continue;
         }
@@ -904,8 +1093,9 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
             // stock speed-driven splitters: {1 name, 2 {1 clip refs, 2 rate,
             // 13 SequentialLut, 14 lut_normalized_positions}, 31 Wing {oneof:
             // 1 SetupWing {1 is_front_wing}, 2 CarSpeedKmh {1 (km/h, 0..1)...},
-            // 7 StaticWing + 10 has_drs}} (exe 2026-12-09 descriptor; f31.f11
-            // and SetupWing f2 are reserved there, so ignored)
+            // 4 CarControlInputs, 7 StaticWing + 10 has_drs, 20 Advanced}}
+            // (exe 2026-12-09 descriptor; f31.f11 and SetupWing f2 are
+            // reserved there, so ignored)
             for (o, paths) in &optional {
                 let mut g = Msg::default();
                 for pth in paths {
@@ -939,18 +1129,58 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
                     spec.set_varint(10, 1);
                     spec.set_f32(11, 1.0);
                 } else {
-                    let mut lut = Msg::default();
-                    for (x, y) in &o.speed {
-                        let mut pt = Msg::default();
-                        if *x != 0.0 {
-                            pt.set_f32(1, *x as f32);
+                    // repeated Vector2Data {1 x, 2 y} as field `f`
+                    let lut = |m: &mut Msg, f: u32, pts: &[(f64, f64)]| {
+                        for (x, y) in pts {
+                            let mut pt = Msg::default();
+                            if *x != 0.0 {
+                                pt.set_f32(1, *x as f32);
+                            }
+                            if *y != 0.0 {
+                                pt.set_f32(2, *y as f32);
+                            }
+                            m.push(f, Val::Msg(pt));
                         }
-                        if *y != 0.0 {
-                            pt.set_f32(2, *y as f32);
+                    };
+                    // CarControlInputs {2 brake LUT, 100 use_greatest_value}:
+                    // greatest, so the empty gas LUT never wins (the stock
+                    // Emira bypass valve: {1 gas LUT, 100 1})
+                    let inputs = || {
+                        let mut m = Msg::default();
+                        lut(&mut m, 2, &o.brake);
+                        m.set_varint(100, 1);
+                        m
+                    };
+                    if !o.rpm.is_empty() {
+                        // CarEngineRpm {1 lut}
+                        let mut m = Msg::default();
+                        lut(&mut m, 1, &o.rpm);
+                        spec.push(5, Val::Msg(m));
+                    } else if o.speed.is_empty() {
+                        spec.push(4, Val::Msg(inputs()));
+                    } else {
+                        // CarSpeedKmh {1 lut}
+                        let mut sp = Msg::default();
+                        lut(&mut sp, 1, &o.speed);
+                        if o.brake.is_empty() {
+                            spec.push(2, Val::Msg(sp));
+                        } else {
+                            // Advanced {1 use speed, 2 CarSpeedKmh, 5 use
+                            // inputs, 6 CarControlInputs, 20 use_greatest_value}
+                            // (the stock AMG GT 63 Aero Wing: speed + g +
+                            // brake, greatest); the game takes the max of
+                            // the used drives, or the min without f20
+                            let mut adv = Msg::default();
+                            adv.set_varint(1, 1);
+                            adv.push(2, Val::Msg(sp));
+                            adv.set_varint(5, 1);
+                            adv.push(6, Val::Msg(inputs()));
+                            if o.greatest {
+                                adv.set_varint(20, 1);
+                            }
+                            spec.push(20, Val::Msg(adv));
                         }
-                        lut.push(1, Val::Msg(pt));
                     }
-                    spec.push(2, Val::Msg(lut));
                 }
                 let mut e = Msg::default();
                 e.set_str(1, &o.name);
@@ -1060,11 +1290,10 @@ mod tests {
     #[test]
     fn wing_follows_its_speed_controller() {
         // ks_mclaren_p1's rear wing: ANGLE 60 x speed LUT, clamped 0..60,
-        // animation over 0..60 degrees; the brake controller (an airbrake)
-        // is sampled at rest
+        // animation over 0..60 degrees
         let mut d = BTreeMap::new();
         d.insert("wing_animations.ini".to_string(), "[ANIMATION_0]\nWING=2\nFILE=car_rear_wing.ksanim\nMIN=0\nMAX=60\nSPEED=4\n[ANIMATION_1]\nWING=4\nFILE=car_flap.ksanim\nMIN=0\nMAX=10\n".to_string());
-        d.insert("aero.ini".to_string(), "[WING_2]\nANGLE=60\n[WING_4]\nANGLE=1\n[DYNAMIC_CONTROLLER_0]\nWING=2\nCOMBINATOR=MULT\nINPUT=SPEED_KMH\nLUT=speedr.lut\nUP_LIMIT=60\nDOWN_LIMIT=0\n[DYNAMIC_CONTROLLER_1]\nWING=2\nCOMBINATOR=ADD\nINPUT=BRAKE\nLUT=(|0=0|1=5|)\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_2]\nANGLE=60\n[WING_4]\nANGLE=1\n[DYNAMIC_CONTROLLER_0]\nWING=2\nCOMBINATOR=MULT\nINPUT=SPEED_KMH\nLUT=speedr.lut\nUP_LIMIT=60\nDOWN_LIMIT=0\n".to_string());
         d.insert("speedr.lut".to_string(), "0|0\n15|0\n16|0.5\n40|0.5\n41|1\n257|1\n280|0.75\n".to_string());
         let mut notes = Vec::new();
         let w = wing_animations(&d, &mut notes);
@@ -1074,6 +1303,7 @@ mod tests {
         assert!((at(&r.speed, 100.0) - 1.0).abs() < 1e-9);
         assert!((at(&r.speed, 280.0) - 0.75).abs() < 1e-9);
         assert_eq!(r.rate, 4.0);
+        assert!(r.brake.is_empty());
         // no speed controller: not driven, said so
         assert!(!w.contains_key("car_flap"));
         assert!(notes.iter().any(|n| n.contains("car_flap")));
@@ -1117,6 +1347,83 @@ mod tests {
         d.insert("setup.ini".to_string(), "[WING_2]\nMIN=1\nMAX=10\nSTEP=1\n".to_string());
         let w = wing_animations(&d, &mut notes);
         assert!(w["wing_1"].setup.is_none() && !w["wing_1"].speed.is_empty());
+    }
+
+    #[test]
+    fn braking_wings_become_airbrakes() {
+        let mut notes = Vec::new();
+        // ferrari_laferrari rear wing: speed ADD + brake ADD, both 0..80 deg,
+        // animation over 0..80: the brake lifts it -> the greater of a speed
+        // LUT (the wing at rest) and a brake LUT, full brake = fully up
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_0]\nWING=2\nFILE=car_rear_wing.ksanim\nMIN=0\nMAX=80\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_2]\nNAME=REAR\nANGLE=0\n[DYNAMIC_CONTROLLER_1]\nWING=2\nCOMBINATOR=ADD\nINPUT=SPEED_KMH\nLUT=wing_controller_speed.lut\nFILTER=0.99\nUP_LIMIT=80\nDOWN_LIMIT=0\n\
+            [DYNAMIC_CONTROLLER_3]\nWING=2\nCOMBINATOR=ADD\nINPUT=BRAKE\nLUT=wing_controller_brake.lut\nFILTER=0.99\nUP_LIMIT=80\nDOWN_LIMIT=0\n".to_string());
+        d.insert("wing_controller_speed.lut".to_string(), "0|0\n10|0\n70|0\n100|25\n120|25\n150|40\n190|40\n230|40\n280|30\n300|10\n".to_string());
+        d.insert("wing_controller_brake.lut".to_string(), "0|0\n0.30|20\n0.5|40\n0.65|80\n1|80\n".to_string());
+        let w = &wing_animations(&d, &mut notes)["car_rear_wing"];
+        assert!(w.greatest);
+        assert!((at(&w.speed, 150.0) - 0.5).abs() < 1e-9 && at(&w.speed, 50.0) == 0.0);
+        assert_eq!(at(&w.brake, 0.0), 0.0);
+        assert_eq!(at(&w.brake, 1.0), 1.0);
+        // ks_pagani_huayra_bc rear flap: brake ADD (0..70 deg) x a speed
+        // gate (0 below 58 km/h, 1 above 61), animation 0..90: the smaller
+        // of the gate at full brake and a brake LUT
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_2]\nWING=3\nFILE=car_WING_LR.ksanim\nMIN=0\nMAX=90\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_3]\nNAME=REARL\nANGLE=0\n[DYNAMIC_CONTROLLER_2]\nWING=3\nCOMBINATOR=ADD\nINPUT=BRAKE\nLUT=wing_controller_Rbrake.lut\nUP_LIMIT=70\nDOWN_LIMIT=0\n\
+            [DYNAMIC_CONTROLLER_6]\nWING=3\nCOMBINATOR=MULT\nINPUT=SPEED_KMH\nLUT=wing_controller_Rfinalspeed.lut\nUP_LIMIT=70\nDOWN_LIMIT=0\n".to_string());
+        d.insert("wing_controller_rbrake.lut".to_string(), "0|0\n0.40|25\n0.6|35\n0.80|70\n1|70\n".to_string());
+        d.insert("wing_controller_rfinalspeed.lut".to_string(), "0|0\n58|0\n61|1\n".to_string());
+        let w = &wing_animations(&d, &mut notes)["car_wing_lr"];
+        assert!(!w.greatest);
+        assert_eq!(at(&w.speed, 40.0), 0.0);
+        assert!((at(&w.speed, 100.0) - 70.0 / 90.0).abs() < 1e-9);
+        assert_eq!(at(&w.brake, 0.0), 0.0);
+        assert!((at(&w.brake, 1.0) - 0.78).abs() < 0.006 && (at(&w.brake, 0.4) - 25.0 / 90.0).abs() < 0.006);
+        // ks_mclaren_p1 REAR_ROT: 60 x speed LUT, + 0..5 deg on the brake,
+        // capped at 40: neither max nor min of two LUTs follows the 5 deg
+        // add without tilting the wing off the brake -> speed only, noted
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_1]\nWING=3\nFILE=car_rear_wing2.ksanim\nMIN=0\nMAX=60\nSPEED=1\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_3]\nNAME=REAR_ROT\nANGLE=60\n[DYNAMIC_CONTROLLER_1]\nWING=3\nCOMBINATOR=MULT\nINPUT=SPEED_KMH\nLUT=wing_controller_speedR2.lut\nUP_LIMIT=60\nDOWN_LIMIT=0\n\
+            [DYNAMIC_CONTROLLER_4]\nWING=3\nCOMBINATOR=ADD\nINPUT=BRAKE\nLUT=wing_controller_brake.lut\nUP_LIMIT=40\nDOWN_LIMIT=0\n".to_string());
+        d.insert("wing_controller_speedr2.lut".to_string(), "0|0\n25|0\n26|0.25\n50|0.25\n51|0.5\n257|0.5\n280|0.4\n300|0.3\n320|0.2\n350|0.2\n".to_string());
+        d.insert("wing_controller_brake.lut".to_string(), "0|0\n0.30|1\n0.5|3\n0.65|5\n1|5\n".to_string());
+        let mut notes = Vec::new();
+        let w = &wing_animations(&d, &mut notes)["car_rear_wing2"];
+        assert!(w.brake.is_empty() && (at(&w.speed, 100.0) - 0.5).abs() < 1e-9);
+        assert!(notes.iter().any(|n| n.contains("car_rear_wing2") && n.contains("brake controller left out")), "{notes:?}");
+        // nohesi_mazda_rx7_fc_vlct brake duct: only the brake moves it
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_1]\nWING=3\nFILE=car_brake_duct.ksanim\nMIN=0\nMAX=10\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_3]\nANGLE=0\n[DYNAMIC_CONTROLLER_2]\nWING=3\nCOMBINATOR=ADD\nINPUT=BRAKE\nLUT=(|0=0|1=10|)\nUP_LIMIT=10\nDOWN_LIMIT=0\n".to_string());
+        let w = &wing_animations(&d, &mut notes)["car_brake_duct"];
+        assert!(w.speed.is_empty() && w.drs.is_none() && w.setup.is_none());
+        assert!((at(&w.brake, 0.5) - 0.5).abs() < 1e-9 && at(&w.brake, 1.0) == 1.0);
+    }
+
+    #[test]
+    fn csp_gauge_clips_follow_speed_and_rpm() {
+        // nohesi_bmw_f90_m5cs_vlct extension/ext_config.ini
+        let sec = |kv: &[(&str, &str)]| crate::car::fx::CspSection { name: "ANIMATION_0".into(), keys: kv.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+        let secs = vec![
+            sec(&[("INPUT", "SPEED"), ("INPUT_LUT", "(| 0=0| 3500=5.5 |)"), ("FILE", "speed.ksanim"), ("TIME", "0.1"), ("INPUT_AS_PROGRESS", "1")]),
+            sec(&[("INPUT", "RPM"), ("INPUT_LUT", "(| 0=0| 15000=0.8 |)"), ("FILE", "rpm.ksanim"), ("TIME", "0.5"), ("INPUT_AS_PROGRESS", "1")]),
+            sec(&[("INPUT", "FUEL"), ("INPUT_LUT", "(| 0=0| 750=3 |)"), ("FILE", "fuel_anim.ksanim"), ("TIME", "0.5"), ("INPUT_AS_PROGRESS", "1")]),
+            sec(&[("INPUT", "EXTRA_A"), ("FILE", "car_hood.ksanim"), ("INPUT_AS_PROGRESS", "0")]),
+        ];
+        let mut notes = Vec::new();
+        let g = csp_gauges(&secs, &mut notes);
+        let s = &g["speed"];
+        // progress 5.5 / 3500 per km/h: the clip's end at 636 km/h
+        assert!(s.rpm.is_empty() && (at(&s.speed, 318.18) - 0.5).abs() < 1e-3 && at(&s.speed, 1000.0) == 1.0);
+        assert!((s.speed[1].0 - 3500.0 / 5.5).abs() < 1e-6 && s.speed[1].1 == 1.0);
+        assert_eq!(s.rate, 8.0);
+        let r = &g["rpm"];
+        assert!(r.speed.is_empty() && (at(&r.rpm, 7500.0) - 0.4).abs() < 1e-9 && r.rate == 2.0);
+        assert!(!g.contains_key("fuel_anim") && !g.contains_key("car_hood"));
+        assert!(notes.iter().any(|n| n.contains("fuel_anim")));
     }
 
     #[test]

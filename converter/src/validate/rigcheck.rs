@@ -238,6 +238,8 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, id: &str) -> Found {
             }
             let Val::Bytes(b) = &fl.val else { continue };
             let Ok(slot) = Msg::parse(b) else { continue };
+            // an optional animation (118, repeated) holds its clips in f2
+            let slot = if fl.num == 118 { slot.sub(2).unwrap_or_default() } else { slot };
             for p in slot_paths(&slot) {
                 n_car += 1;
                 let Some(ab) = get(&p) else { continue };
