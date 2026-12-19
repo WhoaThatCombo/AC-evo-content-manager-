@@ -560,11 +560,31 @@ fn unit_uvs(g: &mut Geo) {
 /// something (w_datsun_240z's MIRROR_1 has every vertex on one UV) and fits
 /// one tile (its MIRROR_2 runs v 0.21..12).
 fn mirror_uvs_usable(g: &Geo) -> bool {
-    (0..2).all(|k| {
+    let spans = (0..2).all(|k| {
         let lo = g.verts.iter().map(|v| v.uv[k]).fold(f32::INFINITY, f32::min);
         let hi = g.verts.iter().map(|v| v.uv[k]).fold(f32::NEG_INFINITY, f32::max);
         hi - lo > 0.02 && hi - lo <= 1.0 + 1e-3
-    })
+    });
+    // u must follow the glass across (car X) and v up / down (car Y), or the
+    // image's orientation is undefined: ma_t180_grx's MIRROR_0 is a
+    // cylinder ("Cilindro.008") whose u runs round it (correlation with X
+    // 0.00), the validator then reads a flipped image
+    spans && corr(g, 0, 0).abs() >= 0.3 && corr(g, 1, 1).abs() >= 0.3
+}
+
+/// Correlation of uv component `k` with position axis `a` over the vertices.
+fn corr(g: &Geo, k: usize, a: usize) -> f64 {
+    let n = g.verts.len().max(1) as f64;
+    let (mu, mp) = g.verts.iter().fold((0.0, 0.0), |s, v| (s.0 + v.uv[k] as f64, s.1 + v.pos[a] as f64));
+    let (mu, mp) = (mu / n, mp / n);
+    let (mut c, mut su, mut sp) = (0.0, 0.0, 0.0);
+    for v in &g.verts {
+        let (du, dp) = (v.uv[k] as f64 - mu, v.pos[a] as f64 - mp);
+        c += du * dp;
+        su += du * du;
+        sp += dp * dp;
+    }
+    if su <= 1e-18 || sp <= 1e-18 { 0.0 } else { c / (su * sp).sqrt() }
 }
 
 /// UVs 0..1 from the glass's own plane: u across it (horizontal), v down it.
@@ -1207,6 +1227,22 @@ mod tests {
         let mut f = quad([[0.88, 0.99], [0.52, 0.99], [0.52, 0.01], [0.88, 0.01]]);
         mirror_uv1(&mut f, false);
         assert!(f.verts[1].uv1[0] > f.verts[0].uv1[0] && f.verts[2].uv1[1] < f.verts[1].uv1[1]);
+    }
+
+    #[test]
+    fn mirror_whose_uvs_ignore_the_glass_axes_gets_planar_ones() {
+        // u round a cylinder: no relation to X - the render target cannot be
+        // oriented from it
+        let mut g = Geo::default();
+        for i in 0..8 {
+            let a = i as f32 / 8.0 * std::f32::consts::TAU;
+            for (x, u) in [(-0.17f32, 0.0f32), (0.17, 1.0)] {
+                g.verts.push(Vert { pos: [x, 1.0 + 0.02 * a.sin(), 0.3 + 0.02 * a.cos()], nrm: [0.0, 0.0, -1.0], uv: [i as f32 / 8.0, u], uv1: [0.0; 2], tan: [1.0, 0.0, 0.0, 1.0], bone: 0, pad: 0 });
+            }
+        }
+        assert!(!mirror_uvs_usable(&g));
+        fix_uvs("MIRROR_0", &mut g);
+        assert!(corr(&g, 0, 0) > 0.9, "{}", corr(&g, 0, 0));
     }
 
     #[test]
