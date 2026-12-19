@@ -107,6 +107,19 @@ pub fn compounds(t: &Ini, fz: [f64; 2], luts: &dyn Fn(&str) -> Vec<(f64, f64)>) 
             a.with_curves(l("DY_CURVE"), l("DX_CURVE"))
         };
         let (f, r) = (curves(f, &sf), curves(r, &sr));
+        // [FRONT_1] -> [THERMAL_FRONT_1]: PERFORMANCE_CURVE; WEAR_CURVE and
+        // the pressures sit in the tyre's own section
+        let thermal = |sec: &str| {
+            let th = format!("THERMAL_{sec}");
+            let perf_name = t.get(&th, "PERFORMANCE_CURVE").unwrap_or("").trim().to_string();
+            Thermal {
+                perf: if perf_name.is_empty() { Vec::new() } else { luts(&perf_name) },
+                perf_name,
+                wear: t.get(sec, "WEAR_CURVE").map(|v| luts(v)).unwrap_or_default(),
+                ideal_psi: t.num(sec, "PRESSURE_IDEAL"),
+                static_psi: t.num(sec, "PRESSURE_STATIC"),
+            }
+        };
         let tyre = |a: Ac1Tyre, sec: &str| {
             let law = match a.dy {
                 crate::ac1::tyre::Law::Power { .. } => "DY_REF / FZ0 / LS_EXPY",
@@ -121,6 +134,7 @@ pub fn compounds(t: &Ini, fz: [f64; 2], luts: &dyn Fn(&str) -> Vec<(f64, f64)>) 
                 rim_radius: nominal_rim(a.rim_radius),
                 rate: a.rate,
                 notes: vec![format!("[{sec}] {law}")],
+                thermal: thermal(sec),
                 curve: Box::new(a),
             }
         };
@@ -225,5 +239,25 @@ mod tests {
         let c = compounds(&t, [3000.0, 3000.0], &|_| Vec::new());
         assert_eq!(c.len(), 2);
         assert!((c[1].tyres[1].radius - 0.31).abs() < 1e-9);
+        assert!(c[0].tyres[0].thermal.perf.is_empty());
+    }
+
+    #[test]
+    fn compound_thermal_wear_and_pressure() {
+        // ks_mazda_miata's second compound (tyres.ini [FRONT_1] / [THERMAL_FRONT_1])
+        let t = ini::parse("[FRONT]\nRADIUS=0.2888\n[REAR]\nRADIUS=0.2888\n[FRONT_1]\nRADIUS=0.2888\nWEAR_CURVE=street_front.lut\nPRESSURE_STATIC=28 \t\t\t\t; STATIC (COLD) PRESSURE\nPRESSURE_IDEAL=34\n[REAR_1]\nRADIUS=0.2888\n[THERMAL_FRONT_1]\nPERFORMANCE_CURVE=tcurve_street.lut\t\t\t\t;File to use\n");
+        let luts = |v: &str| match v {
+            "tcurve_street.lut" => ini::lut("0|0.80\n20|0.97\n40|0.98\n60|0.995\n75|1.0\n85|1.0\n100|0.98\n110|0.97\n140|0.97\n160|0.95\n220|0.90\n250|0.60\n"),
+            "street_front.lut" => ini::lut("0|100\n0.25|100\n2.5|99\n10|98\n25|95\n35|90\n50|80\n"),
+            _ => Vec::new(),
+        };
+        let c = compounds(&t, [3000.0, 3000.0], &luts);
+        let th = &c[1].tyres[0].thermal;
+        assert_eq!(th.perf_name, "tcurve_street.lut");
+        assert_eq!((th.perf.len(), th.perf[4]), (12, (75.0, 1.0)));
+        assert_eq!(th.wear.last(), Some(&(50.0, 80.0)));
+        assert_eq!((th.ideal_psi, th.static_psi), (Some(34.0), Some(28.0)));
+        // the rear has no thermal section: nothing to carry
+        assert!(c[1].tyres[1].thermal.perf.is_empty() && c[1].tyres[1].thermal.perf_name.is_empty());
     }
 }

@@ -58,8 +58,25 @@ pub struct Tyre {
     /// vertical rate, N/m
     pub rate: f64,
     pub curve: Box<dyn TyreCurve>,
+    /// temperature, wear and pressure (`Default` = the source has none)
+    pub thermal: Thermal,
     /// source-specific facts for notes (keys read, laws used)
     pub notes: Vec<String>,
+}
+
+/// A tyre's temperature, wear and pressure data. Only `perf` reaches the
+/// EVO tyre (its thermalPerformanceCurve); the rest is reported.
+#[derive(Clone, Debug, Default)]
+pub struct Thermal {
+    /// grip multiplier by tread temperature: (deg C, multiplier)
+    pub perf: Vec<(f64, f64)>,
+    /// the source's name for `perf` (notes)
+    pub perf_name: String,
+    /// grip percent by distance: (km, %)
+    pub wear: Vec<(f64, f64)>,
+    /// hot pressure for the most grip / cold (static) pressure, psi
+    pub ideal_psi: Option<f64>,
+    pub static_psi: Option<f64>,
 }
 
 /// One compound: front and rear tyre.

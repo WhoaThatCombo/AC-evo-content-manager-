@@ -3,7 +3,7 @@
 //!
 //! EVO's tyres are generated per class (eco, road, supercar, hypercar,
 //! racing slicks, F1). The converter starts from the class's stock tyre
-//! closest in size (the template: its thermal, wear, pressure, speed
+//! closest in size (the template: its heat model, wear, pressure, speed
 //! sensitivity, combined-slip form and brush exponent stay) and FITS the
 //! force-curve fields to the source tyre (`tyrefit`): Dy0 / Dx0, the load
 //! exponents, the peak slip angle and its load gain, the post-peak falloff
@@ -19,6 +19,28 @@
 //! Before the fit (master 18b6d27) only Dy0 / Dx0 were scaled so mu at the
 //! static load matched; the template's peak slip angle, load sensitivity
 //! and falloff stayed (`scaled_template` keeps that rule for reports).
+//!
+//! Temperature, wear, pressure (`perf_curve`, one note per tyre):
+//! - grip by temperature: AC1's PERFORMANCE_CURVE ([THERMAL_FRONT] ...)
+//!   becomes the tyre's thermalPerformanceCurve (TyresThermalPatchData f25,
+//!   a `.curve` beside the tyre), points as they are: both are tread
+//!   temperature in deg C -> grip multiplier, and the stock EVO curves are
+//!   AC1 luts carried over (F1 2025 / 2026 inters = AC1 ks_ferrari_f2004
+//!   tcurvesoft.lut point for point but the plateau, AC1 70 .. 115 C, EVO
+//!   80 .. 100 C; F1 2004 dry keeps its 70 C plateau start and 300 C = 0.6;
+//!   eco keeps tcurve_street.lut's 110 .. 220 C).
+//! - the heat model (warm-up, cooling, core) stays the template's: AC1's
+//!   SURFACE / PATCH / CORE_TRANSFER, FRICTION_K, ROLLING_K, COOL_FACTOR
+//!   drive a different model (EVO: density, specific heat, conductivity,
+//!   road conduction, Reynolds cooling) with no field-for-field match.
+//! - wear stays the template's: AC1 WEAR_CURVE is grip % by virtual km,
+//!   EVO wearCurve (TyresModelData f14) grip % by tread mm left, used at a
+//!   rate (treadConsumptionK) that no stock pair calibrates against km.
+//! - pressure stays the template's: AC1 PRESSURE_IDEAL is not carried by
+//!   the stock twins (every one uses its class tyre: AC1 Countach ideal 45
+//!   / cold 38 psi -> EVO road / supercar 31 / 30 with a 28 psi setup; AC1
+//!   F2004 23 / 10 -> 27 with 23), and AC1 road ideals (median 42 psi) sit
+//!   far above every EVO road class (29 .. 31).
 
 use anyhow::Result;
 
@@ -26,7 +48,7 @@ use super::pbx::{self, f};
 use super::sctm::Sctm;
 use super::Ctx;
 use crate::io::pb::{Msg, Val};
-use crate::source::{Shape, Tyre};
+use crate::source::{Shape, Thermal, Tyre};
 
 /// EVO lateral mu over source lateral mu (OURS, from the stock twins).
 pub const GRIP_K: f64 = 0.98;
@@ -140,6 +162,48 @@ pub fn scaled_template(t: &Sctm, src: &Tyre, fz: f64) -> Sctm {
     o
 }
 
+/// The source's grip-by-temperature curve for EVO's thermalPerformanceCurve
+/// (TyresThermalPatchData f25): both map the tread's working temperature
+/// in deg C to a grip multiplier, so the points carry over as they are.
+/// None when the source has no usable curve (the template's stays).
+pub fn perf_curve(th: &Thermal) -> Option<Vec<(f64, f64)>> {
+    let mut p: Vec<(f64, f64)> = th.perf.iter().copied().filter(|(x, y)| x.is_finite() && y.is_finite()).collect();
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    p.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+    let peak = p.iter().map(|q| q.1).fold(f64::MIN, f64::max);
+    (p.len() >= 2 && (0.5..=2.0).contains(&peak) && p.iter().all(|q| q.1 >= 0.0)).then_some(p)
+}
+
+/// The temperatures (deg C) where a performance curve is within 0.5 % of
+/// its peak: the first and last such point.
+pub fn optimum(c: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let peak = c.iter().map(|q| q.1).fold(f64::MIN, f64::max);
+    let w: Vec<f64> = c.iter().filter(|q| q.1 >= peak * 0.995).map(|q| q.0).collect();
+    Some((*w.first()?, *w.last()?))
+}
+
+/// What the tyre took from the source's temperature, wear and pressure data
+/// and what stayed the template's (`m` = the written compound).
+fn heat_note(file: &str, th: &Thermal, perf: Option<&[(f64, f64)]>, t_window: Option<(f64, f64)>, m: &Msg) -> String {
+    let win = |w: Option<(f64, f64)>| w.map(|(a, b)| format!("{a:.0}-{b:.0} C")).unwrap_or_else(|| "?".into());
+    let name = if th.perf_name.is_empty() { "none" } else { th.perf_name.as_str() };
+    let heat = match perf {
+        Some(p) => format!("grip by temperature from AC1 {name} (optimum {}; template's {})", win(optimum(p)), win(t_window)),
+        None => format!("grip by temperature kept the template's (optimum {}; AC1 {name} unusable)", win(t_window)),
+    };
+    let wear = match (th.wear.first(), th.wear.last()) {
+        (Some(a), Some(b)) => format!("AC1 WEAR_CURVE {:.1} % new, {:.1} % at {:.1} km", a.1, b.1, b.0),
+        _ => "no AC1 WEAR_CURVE".into(),
+    };
+    let tread = pbx::rf_at(m, &[3, 8]).unwrap_or(0.0);
+    let ideal = pbx::rf_at(m, &[6, 5]).unwrap_or(0.0);
+    let psi = |v: Option<f64>| v.map(|x| format!("{x:.0}")).unwrap_or_else(|| "-".into());
+    format!(
+        "physics: tyre {file} heat / wear / pressure: {heat}; warm-up and cooling, wear ({tread:.0} mm tread, the template's wear curve; {wear}) and pressure (ideal {ideal:.0} psi; AC1 ideal {} / cold {}) kept the template's (not carried: no matching EVO form or calibration)",
+        psi(th.ideal_psi), psi(th.static_psi)
+    )
+}
+
 /// The fitted compound and how close it came.
 pub struct Fitted {
     pub path: String,
@@ -168,10 +232,17 @@ fn build(c: &mut Ctx, a: &mut Tyre, fz: f64, file: &str, class: &'static str) ->
     let (t, mut out) = fit_one(c.files, &c.base, c.game.as_ref(), a, fz, class)?;
     let fit = out.sctm;
     let dir = format!("{}\\tyres\\{class}", c.base);
-    // the template's curves (wear, thermal performance) move into the car folder
+    // the source's grip-by-temperature curve replaces the template's
+    let perf = perf_curve(&a.thermal);
+    let t_perf = t.msg.sub(5).and_then(|th| th.str(25));
+    let t_window = t_perf.as_ref().and_then(|p| c.read_any(p)).map(|b| pbx::read_curve(&b)).and_then(|l| optimum(&l));
+    // the template's other curves (wear, pressure spring) move into the car folder
     let tbytes = t.msg.encode();
     let mut pairs: Vec<(String, String)> = Vec::new();
     for r in curve_refs(&tbytes) {
+        if perf.is_some() && t_perf.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&r)) {
+            continue;
+        }
         let name = r.rsplit('\\').next().unwrap_or("x.curve").to_lowercase();
         let dst = format!("{dir}\\{name}");
         if !r.eq_ignore_ascii_case(&dst) {
@@ -211,6 +282,11 @@ fn build(c: &mut Ctx, a: &mut Tyre, fz: f64, file: &str, class: &'static str) ->
         f(init, 2, ((a.radius - a.rim_radius) / a.width * 100.0).round().clamp(20.0, 90.0));
         f(init, 3, (a.rim_radius * 2.0 / 0.0254).round());
     }
+    if let Some(p) = &perf {
+        let dst = format!("{dir}\\{}", file.replace(".tyre", "_tcurve.curve"));
+        c.put(&dst, pbx::curve(p));
+        m.msg_mut(5)?.set_str(25, &dst);
+    }
     out.rate = m.sub(3).and_then(|t| pbx::rf(&t, 3)).unwrap_or(280000.0);
     out.path = format!("{dir}\\{file}");
     c.put(&out.path, m.encode());
@@ -219,6 +295,7 @@ fn build(c: &mut Ctx, a: &mut Tyre, fz: f64, file: &str, class: &'static str) ->
         "physics: tyre {file} fitted on {}: lateral RMS {:.1} % (template rule {:.1}), peak {:+.1} % at {:+.2} deg, falloff {:+.1} %, load mu {:+.1} / {:+.1} %; braking peak {:+.1} % (was {:+.1})",
         t.path, e.rms_y, b.rms_y, e.peak_y, e.peak_alpha, e.falloff_y, e.mu_y_light, e.mu_y_heavy, e.peak_x_brake, b.peak_x_brake
     ));
+    c.note(heat_note(file, &a.thermal, perf.as_deref(), t_window, &m));
     Ok(out)
 }
 
@@ -323,4 +400,75 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         c.files.put(&p, m.encode());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lut(s: &str) -> Vec<(f64, f64)> {
+        crate::ac1::ini::lut(&format!("({s})"))
+    }
+
+    // AC1 ks_ferrari_488_gt3 tcurve_slicksGT3s.lut
+    const GT3_SOFT: &str = "0=0.70|20=0.80|45=0.90|60=0.98|70=1.0|80=1.0|85=1.0|100=0.97|140=0.95|160=0.95|180=0.95|240=0.80|300=0.60";
+    // AC1 ks_mazda_miata tcurve_street90.lut
+    const STREET90: &str = "0=0.80|20=0.95|40=0.98|60=0.99|75=1.0|80=1.0|95=0.98|100=0.94|110=0.94|140=0.93|160=0.90|220=0.90|250=0.60";
+
+    #[test]
+    fn ac1_performance_curve_carries_as_is() {
+        let th = Thermal { perf: lut(GT3_SOFT), perf_name: "tcurve_slicksGT3s.lut".into(), ..Default::default() };
+        let p = perf_curve(&th).unwrap();
+        assert_eq!(p, lut(GT3_SOFT));
+        assert_eq!(optimum(&p), Some((70.0, 85.0)));
+        // round trip through the game's .curve form
+        let back = pbx::read_curve(&pbx::curve(&p));
+        assert_eq!(back.len(), 13);
+        assert!(back.iter().zip(&p).all(|(a, b)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-6));
+        let th = Thermal { perf: lut(STREET90), ..Default::default() };
+        assert_eq!(optimum(&perf_curve(&th).unwrap()), Some((75.0, 80.0)));
+    }
+
+    #[test]
+    fn optimum_of_stock_curves() {
+        // EVO f1_2004 tcurve_f12004_dry.curve (the stock F2004's slicks)
+        let f2004 = [(56.73, 0.9583), (62.97, 0.9849), (68.98, 0.999), (70.0, 1.0), (90.0, 1.0), (105.0, 1.0), (112.9, 0.9865)];
+        assert_eq!(optimum(&f2004), Some((68.98, 105.0)));
+        // AC1 ks_lotus_25 tcurve_f167.lut: a wide window
+        assert_eq!(optimum(&lut("0=0.98|20=0.99|40=1.0|80=1.0|90=1.0|110=0.995|140=0.98|180=0.95|240=0.80|300=0.60")), Some((40.0, 110.0)));
+    }
+
+    #[test]
+    fn unusable_curves_keep_the_template() {
+        assert!(perf_curve(&Thermal::default()).is_none());
+        assert!(perf_curve(&Thermal { perf: vec![(80.0, 1.0)], ..Default::default() }).is_none());
+        assert!(perf_curve(&Thermal { perf: lut("0=0|100=0"), ..Default::default() }).is_none());
+        assert!(perf_curve(&Thermal { perf: lut("0=0.9|50=-1|100=1"), ..Default::default() }).is_none());
+        // unsorted and repeated points are put in order
+        let p = perf_curve(&Thermal { perf: vec![(100.0, 0.95), (0.0, 0.8), (70.0, 1.0), (70.0, 1.0)], ..Default::default() }).unwrap();
+        assert_eq!(p, vec![(0.0, 0.8), (70.0, 1.0), (100.0, 0.95)]);
+    }
+
+    #[test]
+    fn heat_note_names_what_was_kept() {
+        // the stock slick template's tread and ideal pressure
+        let mut m = Msg::default();
+        f(m.msg_mut(3).unwrap(), 8, 3.0);
+        f(m.msg_mut(6).unwrap(), 5, 27.0);
+        let th = Thermal {
+            perf: lut(GT3_SOFT),
+            perf_name: "tcurve_slicksGT3s.lut".into(),
+            wear: lut("0=99.5|0.48=100|0.96=100|4.8=98|12=94|19.2=90|28.8=88"),
+            ideal_psi: Some(26.0),
+            static_psi: Some(16.0),
+        };
+        let p = perf_curve(&th).unwrap();
+        let n = heat_note("x_0_s_front.tyre", &th, Some(&p), Some((68.98, 105.0)), &m);
+        assert!(n.contains("from AC1 tcurve_slicksGT3s.lut (optimum 70-85 C; template's 69-105 C)"), "{n}");
+        assert!(n.contains("3 mm tread"), "{n}");
+        assert!(n.contains("AC1 WEAR_CURVE 99.5 % new, 88.0 % at 28.8 km"), "{n}");
+        assert!(n.contains("ideal 27 psi; AC1 ideal 26 / cold 16"), "{n}");
+        let n = heat_note("x.tyre", &Thermal::default(), None, Some((70.0, 105.0)), &m);
+        assert!(n.contains("kept the template's (optimum 70-105 C; AC1 none unusable)"), "{n}");
+    }
 }
