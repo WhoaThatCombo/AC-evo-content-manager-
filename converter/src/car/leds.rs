@@ -929,6 +929,9 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
                 set_prop(&mut m, "Base_HasOpacityMap", &[1.0]);
                 if let Some(b) = crate::io::material::get_prop(&generic, "blendMode", 1) {
                     set_prop(&mut m, "blendMode", &b);
+                    // and the blend state that goes with it (stock VehicleLed
+                    // cut-outs: f2 1 with blendMode 2)
+                    crate::car::materials::sync_blend(&mut m);
                 }
                 own_slot(&mut m, "Base_OpacityMap");
             }

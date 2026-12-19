@@ -568,7 +568,53 @@ pub fn car(kspkg: &Path, game: &Game) -> Result<Report> {
             r.err(e);
         }
     }
+    check_class(&files, &id, kspkg, &mut r);
     Ok(r)
+}
+
+/// The car's class and menu tags (car::class): one drivetrain (agreeing
+/// with CarData), engine position, body and engine tag, enum values in
+/// range, and the `<id>.json` property_1..3 equal to the package's.
+fn check_class(files: &BTreeMap<String, Vec<u8>>, id: &str, kspkg: &Path, r: &mut Report) {
+    let Some(mc) = files.iter().find(|(k, _)| k.eq_ignore_ascii_case(&format!("content\\cars\\{id}\\{id}.moddedcarcontent"))).and_then(|(_, b)| Msg::parse(b).ok()) else {
+        return;
+    };
+    let c = crate::car::class::read(&mc);
+    let tt = crate::car::physics::stats::cardata_of(files.keys().map(|s| s.as_str())).and_then(|p| Msg::parse(&files[&p]).ok())
+        .and_then(|cd| cd.sub(3)).map(|dt| dt.varint(2).unwrap_or(0));
+    let side = std::fs::read(kspkg.with_extension("json")).ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| {
+            let car = &v["cars"][0];
+            let p = |k: &str| car[k].as_u64().map(|x| x as u8);
+            Some([p("property_1")?, p("property_2")?, p("property_3")?])
+        });
+    let (e, w) = crate::car::class::check(&c, tt, side);
+    for w in w {
+        r.warn(w);
+    }
+    for e in e {
+        r.err(e);
+    }
+    // menu thumbnails: one per (mechanical, visual) preset pair, as stock
+    let base = format!("content\\cars\\{id}\\").to_lowercase();
+    let low: HashSet<String> = files.keys().map(|k| k.to_lowercase()).collect();
+    let stems = |ext: &str| -> Vec<String> {
+        let mut v: Vec<String> = low.iter().filter(|k| k.starts_with(&format!("{base}presets\\")) && k.ends_with(ext))
+            .map(|k| k.rsplit('\\').next().unwrap_or(k).trim_end_matches(ext).to_string()).collect();
+        v.sort();
+        v
+    };
+    let mechs = stems(".mechanicalcarpreset");
+    let missing: Vec<String> = stems(".visualcarpreset").into_iter()
+        .filter(|v| !mechs.iter().any(|m| {
+            let t = format!("{base}generated\\thumbnails\\{id}-{m}-{v}.texture").to_lowercase();
+            low.contains(&t) && low.contains(&format!("{t}mips"))
+        }))
+        .collect();
+    if !missing.is_empty() {
+        r.warn(format!("thumbnails: no generated\\thumbnails texture for {} (car select shows an empty tile)", missing.join(", ")));
+    }
 }
 
 /// The car's brand (car::brand): the `.moddedcarcontent` brand string is a

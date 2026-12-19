@@ -30,7 +30,17 @@
 //!   reflection level on a metal (black-diffuse chrome), a missing one a
 //!   neutral 0.18 grey;
 //! - alpha-tested / alpha-blended non-glass parts: blendMode 2 with the
-//!   diffuse alpha as opacity map, as stock decals do;
+//!   diffuse alpha as opacity map, as stock decals do, and the matching
+//!   MaterialData blend state (root f2 1, alpha to coverage: `sync_blend`;
+//!   without it the cut-out drew as a solid square). No renderOrder: stock
+//!   car decals carry none and sit 0.3..4 mm over the body (median 2 mm
+//!   over 26 stock cars), the AC1 decal meshes we keep 1.4 mm;
+//! - the AC1 damage shader's dust, scratch, zone and dent maps go to the
+//!   stock body shader's damage / dirt slots (`damage_dirt`), as every
+//!   stock EXT_SKIN carries its own; AO stays in the base map, where AC1
+//!   bakes it (no AC1 shader has an AO slot; Kunos INT_OCC_* cabins);
+//! - coloured AC1 glass keeps its colour map on VehicleGlass
+//!   (`glass_colour`);
 //! - everything is clamped into the range stock car materials of the same
 //!   shader use (measured over the extracted stock cars: UberVehicleMaterial
 //!   Base_Roughness p10..p90 0.15..0.65, Base_Reflectance 0.5, VehicleGlass
@@ -251,8 +261,14 @@ pub fn kind_of(m: &Material, node: &str, under_wheel: bool, blur: bool, cockpit:
     // an opaque cut-out of their texture - no glass, the rear defroster
     // lines as orange dots; ks_nissan_skyline_r34's INT_Sbrinavetri
     // (defroster decal, ksPerPixel) is not glass
+    // ksCarPaintSimple too: 21 AC1 windows and lenses are that shader at
+    // blend mode 1 (ks_ford_escort_mk1 EXT_glass_windows, ks_porsche_panamera
+    // EXT_glass, ks_maserati_250f EXT_Window, ks_porsche_917_k EXT_glass,
+    // ks_maserati_levante's red lens) and stayed alpha-blended body parts;
+    // its rim blur and the 917's cockpit decals on glass are not glass
+    let simple_glass = m.blend_mode == 1 && sh.contains("carpaintsimple") && !re(r"(blur|decal)").is_match(&both);
     let glassy = sh.contains("windscreen") || sh.contains("glass")
-        || (m.blend_mode == 1 && (sh.contains("reflection") || sh.contains("perpixel")) && re(r"(glass|window|windscreen|windshield|vetro|cristal|screen)").is_match(&both))
+        || (m.blend_mode == 1 && (sh.contains("reflection") || sh.contains("perpixel") || simple_glass) && re(r"(glass|window|windscreen|windshield|vetro|cristal|screen)").is_match(&both))
         || (m.blend_mode == 1 && sh.contains("reflection") && re(r"(^|[^a-z])vetri").is_match(&both));
     if glassy && !sh.contains("broken") {
         let gauge = re(r"(dash|gauge|instrument|cluster|speedo|tacho|clock|meter|dial)").is_match(&both);
@@ -322,17 +338,19 @@ pub fn metalness(m: &Material) -> f32 {
 
 /// Whether AC1 cuts the part by its diffuse alpha (mean alpha `a`): a
 /// non-multimap material with the alpha-test flag, an alpha-test shader
-/// (ksPerPixelAT*) or alpha blending. A multimap's diffuse alpha is its
-/// detail mask, even on the _AT variants: ks_lamborghini_countach_s1's
-/// carpet and seat skin (ksPerPixelMultiMap_AT_NMDetail) have a diffuse
-/// alpha of 0 everywhere and are solid in AC1.
+/// (ksPerPixelAT*), alpha blending or alpha to coverage. A multimap's
+/// diffuse alpha is its detail mask, even on the _AT variants:
+/// ks_lamborghini_countach_s1's carpet and seat skin
+/// (ksPerPixelMultiMap_AT_NMDetail) have a diffuse alpha of 0 everywhere
+/// and are solid in AC1.
 pub fn cuts_out(m: &Material, a: f32) -> bool {
     if a >= 0.98 {
         return false;
     }
     let sh = m.shader.to_lowercase();
     let multimap = m.texture("txDetail").is_some() && uses_detail(m);
-    !multimap && (m.alpha_tested || m.blend_mode == 1 || sh.starts_with("ksperpixelat"))
+    // kn5 blend modes: 0 opaque, 1 alpha blend, 2 alpha to coverage
+    !multimap && (m.alpha_tested || m.blend_mode == 1 || m.blend_mode == 2 || sh.starts_with("ksperpixelat"))
 }
 
 /// Whether AC1 lays the detail map under the diffuse: the multimap /
@@ -398,6 +416,37 @@ pub enum Role {
     Detail(bool),
     /// the detail layer's splat weight from the diffuse alpha (1 - a)
     Splat,
+    /// one of the AC1 damage shader's maps repacked for the stock body
+    /// shader's damage / dirt slots (see `damage_dirt`)
+    Wear(Wear),
+}
+
+/// The stock damage / dirt maps (UberVehicleMaterial, sampled on UV0 as
+/// every stock EXT_SKIN sets it): Dirt_Map rgb = dust, grime, rubber
+/// amounts; Damage_Map rgb = cracks, edges, scratches; Damage_AreaMap rgb =
+/// the left, rear, right zones and Damage_AreaFrontMap r the front zone
+/// (the game's shader; stock formats BC1, BC1, BC1, BC4).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Wear {
+    /// AC1 txDust alpha (how much dust; its colour is the game's) -> dust
+    Dirt,
+    /// AC1 txDamage alpha (where the scratches show) -> scratches
+    Damage,
+    /// AC1 txDamageMask r, g, b (left, rear, right: measured against the
+    /// mesh, see `damage_dirt`) -> the same channels
+    Areas,
+    /// AC1 txDamageMask a (front) -> r
+    Front,
+}
+
+/// One texel of a repacked wear map from an AC1 texel.
+pub fn wear_px(w: Wear, c: [u8; 4]) -> [u8; 4] {
+    match w {
+        Wear::Dirt => [c[3], 0, 0, 255],
+        Wear::Damage => [0, 0, c[3], 255],
+        Wear::Areas => [c[0], c[1], c[2], 255],
+        Wear::Front => [c[3], c[3], c[3], 255],
+    }
 }
 
 /// An AC1 tiled detail map laid as the EVO Blue layer (ours; see
@@ -983,6 +1032,20 @@ impl<'a> Tex<'a> {
                 self.put(files, &p, &a, Fmt::Bc1, false, &src);
                 Some(p)
             }
+            Role::Wear(w) => {
+                let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
+                let px: Vec<u8> = img.px.chunks_exact(4).flat_map(|c| wear_px(w, [c[0], c[1], c[2], c[3]])).collect();
+                let a = Image { w: img.w, h: img.h, px };
+                let (suffix, fmt) = match w {
+                    Wear::Dirt => ("dirt", Fmt::Bc1),
+                    Wear::Damage => ("damage", Fmt::Bc1),
+                    Wear::Areas => ("areas", Fmt::Bc1),
+                    Wear::Front => ("areas_front", Fmt::Bc4),
+                };
+                let p = self.unique_path(files, &dir, &format!("{stem}_{suffix}"));
+                self.put(files, &p, &a, fmt, false, &src);
+                Some(p)
+            }
             Role::Rough(e, s) => {
                 let (exp, spec) = (e as f32 / 1000.0, s as f32 / 1000.0);
                 let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
@@ -1211,6 +1274,11 @@ fn widen(m: &mut Msg, other: &Msg, pat: &str) {
     }
 }
 
+/// Whether the template lists texture slot `name`.
+fn has_slot(m: &Msg, name: &str) -> bool {
+    m.subs(5).iter().any(|s| s.str(1).as_deref() == Some(name))
+}
+
 fn has(m: &Msg, name: &str) -> bool {
     crate::io::material::get_prop(m, name, 1).is_some()
 }
@@ -1223,13 +1291,24 @@ fn setp(m: &mut Msg, name: &str, v: &[f32]) {
     }
 }
 
-/// The `.material` bytes of one section.
+/// The `.material` of one section (its blend state synced to its
+/// `blendMode` variable, `sync_blend`).
 pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Msg {
+    let mut m = build_kind(files, tex, t, inp);
+    sync_blend(&mut m);
+    m
+}
+
+fn build_kind(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Msg {
     let m = inp.m;
     let skin = inp.skin.as_ref().map(|(n, p)| (*n, p.as_path()));
     let diffuse = m.texture("txDiffuse").unwrap_or("").to_string();
     match inp.kind {
-        Kind::Glass => glass(tex, if inp.interior { &t.glass_int } else { &t.glass_ext }, m, &diffuse, skin),
+        Kind::Glass => {
+            let mut g = glass(tex, if inp.interior { &t.glass_int } else { &t.glass_ext }, m, &diffuse, skin);
+            glass_colour(files, tex, &mut g, &diffuse, skin);
+            g
+        }
         Kind::LampGlass => {
             // the stock lens (clear, refractive); the AC1 lens texture only
             // where it carries colour (black.dds lenses are reflection only)
@@ -1402,6 +1481,36 @@ fn glass(tex: &mut Tex, tmpl: &Msg, _m: &Material, diffuse: &str, skin: Option<(
     g
 }
 
+/// Whether an AC1 glass map's (covered) mean is a colour the glass shows:
+/// clearly coloured (max - min channel at least 0.15) and drawn at alpha
+/// 0.3 or more (fainter, AC1 hardly shows the hue).
+pub fn coloured_glass(mu: [f32; 4]) -> bool {
+    let (hi, lo) = (mu[0].max(mu[1]).max(mu[2]), mu[0].min(mu[1]).min(mu[2]));
+    hi - lo >= 0.15 && mu[3] >= 0.3
+}
+
+/// A coloured AC1 window (ks_lotus_72d's yellow screen (0.51, 0.47, 0.10)
+/// at alpha 0.43) keeps its colour: `glass` alone keeps only how dark it
+/// is. VehicleGlass(Interior) with HasBaseColorMap takes txDiffuse's rgba
+/// as colour and opacity (Modulation_BaseColor 0: the map replaces
+/// Basecolor) unless UseOpacityOverride replaces the opacity, so the AC1
+/// map is drawn as AC1 blends it, texel for texel (ks_porsche_917_k: side
+/// windows at 0.1, the screen at 0.34, from one atlas).
+fn glass_colour(files: &mut Files, tex: &mut Tex, g: &mut Msg, diffuse: &str, skin: Option<(&str, &Path)>) {
+    if tex.covered_mean(diffuse, skin.map(|s| s.1)).filter(|mu| coloured_glass(*mu)).is_none() {
+        return;
+    }
+    if !has_slot(g, "txDiffuse") || !has(g, "HasBaseColorMap") {
+        return;
+    }
+    if let Some(p) = tex.get(files, diffuse, Role::Color, skin) {
+        set_slot(g, "txDiffuse", &p);
+        setp(g, "HasBaseColorMap", &[1.0]);
+        setp(g, "Modulation_BaseColor", &[0.0]);
+        setp(g, "UseOpacityOverride", &[0.0]);
+    }
+}
+
 /// One rim / rim-blur batch's material: the stock VehicleRim of that slot
 /// (its Velocity / InverseVelocity / blend switches as stock), one plain
 /// base layer carrying the AC1 rim's colour, normal and roughness maps.
@@ -1426,7 +1535,90 @@ pub fn build_rim(files: &mut Files, tex: &mut Tex, t: &Templates, m: &Material, 
         setp(&mut s, "blendMode", &[1.0]);
         setp(&mut s, "UseBlend", &[1.0]);
     }
+    sync_blend(&mut s);
     s
+}
+
+/// The stock body shader's damage / dirt slots (`Wear`); every stock
+/// EXT_SKIN* fills all five with the car's own maps (163 materials over 78
+/// stock cars).
+pub const WEAR_SLOTS: [&str; 5] = ["Dirt_Map", "Damage_Map", "Damage_AreaMap", "Damage_AreaFrontMap", "Damage_NormalMap"];
+
+/// The AC1 damage shader's own wear maps on the stock body shader's damage /
+/// dirt slots. AC1's ksPerPixelMultiMap_damage_dirt lays txDust (colour,
+/// alpha = amount) and txDamage (scratches, alpha = where) over the paint
+/// by txDamageMask's zones, and bends txNormal (the dent map) with damage,
+/// all on UV0. Its zones, measured against the mesh (ks_mazda_miata,
+/// ks_porsche_911_r, ks_ford_gt40: each channel's texels over the paint's
+/// vertices): r left, g rear, b right, a front - the game's Damage_AreaMap
+/// rgb (left, rear, right) and Damage_AreaFrontMap r. The paint had none of
+/// the slots (the bare template's are empty): the car never got dirty or
+/// scratched. The amounts and colours are the game's (Code_* at run time).
+fn damage_dirt(files: &mut Files, tex: &mut Tex, s: &mut Msg, m: &Material, skin: Option<(&str, &Path)>) {
+    let object_space = prop(m, "nmObjectSpace").map_or(false, |v| v > 0.5);
+    if !m.shader.to_lowercase().contains("damage") || !has_slot(s, "Dirt_Map") {
+        return;
+    }
+    let mut put = |slot: &str, ac1: &str, role: Role| {
+        if let Some(p) = m.texture(ac1).and_then(|t| tex.get(files, t, role, skin)) {
+            set_slot(s, slot, &p);
+        }
+    };
+    put("Dirt_Map", "txDust", Role::Wear(Wear::Dirt));
+    // the damage needs all three (the shader skips it without any)
+    if m.texture("txDamage").is_some() && m.texture("txDamageMask").is_some() {
+        put("Damage_Map", "txDamage", Role::Wear(Wear::Damage));
+        put("Damage_AreaMap", "txDamageMask", Role::Wear(Wear::Areas));
+        put("Damage_AreaFrontMap", "txDamageMask", Role::Wear(Wear::Front));
+        if !object_space {
+            put("Damage_NormalMap", "txNormal", Role::Normal);
+        }
+    }
+}
+
+/// Point `m`'s damage / dirt slots where `from`'s point (cleared without
+/// `from` or where it has none).
+pub fn copy_wear(m: &mut Msg, from: Option<&Msg>) {
+    for n in WEAR_SLOTS {
+        if has_slot(m, n) {
+            let p = from.and_then(|f| crate::io::material::get_slot(f, n)).unwrap_or_default();
+            set_slot(m, n, &p);
+        }
+    }
+}
+
+/// The MaterialData blend state (root f2) for the shader's `blendMode`
+/// variable. The two number the modes the other way round: over the 5212
+/// stock car materials every variable 2 (decals, grids, stitching: 180
+/// UberVehicleMaterial, 148 interior, 80 VehicleLed) and 4 carries f2 1
+/// (alpha to coverage), every variable 1 (glass, rim blur) f2 2 (alpha
+/// blend). Ours set only the variable on cut-outs (449 materials over 54
+/// converted cars) and left f2 at 0: an opaque pipeline state, the cut-out
+/// drawn as a solid square. Variable 0 leaves the template's state alone.
+pub fn blend_state(v: f32) -> Option<u64> {
+    match v.round() as i32 {
+        1 => Some(2),
+        2 | 4 => Some(1),
+        _ => None,
+    }
+}
+
+/// Set root f2 from the `blendMode` variable (`blend_state`). Alpha to
+/// coverage takes the stock opacity scale / cutoff (f9 2.0, f10 0.2: 89 of
+/// the 179 stock UberVehicleMaterial cut-outs, 73 VehicleLed, 50 rim decals;
+/// coverage = saturate(f9 x (alpha - f10))) where the template has none.
+pub fn sync_blend(m: &mut Msg) {
+    if let Some(f2) = crate::io::material::get_prop(m, "blendMode", 1).and_then(|v| blend_state(v[0])) {
+        m.set_varint(2, f2);
+        if f2 == 1 {
+            if m.f32(9).is_none() {
+                m.set_f32(9, 2.0);
+            }
+            if m.f32(10).is_none() {
+                m.set_f32(10, 0.2);
+            }
+        }
+    }
 }
 
 /// The base colour of a part whose AC1 map is near black (stock black trim).
@@ -1512,6 +1704,9 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
             setp(&mut s, "Base_HasNormalMap", &[1.0]);
             setp(&mut s, "Base_NormalScale", &[1.0]);
         }
+    }
+    if !inp.interior && rim.is_none() && matches!(inp.kind, Kind::Paint | Kind::Generic) {
+        damage_dirt(files, tex, &mut s, m, skin);
     }
     let mut rough = p.rough;
     let mut metal = p.metal;
@@ -1677,6 +1872,9 @@ mod tests {
         grad.blend_mode = 1;
         assert!(cuts_out(&grad, 0.6));
         assert!(!cuts_out(&mat("EXT_Body", "ksPerPixel"), 0.5));
+        let mut a2c = mat("EXT_Grille", "ksPerPixel");
+        a2c.blend_mode = 2;
+        assert!(cuts_out(&a2c, 0.5));
     }
 
     #[test]
@@ -1725,5 +1923,70 @@ mod tests {
         assert_eq!(kind_of(&gt86[1], "bumper", false, false, false, &h3), Kind::Generic);
         let only = vec![mat("LIVREA", "ksPerPixelMultiMap_damage_dirt")];
         assert!(damage_not_paint(&only, &h3).is_empty());
+    }
+
+    #[test]
+    fn blend_variable_sets_the_pipeline_state() {
+        // stock: variable 2 / 4 <-> f2 1 (alpha to coverage), 1 <-> f2 2
+        assert_eq!((blend_state(2.0), blend_state(4.0), blend_state(1.0), blend_state(0.0)), (Some(1), Some(1), Some(2), None));
+        let mut m = Msg::default();
+        set_prop(&mut m, "blendMode", &[2.0]);
+        sync_blend(&mut m);
+        assert_eq!((m.varint(2), m.f32(9), m.f32(10)), (Some(1), Some(2.0), Some(0.2)));
+        set_prop(&mut m, "blendMode", &[1.0]);
+        sync_blend(&mut m);
+        assert_eq!(m.varint(2), Some(2));
+        let mut opaque = Msg::default();
+        set_prop(&mut opaque, "blendMode", &[0.0]);
+        sync_blend(&mut opaque);
+        assert_eq!(opaque.varint(2), None);
+    }
+
+    #[test]
+    fn wear_maps_repack_the_ac1_channels() {
+        // AC1 damage mask r left, g rear, b right, a front
+        let c = [10, 20, 30, 40];
+        assert_eq!(wear_px(Wear::Areas, c), [10, 20, 30, 255]);
+        assert_eq!(wear_px(Wear::Front, c), [40, 40, 40, 255]);
+        // dust amount -> dust (r), scratches -> scratches (b)
+        assert_eq!(wear_px(Wear::Dirt, c), [40, 0, 0, 255]);
+        assert_eq!(wear_px(Wear::Damage, c), [0, 0, 40, 255]);
+        let mut paint = Msg::default();
+        for n in WEAR_SLOTS {
+            set_slot(&mut paint, n, &format!("x\\{n}.texture"));
+        }
+        let mut donor = Msg::default();
+        for n in WEAR_SLOTS {
+            set_slot(&mut donor, n, "abarth.texture");
+        }
+        copy_wear(&mut donor, Some(&paint));
+        assert_eq!(crate::io::material::get_slot(&donor, "Dirt_Map").as_deref(), Some("x\\Dirt_Map.texture"));
+        copy_wear(&mut donor, None);
+        assert_eq!(crate::io::material::get_slot(&donor, "Damage_AreaMap"), None);
+    }
+
+    #[test]
+    fn simple_paint_shader_windows_are_glass() {
+        let h = Hints::default();
+        let mut w = mat("EXT_glass_windows", "ksCarPaintSimple");
+        w.blend_mode = 1;
+        assert_eq!(kind_of(&w, "windows", false, false, false, &h), Kind::Glass);
+        let mut lens = mat("EXT_headlight_glass", "ksCarPaintSimple");
+        lens.blend_mode = 1;
+        assert_eq!(kind_of(&lens, "lights", false, false, false, &h), Kind::LampGlass);
+        // not the rim blur on that shader, nor decals printed on glass
+        let mut blur = mat("EXT_Rim_blur__rim_blur_D", "ksCarPaintSimple");
+        blur.blend_mode = 1;
+        assert_eq!(kind_of(&blur, "rim_blur_glass", false, false, false, &h), Kind::Generic);
+        let mut dec = mat("INT_decals_glass", "ksCarPaintSimple");
+        dec.blend_mode = 1;
+        assert_eq!(kind_of(&dec, "decals", false, false, true, &h), Kind::Generic);
+        // opaque: not glass
+        assert_eq!(kind_of(&mat("EXT_glass", "ksCarPaintSimple"), "x", false, false, false, &h), Kind::Generic);
+        // colour kept where AC1 shows one
+        assert!(coloured_glass([0.51, 0.47, 0.10, 0.43]));
+        assert!(coloured_glass([0.43, 0.01, 0.0, 0.84]));
+        assert!(!coloured_glass([0.76, 0.69, 0.65, 0.21]));
+        assert!(!coloured_glass([0.0, 0.21, 0.09, 0.14]));
     }
 }

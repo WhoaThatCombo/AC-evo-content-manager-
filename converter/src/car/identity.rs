@@ -264,6 +264,18 @@ pub fn year_in_text(name: &str, description: Option<&str>) -> Option<u32> {
     years(&d).into_iter().find(|&(i, _)| d[i + 4..].trim_start().starts_with("model year") || d[..i].trim_end().ends_with("model year")).map(|(_, y)| y)
 }
 
+/// The car's class and menu tags (`car::class`) into the `.moddedcarcontent`.
+pub fn apply_class(files: &mut Files, ident: &Identity, car: &Car) -> Result<crate::car::class::Class> {
+    let mc = format!("{}\\{}.moddedcarcontent", ident.base(), ident.id);
+    let mut m = Msg::parse(files.get(&mc).ok_or_else(|| anyhow!("the donor has no .moddedcarcontent"))?)?;
+    // a year the AC1 car never states (YEAR_UNKNOWN written) gives no generation
+    let known = !(ident.year == YEAR_UNKNOWN && car.ui("year").is_none());
+    let c = crate::car::class::classify(&crate::car::class::Input::of(car, known.then_some(ident.year)));
+    crate::car::class::apply(&mut m, &c);
+    files.put(&mc, m.encode());
+    Ok(c)
+}
+
 /// Display name, year, brand, final-state ids, localisation of the brand.
 pub fn apply(files: &mut Files, ident: &Identity, car: &Car) -> Result<Vec<String>> {
     let base = ident.base();

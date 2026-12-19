@@ -54,16 +54,16 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 35 | Lamps lit at the right time | headlights with ignition / lights switch only | headlights glowing when off | by construction (stock light stages) |
 | 36 | Indicators left/right | indicator section side vs blink channel | left indicator blinks right | by construction (side per vertex) |
 | 37 | Light cones / beams dropped | beam meshes not in the body | grey cone in front of the car | done |
-| 38 | Glass transparent | window batches on glass shaders, alpha < 1 | black windows | done (sweep 3): AC1 glass lands on glass shaders; 15 ksCarPaintSimple "glass" materials (Kunos) stay alpha-blended (keep their colour) |
+| 38 | Glass transparent | window batches on glass shaders, alpha < 1 | black windows | done (sweep 3): AC1 glass lands on glass shaders; the 21 ksCarPaintSimple blend-1 windows / lenses (Kunos) are glass too since materials 2 (not its rim blur or decals on glass); a coloured window keeps its map as VehicleGlass colour and per-texel opacity (ks_lotus_72d yellow screen), lenses as before |
 | 39 | Windows not doubled badly | exterior + copied interior glass don't z-fight | flickering windows | done (sweep 3): copied interior glass sits 2 mm inside (stock 2-4.5 mm); it was on the exterior surface |
 | 40 | Livery applies | EXT_SKIN/BANNER/CARBON present | paint selector does nothing | done (validator) |
 | 41 | Default skin = AC1 first skin | first livery matches AC1 skins order | car shows the wrong livery | checked: AC1 skin folder order, as AC1 (CM ui_skin.json priority not used) |
 | 42 | Every AC1 skin converted | livery count vs skins folders | missing liveries | done (noted) |
 | 43 | Skin textures differ per livery | skin texture hashes differ | every livery the same | done (sweep 3: distinct liveries = distinct AC1 skins) |
-| 44 | Paint colour vs AC1 | single-colour paint vs AC1 skin average | wrong default colour | new |
+| 44 | Paint colour vs AC1 | single-colour paint vs AC1 skin average | wrong default colour | done (identity-ui): each livery's colour (the single colour's default = the first) is the DOMINANT colour of the main paint section (most surface; was the first section) over area-weighted points on its upward / sideways faces, as AC1 shows it (detail + paint tone; texels under a textured carbon layer left out), not the texel mean: ks_ferrari_488_gt3 Rosso Scuderia was a 38/255 grey from EXT_SKIN, now #b71013 from EXT_SKIN_2; ks_ferrari_sf15t was brown #5f312e, now #cc2411; ks_mazda_miata Classic Red #cc0606 (mean #b90505). AC1's own livery.png swatches agree (#d40000, #db0002, #db0116) |
 | 45 | Year / name / brand | identity vs ui_car.json | "Ford GT40 2000" | done |
-| 46 | Country / class / tags | ui_car.json class/tags mapped | GT3 listed as road car | new |
-| 47 | Thumbnails | generated thumbnails non-empty, car centred | grey or empty car tile | done (sweep 4: thumbnails in every converted package) |
+| 46 | Country / class / tags | ui_car.json class/tags mapped | GT3 listed as road car | done (identity-ui, `car::class`): every converted car carried the donor's Abarth tags (fwd, front engine, hatchback, turbo) and Road; now property_1 Road / Race / Track from "class", property_2 by year (stock boundaries), property_3 Hybrid from ers.ini, and drivetrain / engine position / body / racing class / aspiration tags as the stock rows of system\cars.table; `<id>.json` repeats property_1..3; check-car checks one tag per group, the drivetrain against CarData and the json against the package. Country: no field in CarContentData / ModdedCarContentData, nothing to map |
+| 47 | Thumbnails | generated thumbnails non-empty, car centred | grey or empty car tile | done (sweep 4: thumbnails in every converted package; identity-ui: a skin without preview.jpg (chevrolet_impala's "template") takes the default skin's, check-car warns on a visual preset without a thumbnail; the AC1 preview is letterboxed centred into the 1024 square) |
 
 ## Tier 2: visible in the cockpit
 
@@ -105,14 +105,14 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 76 | Normal maps right way up | green channel convention vs AC1 | inside-out bumps | done (sweep 4): AC1 and EVO share the green convention (both shaders decode x T + y cross(T,N)-side B; mesh frames measured; the F2004 twins' wood map ported unchanged, G +0.94); generated tyres / ring discs had their bitangent reversed, fixed. examples/nrmcurl.rs |
 | 77 | Normal map on the right slot | no colour texture in a normal slot | rainbow shading | done (sweep 4: by the .texture source name, no diffuse in a normal slot or the reverse) |
 | 78 | Alpha-tested parts | AC1 alpha-test materials keep cutout | mesh grilles turn solid | done (sweep 4): a dark cut-out map (ks_corvette_c7r window net, Countach speaker grille, F40 gradient) became a solid grey panel; now keeps its colour and cut. A multimap's alpha stays its detail mask even on _AT shaders (Countach carpet: alpha 0, solid in AC1) |
-| 79 | Blended parts | AC1 blend modes kept for glass/decals | decals as black squares | new |
-| 80 | Decals sorted over body | decal batches after body, offset | decals flicker | new |
+| 79 | Blended parts | AC1 blend modes kept for glass/decals | decals as black squares | done (materials 2): every cut-out (decals, grilles, stitching, LED cut-outs: 449 materials over the 54 sweep cars) set only the shader variable blendMode 2 and left the MaterialData blend state (root f2) opaque; the forward shader never cuts, only the alpha-to-coverage prepass does, so each drew as a solid square. Now f2 1 with the stock opacity scale / cutoff (2.0 / 0.2), as the 5212 stock car materials pair them (`materials::sync_blend`); kn5 blend mode 2 (alpha to coverage) cuts too |
+| 80 | Decals sorted over body | decal batches after body, offset | decals flicker | done (materials 2, measured): stock car decals carry no renderOrder and sit anywhere in the section list; they float 0.3..4 mm over the body (median of per-section medians 2 mm, 26 stock cars). Ours keep the AC1 decal geometry: median 1.4 mm over 174 cut-out sections; a few mod decals sit 0.03..0.2 mm (nohesi M3 / CT5-V symbols), as in AC1 |
 | 81 | Emissive parts | AC1 ksEmissive kept on lamps/screens only | body glows | done (partly) |
 | 82 | Metallic / roughness | AC1 ksSpecular / ksSpecularEXP → EVO roughness band | plastic chrome, mirror-like rubber | done (sweep 4): metalness from fresnelC capped at fresnelMaxLevel, none without reflection; 454 of 23782 fleet materials were mirrors (Impala leather 0.8 under a 0.085 cap) |
 | 83 | Chrome stays chrome | high-reflection AC1 materials → metallic | grey chrome | done (sweep 4, as 82; names that say chrome only raise reflective materials) |
 | 84 | Carbon has its weave | carbon textures and scale kept | plain black carbon | by construction (detail layer, materials::apply_detail) |
 | 85 | Detail maps tile right | detail UV scale vs AC1 detailUVMultiplier | blurry or tiny detail | by construction (layer UV scale = detailUVMultiplier) |
-| 86 | Texture resolution kept | output size vs AC1 (after budget) | blurry badges | new |
+| 86 | Texture resolution kept | output size vs AC1 (after budget) | blurry badges | done (materials 2): full-resolution conversions keep every AC1 texture at its size (5 cars: each sourced texture the same size as AC1); the caps (colour 4096, other maps 2048) touch 8 of 4073 textures over the 54 sweep cars (4K normal / multimap maps); the 560 MB budget is never reached (largest 183 MB of mips at full size, Miata). The sweep packages are at ACECONV_TEXMAX 256 by design |
 | 87 | sRGB vs linear | colour textures sRGB, data linear | washed out or too dark | done (sweep 4: colour BC1 / BC7 sRGB, normals BC6H, masks BC4; LCD / LED maps RGBA8 by design) |
 | 88 | Duplicate textures merged | identical textures stored once | bloated package | done (deep pack) |
 | 89 | Case-only name clashes | no two textures differing in case | wrong texture shown | done |
@@ -121,8 +121,8 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 92 | Smoothing kept | vertex normals vs AC1 | faceted body | done (sweep 4: vertex normals match AC1; under a non-uniform node scale ours use the inverse transpose) |
 | 93 | UV seams kept | UV ranges / no collapsed UVs | stretched textures | done (sweep 4: UVs match AC1; mirrors use render-target UVs by design) |
 | 94 | Disc / caliper UVs in 0..1 | stock rule | smeared disc | done (validator) |
-| 95 | AO / dirt on interior | interior AO present | flat-lit cabin | new |
-| 96 | Damage / dirt textures | damage_dirt set present | car never gets dirty | new |
+| 95 | AO / dirt on interior | interior AO present | flat-lit cabin | done (by construction): no AC1 shader has an AO slot (slots over the 54 sweep cars: txDiffuse, txNormal, txMaps, txDetail, ...); AC1 cabins bake AO into the diffuse (Kunos INT_OCC_* on cockpit_AO.dds, the mods' *_AO materials), which is our base map. Stock keeps AO in a separate Base_AmbientOcclusionMap; ours leave it off rather than lay the donor's on other UVs |
+| 96 | Damage / dirt textures | damage_dirt set present | car never gets dirty | done (materials 2): the paint had no damage / dirt maps (only the single-colour preset, with the donor Abarth's on other UVs). Now the AC1 damage shader's txDust (amount -> dust), txDamage (-> scratches), txDamageMask (zones r left, g rear, b right, a front, measured on 3 Kunos cars = the game's Damage_AreaMap rgb + Damage_AreaFrontMap r) and dent txNormal fill the five stock slots on the paint, its skins and the single-colour preset (`materials::damage_dirt`) |
 
 ## Tier 4: geometry and LODs
 
@@ -217,7 +217,7 @@ Columns: what to check | how to measure it | what a failure looks like.
 | # | Check | Measure | Failure looks like | Status |
 |---|---|---|---|---|
 | 164 | Loads in the game | game-check | crash / missing car | done |
-| 165 | Car listed in the right class | class mapping | car in the wrong menu | new |
+| 165 | Car listed in the right class | class mapping | car in the wrong menu | done (identity-ui, see 46): car select filters on property_1..3 and groups sub_categories (components.js TagGroups); a GT3 is now Race + gt3, an F1 car Race + open_wheel + formula. In-game menu listing not yet seen |
 | 166 | Localised names | en.loc entries for car, presets, setup | raw ids in the UI | done (validator) |
 | 167 | Brand badge | brand art present | blank badge | done (validator) |
 | 168 | Unique id | no clash with stock / other mods | car replaces another | done |

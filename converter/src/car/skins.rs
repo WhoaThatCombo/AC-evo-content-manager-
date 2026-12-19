@@ -12,10 +12,16 @@
 //! - livery i: every section whose textures the skin resolves differently
 //!   from the default skin gets its own material (the default skin's are the
 //!   meshes' own materials); a slot per such section in design i;
-//! - a representative colour per livery (ours): the mean linear colour of
-//!   the livery's baked paint albedo (for the single-colour Kunos street
-//!   cars that is the paint), as an `.oemmultilayercolor` the visual preset
-//!   shows;
+//! - a representative colour per livery (ours): the DOMINANT colour of the
+//!   main paint section (the paint section with the most surface) as AC1
+//!   shows it (`dominant`: the paint albedo with its detail layer and paint
+//!   tone, over the texels a mesh samples, the most common colour bin's
+//!   mean), as an `.oemmultilayercolor` the visual preset shows. The mean
+//!   it replaced blended a livery's base with its stripes, numbers and the
+//!   black of unused atlas corners (ks_ferrari_488_gt3 "rosso scuderia" read
+//!   a 38/255 grey, now #b71013; ks_ferrari_sf15t a brown, now #cc2411;
+//!   the skins' own AC1 livery.png swatches: #d40000, #db0002); for a solid
+//!   Kunos street paint the two agree;
 //! - "Single Colour": the donor's layered paint material on the main paint
 //!   section, its paint layer masked to where the AC1 diffuse alpha shows
 //!   the detail colour, OEM colours = the liveries' colours (stock cars
@@ -87,6 +93,139 @@ fn signature(m: &crate::ac1::kn5::Material, skin: &Skin, tex: &Tex, cache: &mut 
         cache.insert(key, h);
         h
     }).collect()
+}
+
+/// A material's surface (mesh-local triangle area): picks the main paint
+/// section.
+fn surface(k: &Kn5, mat: usize) -> f64 {
+    let mut nodes = Vec::new();
+    k.root.walk(crate::ac1::kn5::IDENTITY, &mut nodes);
+    let mut a = 0f64;
+    for (n, _) in nodes {
+        let crate::ac1::kn5::NodeKind::Mesh(mesh) = &n.kind else { continue };
+        if mesh.material_id < 0 || mesh.material_id as usize != mat {
+            continue;
+        }
+        for t in 0..mesh.index_count() / 3 {
+            let p = [0, 1, 2].map(|j| mesh.position(mesh.index(t * 3 + j) as usize));
+            let (u, v) = ([p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]], [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]]);
+            let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let x = ((c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) as f64).sqrt() * 0.5;
+            if x.is_finite() {
+                a += x;
+            }
+        }
+    }
+    a
+}
+
+/// Points on material `mat`'s surface, for what a viewer sees of it: UV
+/// and weight (world area) of stratified samples on every triangle (about
+/// 60000 in all), leaving out the faces turned to the ground (an F1 car's
+/// black floor is a third of its paint surface).
+fn surface_samples(k: &Kn5, mat: usize) -> Vec<([f32; 2], f32)> {
+    let mut nodes = Vec::new();
+    k.root.walk(crate::ac1::kn5::IDENTITY, &mut nodes);
+    let mut tris: Vec<([[f32; 2]; 3], f32)> = Vec::new();
+    for (n, wm) in nodes {
+        let crate::ac1::kn5::NodeKind::Mesh(mesh) = &n.kind else { continue };
+        if mesh.material_id < 0 || mesh.material_id as usize != mat {
+            continue;
+        }
+        for t in 0..mesh.index_count() / 3 {
+            let ix = [0, 1, 2].map(|j| mesh.index(t * 3 + j) as usize);
+            let p = ix.map(|i| crate::ac1::kn5::xform(&wm, mesh.position(i)));
+            let (u, v) = ([p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]], [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]]);
+            let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+            let uv = ix.map(|i| mesh.uv(i));
+            if !(len > 0.0) || !len.is_finite() || c[1] / len < -0.5 || uv.iter().flatten().any(|x| !x.is_finite()) {
+                continue;
+            }
+            tris.push((uv, len * 0.5));
+        }
+    }
+    let total: f32 = tris.iter().map(|t| t.1).sum();
+    let mut out = Vec::new();
+    for (uv, a) in tris {
+        let n = ((a / total * 60000.0).ceil() as usize).clamp(1, 4000);
+        for s in 0..n {
+            let (mut r1, mut r2) = ((((s as f32) + 0.5) * 0.618_034).fract(), (((s as f32) + 0.5) * 0.754_878).fract());
+            if r1 + r2 > 1.0 {
+                (r1, r2) = (1.0 - r1, 1.0 - r2);
+            }
+            let q = [0, 1].map(|j| uv[0][j] + r1 * (uv[1][j] - uv[0][j]) + r2 * (uv[2][j] - uv[0][j]));
+            out.push((q, a / n as f32));
+        }
+    }
+    out
+}
+
+/// The dominant colour (linear) of paint material `mat` as AC1 shows it:
+/// at points over its surface (`surface_samples`), the albedo
+/// `Tex::albedo` bakes (diffuse x the detail where the alpha lets it
+/// through, paint tone; a tiled detail layer as its mean; a textured layer's
+/// texels left out), binned at 16 levels per sRGB channel, weighted by
+/// area; the mean of the fullest bin.
+fn dominant(tex: &Tex, k: &Kn5, mat: usize, samples: &[([f32; 2], f32)], skin: Option<&std::path::Path>) -> Option<[f32; 3]> {
+    let m = &k.materials[mat];
+    let dname = m.texture("txDiffuse")?;
+    let (img, _, _) = tex.image(dname, skin)?;
+    let tiled = tex.tiled_detail(m, skin, true);
+    // a textured layer (carbon weave) shows where the alpha is low: those
+    // texels are the layer, not the paint (ks_ferrari_sf15t's Carpaint: red
+    // at alpha 1, a black base under EXT_carbon_fiber at alpha 0 - the
+    // whole floor and wings - read as a black car)
+    let skip_layer = tiled.as_ref().is_some_and(|t| t.3);
+    let layered = tiled.map(|(d, _, _, _)| {
+        let mu = materials::mean(&d);
+        [0, 1, 2].map(|c| materials::srgb_lin(mu[c]).powf(0.75))
+    });
+    let det = if layered.is_none() {
+        m.texture("txDetail").filter(|_| materials::uses_detail(m)).and_then(|n| tex.image(n, skin)).map(|(d, _, _)| {
+            let mu = materials::mean(&d);
+            [0, 1, 2].map(|c| materials::srgb_lin(mu[c]))
+        })
+    } else {
+        None
+    };
+    let (w, h) = (img.w as usize, img.h as usize);
+    let texel = |uv: [f32; 2]| {
+        let (x, y) = (((uv[0] - uv[0].floor()) * w as f32) as usize % w, ((uv[1] - uv[1].floor()) * h as f32) as usize % h);
+        (y * w + x) * 4
+    };
+    let painted = skip_layer && samples.iter().any(|&(uv, _)| img.px[texel(uv) + 3] >= 128);
+    let mut bins: crate::det::HashMap<u16, ([f64; 3], f64)> = crate::det::HashMap::default();
+    for &(uv, wgt) in samples {
+        let i = texel(uv);
+        let c = &img.px[i..i + 4];
+        if painted && c[3] < 128 {
+            continue;
+        }
+        let a = c[3] as f32 / 255.0;
+        let v: [f32; 3] = [0, 1, 2].map(|k| {
+            let l = materials::srgb_lin(c[k] as f32 / 255.0);
+            match (&layered, &det) {
+                (Some(lm), _) => materials::paint_tone(l) * (a + lm[k] * (1.0 - a)),
+                (None, Some(d)) => materials::paint_tone(l * (d[k] + (1.0 - d[k]) * a)),
+                (None, None) => materials::paint_tone(l),
+            }
+        });
+        let q = v.map(|l| ((materials::lin_srgb(l.clamp(0.0, 1.0)) * 15.0).round() as u16).min(15));
+        let e = bins.entry(q[0] << 8 | q[1] << 4 | q[2]).or_insert(([0.0; 3], 0.0));
+        for k in 0..3 {
+            e.0[k] += (v[k] * wgt) as f64;
+        }
+        e.1 += wgt as f64;
+    }
+    // the fullest bin (ties: the lower key, for determinism)
+    let (_, (s, n)) = bins.into_iter().max_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then(b.0.cmp(&a.0)))?;
+    Some([0, 1, 2].map(|k| (s[k] / n) as f32))
+}
+
+fn srgb_hex(c: [f32; 3]) -> String {
+    let b = c.map(|l| (materials::lin_srgb(l.clamp(0.0, 1.0)) * 255.0).round() as u8);
+    format!("#{:02x}{:02x}{:02x}", b[0], b[1], b[2])
 }
 
 /// `img` scaled to fit a `size` square, centred on transparent.
@@ -219,7 +358,10 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
     for p in files.under(&oem_dir) {
         files.remove(&p);
     }
-    let paint_secs: Vec<&Section> = sections.iter().filter(|s| s.kind == Kind::Paint).collect();
+    let mut paint_secs: Vec<&Section> = sections.iter().filter(|s| s.kind == Kind::Paint).collect();
+    // the main paint section first (the most surface)
+    paint_secs.sort_by(|a, b| surface(k, b.material).total_cmp(&surface(k, a.material)));
+    let paint_samples = paint_secs.first().map(|ps| surface_samples(k, ps.material)).unwrap_or_default();
     let skinnable: Vec<&Section> = sections.iter().filter(|s| s.kind != Kind::Mirror && !s.path.contains("common_assets")).collect();
     let default = skins.first();
     let mut visuals: Vec<String> = Vec::new();
@@ -258,7 +400,14 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
         let colour = paint_secs.first().and_then(|ps| {
             let m = &k.materials[ps.material];
             let sk = skin.map(|s| (s.folder.as_str(), s.dir.as_path()));
-            tex.albedo(files, m, sk, true, 1.0).map(|(_, c)| c)
+            let mean = tex.albedo(files, m, sk, true, 1.0).map(|(_, c)| c);
+            let dom = dominant(tex, k, ps.material, &paint_samples, sk.map(|s| s.1));
+            if li == 0 {
+                if let (Some(d), Some(mu)) = (dom, mean) {
+                    notes.push(format!("skins: {} colour {} (dominant; the mean is {}) from {}", skin_name, srgb_hex(d), srgb_hex(mu), ps.name));
+                }
+            }
+            dom.or(mean)
         }).unwrap_or([0.3, 0.3, 0.3]);
         let oem_path = format!("{oem_dir}\\{stem}_paint_{i}.oemmultilayercolor");
         let mut oem = oem_tmpl.clone();
@@ -390,7 +539,11 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
     let _ = cardesign1;
     // menu thumbnails: stock cars carry one per final state,
     // generated\thumbnails\<id>-<mech preset>-<visual preset>.texture,
-    // 1024 x 1024 BC7; ours from the AC1 skin's preview.jpg, centred
+    // 1024 x 1024 BC7; ours from the AC1 skin's preview.jpg, centred. A
+    // skin without one (chevrolet_impala's "template" folder: two PSDs)
+    // and the single colour take the default skin's, else any skin's: a
+    // visual without a thumbnail shows an empty tile
+    let preview = |s: &Skin| crate::ac1::car::find_ci(&s.dir, "preview.jpg").and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::io::texture::decode_any(&b).ok()).filter(|i| i.w > 0 && i.h > 0);
     let tdir = format!("{base}\\generated\\thumbnails");
     for p in files.under(&tdir) {
         if !p.ends_with("\\.texture") && !p.ends_with("\\.texturemips") {
@@ -398,8 +551,10 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
         }
     }
     for (vi, v) in visuals.iter().enumerate() {
-        let skin = skins.get(vi).or(default);
-        let Some(img) = skin.and_then(|s| crate::ac1::car::find_ci(&s.dir, "preview.jpg")).and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::io::texture::decode_any(&b).ok()) else { continue };
+        let Some(img) = skins.get(vi).and_then(preview).or_else(|| default.and_then(preview)).or_else(|| skins.iter().find_map(preview)) else {
+            notes.push(format!("skins: no AC1 preview.jpg for {v} - no thumbnail"));
+            continue;
+        };
         let vstem = v.rsplit('\\').next().unwrap_or(v).trim_end_matches(".visualcarpreset");
         let tp = format!("{tdir}\\{id}-{}-{vstem}.texture", ident.mech_preset());
         let e = crate::io::texture::encode(&letterbox(&img, 1024), crate::io::texture::Fmt::Bc7, true, "thumbnail.png");

@@ -149,6 +149,8 @@ pub struct ModMeta<'a> {
     /// the AC1 drivetrain.ini [TRACTION] TYPE (check-car compares the
     /// package's EVO traction type with it)
     pub ac1_traction: Option<&'a str>,
+    /// property_1..3 (car::class): type, generation, power
+    pub property: [u8; 3],
 }
 
 /// Write `<out>/<id>.kspkg` + `<id>.json`.
@@ -160,7 +162,7 @@ pub fn write_mod(files: &mut Files, out_dir: &Path, m: &ModMeta) -> Result<PathB
     files.map = list.into_iter().collect();
     let mut car = serde_json::json!({
         "name": m.mech_preset, "display_name": m.display_name, "performance_indicator": m.perf,
-        "property_1": 0, "property_2": 2, "property_3": 0,
+        "property_1": m.property[0], "property_2": m.property[1], "property_3": m.property[2],
     });
     if let Some(s) = m.source_folder {
         car["aceconv_source"] = serde_json::Value::String(s.to_string());

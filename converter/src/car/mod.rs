@@ -13,6 +13,7 @@ pub mod anim;
 pub mod animparts;
 pub mod belts;
 pub mod brand;
+pub mod class;
 pub mod body;
 pub mod cameras;
 pub mod dashfont;
@@ -445,9 +446,19 @@ pub fn convert(o: &Opts) -> Result<Report> {
     notes.extend(functions(&mut files, &id, &stem, &car, &k, &frame, &insts, &plan, &written.sections, &anim, &lamp_plan, &led_plan, &disp_plan)?);
     notes.extend(animparts::write(&mut files, &id, &anim)?);
     let secs: Vec<skins::Section> = written.sections.iter().map(|(n, kind, m, int, p)| skins::Section { name: n, kind: *kind, material: *m, interior: *int, path: p }).collect();
+    // the single-colour paint (made from the donor's EXT_SKIN) wears the
+    // paint section's own damage / dirt maps: the donor's follow the
+    // Abarth's UVs
+    let paint_tmpl = paint_tmpl.map(|mut pt| {
+        let ours = secs.iter().find(|s| s.kind == materials::Kind::Paint).and_then(|s| files.get(s.path)).and_then(|b| Msg::parse(b).ok());
+        materials::copy_wear(&mut pt, ours.as_ref());
+        pt
+    });
     let sk = skins::write(&mut files, &ident, &car, &k, &secs, &mut tex, &templates, paint_tmpl)?;
     notes.extend(sk.notes);
     notes.extend(identity::apply(&mut files, &ident, &car)?);
+    let class = identity::apply_class(&mut files, &ident, &car)?;
+    notes.push(format!("identity: class {}", class::label(&class)));
     let phys = physics::write(&mut files, &id, &stem, &car, &frame, o.content.as_deref())?;
     notes.extend(phys.notes);
     // sound: a failed sound stage is rolled back, the donor's (the game's shared) sounds stay
@@ -500,6 +511,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let perf = phys.perf;
     let pkg = crate::files::write_mod(&mut files, &o.out, &crate::files::ModMeta {
         id: &id, mech_preset: &ident.mech_preset(), display_name: &ident.display, perf, source_folder: Some(&car.folder), ac1_traction: Some(&phys.derived.ac1_traction),
+        property: class.property,
     })?;
     notes.push(format!("done in {:.1} s: {} files -> {}", t0.elapsed().as_secs_f64(), files.map.len(), pkg.display()));
     Ok(Report { id, package: pkg, notes })
