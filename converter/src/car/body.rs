@@ -1017,10 +1017,15 @@ fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Ve
             notes.push(format!("lods: {} is protected - simplified level kept", file.display()));
             continue;
         }
-        let Ok(k) = crate::ac1::kn5::parse(&map) else {
+        let Ok(mut k) = crate::ac1::kn5::parse(&map) else {
             notes.push(format!("lods: {} unreadable - simplified level kept", file.display()));
             continue;
         };
+        // the CSP config applies to every LOD, as in CSP
+        if let Some(dir) = file.parent() {
+            let folder = dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            crate::car::csp::apply(dir, &folder, &mut k);
+        }
         let mut dropped = Vec::new();
         let insts = geometry::flatten(&k, &mut dropped);
         let named = disc_named(&k, &insts);

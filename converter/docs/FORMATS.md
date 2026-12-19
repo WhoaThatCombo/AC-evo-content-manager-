@@ -410,6 +410,17 @@ Found black-box from the user's AC1 install (no implementation or description of
 
 See the module header of `src/ac1/kn5.rs` (public AC1 format: textures, materials, one node tree; mesh vertices 11 f32, skinned 19 f32).
 
+### CSP car config (`extension\ext_config.ini`, `<ac1>\extension\config\cars\loaded\<car>.ini`)
+
+Custom Shaders Patch's per-car ini (read by `car::fx::csp_config`: the car's own file first, else the config CSP ships for the car). Sections repeat; `[NAME_...]` auto-numbers; `;` and `//` comment; a later key overrides an earlier one; `[INCLUDE: x.ini]` pulls in a file (beside the config: read; `common\...` CSP library templates: not read). Values starting with `$` are inipp expressions / variables (`$" 0.5 * $X "`) and are not evaluated.
+
+- `[SHADER_REPLACEMENT_n]` (188 of 251 configured fleet cars, 1621 sections): picks meshes by `MESHES` (node names) and / or `MATERIALS` (material names), the union; `?` (and `*`) match any run of characters (`MATERIALS = ?` is every material, `?GLASS?`), case ignored. Keys: `SHADER`, `PROP_n` / `PROP_...` / `PROP_0_NAME` = `name, v[, v2, v3, v4]` (kn5 prop: one number -> value, 2/3/4 -> v2/v3/v4), `RESOURCE_n = slot` + one of `RESOURCE_TEXTURE_n` (a kn5 texture), `RESOURCE_FILE_n` (a file beside the config), `RESOURCE_COLOR_n` (`1`, `r, g, b[, a]` 0..1, `#rrggbb`: a solid texture), `BLEND_MODE` (OPAQUE / ALPHA_BLEND / ALPHA_TEST = kn5 blend 0 / 1 / 2), `IS_VISIBLE`, `IS_RENDERABLE`, `ACTIVE = 0` (section off), `SKINS` (per skin). Not looked at (no EVO counterpart or shadow-only): `IS_TRANSPARENT`, `CULL_MODE`, `CAST_SHADOWS`, `DOUBLE_FACE_SHADOW_BIASED`, `ADAPTIVE_EMISSIVE`, `LAYER`, `DEPTH_MODE`. Fleet props set: ksSpecular 303, ksAmbient 291, ksDiffuse 289, ksSpecularEXP 282, fresnelC 153, fresnelEXP 147, fresnelMaxLevel 142, extColoredReflection 106, extBounceBack 65 (+ PROP_... forms). `SHADER`: ksPerPixelReflection 27, ksPerPixelMultiMap_Emissive 16, ksPerPixelNM 13, ksWindscreen 7, ksPerPixel 8; CSP's own (smDigitalScreen...) are rare.
+- `[MESH_ADJUSTMENT_n]` (81 cars): `MESHES` + `MOVE_TO = modelRoot:y` (reparent, 78 of 84: wipers for CSP's animation), `IS_RENDERABLE = 0` / `IS_ACTIVE = 0` (hide, 5 sections).
+- `[MODEL_REPLACEMENT_n]` (8 sections): `FILE` (an extra kn5) + `HIDE` (meshes it replaces).
+- `[MATERIAL_*]` (`MATERIAL_CARPAINT_METALLIC` 166 cars, `MATERIAL_GLASS` 163, `MATERIAL_METAL_V2` 147, `MATERIAL_CARBON` 141, `MATERIAL_INTERIORPBR` 84, ...): templates of CSP's library (`common\materials_{carpaint,glass,interior,pbr}.ini`, `[TEMPLATE: X EXTENDS Y]`) that expand to SHADER_REPLACEMENT with CSP shaders (smCarPaint*, nePBR*) and inipp expressions over named parameters (carpaint: ksDiffuse = 0.5 x BrightnessAdjustment, ksAmbient = 0.45 x BrightnessAdjustment, ksSpecular / EXP = SpecularBase, fresnelMaxLevel = FresnelMax, fresnelC = FresnelC; interior: pbSmoothness / pbMetalness maps).
+
+`car::csp` applies SHADER_REPLACEMENT (AC1 `ks*` shaders only) and the hide / show keys to the parsed kn5 (LOD0 and every LOD) before any stage reads it; a material shared with meshes a section does not pick is copied for the picked ones.
+
 ### AC1 track folders
 
 Conventions read off the AC1 install's tracks (code: `src/track/scan.rs`):

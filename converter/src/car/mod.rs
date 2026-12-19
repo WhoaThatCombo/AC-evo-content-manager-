@@ -16,6 +16,7 @@ pub mod brand;
 pub mod class;
 pub mod body;
 pub mod cameras;
+pub mod csp;
 pub mod dashcheck;
 pub mod dashfont;
 pub mod display;
@@ -379,7 +380,10 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let donor = crate::files::load_donor(&donor_zip, identity::DONOR_ID).with_context(|| format!("donor {}", donor_zip.display()))?;
     let mut files = identity::clone_donor(donor, &ident);
     let base = ident.base();
-    let k = car.kn5()?;
+    let mut k = car.kn5()?;
+    // the car as CSP draws it (shader replacements, hidden meshes) before
+    // any stage reads the model
+    notes.extend(csp::apply(&car.dir, &car.folder, &mut k));
     let frame = frame::Frame::build(&car, &k);
     notes.extend(frame.notes.iter().cloned());
     let insts = geometry::flatten(&k, &mut notes);
@@ -547,7 +551,8 @@ pub fn physics_dry_run(ac1: &Path, donor: &std::collections::BTreeMap<String, Ve
         d.put(k, v.clone());
     }
     let mut files = identity::clone_donor(d, &ident);
-    let k = car.kn5()?;
+    let mut k = car.kn5()?;
+    csp::apply(&car.dir, &car.folder, &mut k);
     let frame = frame::Frame::build(&car, &k);
     let r = physics::write(&mut files, &ident.id, &ident.stem, &car, &frame, content)?;
     let cdp = files.find_ci(&format!("{}\\data\\cardata.car", ident.base())).ok_or_else(|| anyhow::anyhow!("no CarData"))?;
