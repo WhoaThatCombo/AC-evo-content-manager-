@@ -265,6 +265,29 @@ impl Frame {
         Some((self.wheel_centres.get(l)?[0] - self.wheel_centres.get(r)?[0]).abs())
     }
 
+    /// How far a corner's drawn wheel moves (across and along, not up) from
+    /// the model's wheel node to the physics wheel. AC1 draws its wheels where
+    /// the physics puts them; EVO draws them at the HUB bones (plus travel),
+    /// so a mod whose kn5 and suspensions.ini disagree (an_nextgen_ford: 96 mm
+    /// across) showed its wheels where AC1 never did. Under 5 mm, or beyond
+    /// a plausible model error (25 cm across, 40 cm along), nothing moves.
+    pub fn hub_shift(&self, c: &str) -> [f64; 3] {
+        let (Some(w), Some(p)) = (self.wheel_centres.get(c), self.physics_wheels.get(c)) else { return [0.0; 3] };
+        let (dx, dz) = (p[0] - w[0], p[2] - w[2]);
+        if (dx.abs() < 0.005 && dz.abs() < 0.005) || dx.abs() > 0.25 || dz.abs() > 0.4 {
+            return [0.0; 3];
+        }
+        [dx, 0.0, dz]
+    }
+
+    /// The drawn wheel centre (the HUB bone): the model's, at the physics
+    /// wheel's track and wheelbase (`hub_shift`).
+    pub fn hub(&self, c: &str) -> [f64; 3] {
+        let w = self.wheel_centres.get(c).copied().unwrap_or([0.0; 3]);
+        let d = self.hub_shift(c);
+        [w[0] + d[0], w[1], w[2] + d[2]]
+    }
+
     /// AC1 point -> EVO car space.
     pub fn evo(&self, p: [f64; 3]) -> [f64; 3] {
         [p[0] + self.datum[0], p[1] + self.datum[1], p[2] + self.datum[2]]

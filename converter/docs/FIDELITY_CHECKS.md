@@ -1,0 +1,253 @@
+# Fidelity checks: converted content against its AC1 original
+
+The validator (`check-car`, `check-track`, `game-check`) answers "will the game
+load it". This list is the other question: **does it still look, sound and
+drive like the AC1 original?** Each check compares the converted output with
+its own AC1 source, or with the part it has to fit against, and flags a
+difference. Fixed thresholds fail across modelling styles: compare each car
+with itself.
+
+Status:
+- `done` = a check or fix exists (the validator, or the 2026-12-18 sweep);
+- `new` = not checked yet.
+
+Columns: what to check | how to measure it | what a failure looks like.
+
+## Tier 1: visible at a glance, cheap to measure (do these first)
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 1 | Rim fits tyre across its width | rim x extent at the tyre bead radius vs bead half-width, against AC1 | rim flange stands proud / tyre pinched (GT40) | done |
+| 2 | Tyre centred on its rim | AC1 tyre mid-plane vs WHEEL node | tyre beside its rim (Evora 72 mm) | done |
+| 3 | Tyre reaches the rim | our tyre inner radius vs our rim radius, against AC1 | ring of daylight between rim and tyre (S14) | done |
+| 4 | Rear-view mirror present | MIRROR_0 batch exists when AC1 has a centre mirror | blank rear-view mirror | done |
+| 5 | Door mirrors on the correct side | MIRROR_1 batch centroid x > 0, MIRROR_2 < 0 | left mirror shows the right view | done (sweep 2: none wrong) |
+| 6 | Mirror glass faces backwards | mirror batch normal vs car -z | mirror shows the sky or the dash | done (sweep 2: none wrong) |
+| 7 | Mirror UVs fill 0..1 | MIRROR_x texcoords1 extent | reflection stretched or one corner only | new |
+| 8 | Wheel positions match AC1 | WHEEL_xx world position (HUB+WHEEL bones) vs AC1 WHEEL node world | wheels outside / inside the arches | done (sweep 2) |
+| 9 | Wheel positions match physics | bone wheel centres vs .suspension track/wheelbase | car floats, wheels clip on bumps | done: hubs at the physics wheels (29 of 52 cars were 20-200 mm off) |
+| 10 | Tyre touches the ground at rest | wheel centre height − tyre radius vs ride height | car hovers or sinks into the road | checked: rest pose ±13-26 mm on raked models (physics settles it), left |
+| 11 | Body ground clearance | lowest body vertex vs ground at ride height, vs AC1 | splitter through the road / lifted look | done (sweep 2) |
+| 12 | Body size vs AC1 | exterior mesh width/height/length vs AC1 non-wheel bbox | car scaled wrong | done (sweep 2) |
+| 13 | Body centred | exterior x extent symmetric, vs AC1 asymmetry | car offset sideways | done (sweep 2) |
+| 14 | Body faces forward | exterior front (lamps, grille) at +z | car drives backwards | done (sweep 2) |
+| 15 | Brake disc inside the rim | disc radius < rim barrel inner radius | disc pokes through the spokes | checked: only source quirks |
+| 16 | Caliper inside the rim | caliper max radius < rim barrel inner radius, caliper within rim width | caliper clips through the rim | checked: only source quirks |
+| 17 | Disc centred on the wheel | DISC_xx geometry centre vs wheel centre | disc wobbles or sits off-axis | checked: off-centre discs are in the source models |
+| 18 | Disc spins, caliper doesn't | disc on DISC_xx, caliper on SUSP_xx | caliper rotating with the wheel | new |
+| 19 | Left/right rims mirror images | rim_lf vs rim_rf mirrored extents | one side's rim deeper / offset | done (sweep) |
+| 20 | Every corner has its own rim | rim mesh per corner, borrowed ones noted | rear wheels wear the front design | new |
+| 21 | Rim blur matches its rim | blur mesh radius/width vs static rim | wheel changes size when spinning | new |
+| 22 | Tyre width vs body | body vertices inside the tyre vs AC1's own count | tyre through the fender | done (validator, absolute) / new (vs AC1) |
+| 23 | Tyre radius vs model | tyres.ini radius vs AC1 tyre mesh | tyre visibly smaller/bigger than modelled | done (noted, by design) |
+| 24 | Sidewall lettering kept | baked tyre texture non-empty where AC1 has decals | plain black tyres | new |
+| 25 | Steering wheel position | STEER_BASE vs AC1 STEER_HR | wheel floats in front of the dash | done (sweep 2) |
+| 26 | Steering wheel turns about its column | steer bone axis vs AC1 STEER_HR z axis | wheel wobbles when turning | new |
+| 27 | Steering ratio matches | AC1 STEER_ANIMATION / LOCK vs EVO steer anim range | hands/wheel turn too little or too much | new |
+| 28 | Driver eye inside the cabin | cockpit camera inside the interior bbox, below the roof | camera in the roof or in the seat | done (validator, vs stock) |
+| 29 | Driver sits in the seat | driver hip vs AC1 driver_base_pos hips | driver floating / through the floor | new |
+| 30 | Driver hands on the wheel | wrist targets vs steering wheel rim radius | hands in the air | done (noted) |
+| 31 | Driver feet reach the pedals | foot bones vs pedal positions | feet through the floor | new |
+| 32 | Lamps all mapped | every lights.ini / CSP lamp mesh in a lamp section | dead headlight / brake light | done (noted) |
+| 33 | Lamp function right | brake vs tail vs indicator vs reverse assignment against lights.ini | brake light on as indicator | new |
+| 34 | Lamp colour right | emissive colour vs AC1 OFF/ON colour | white tail lights | new |
+| 35 | Lamps lit at the right time | headlights with ignition / lights switch only | headlights glowing when off | new |
+| 36 | Indicators left/right | indicator section side vs blink channel | left indicator blinks right | new |
+| 37 | Light cones / beams dropped | beam meshes not in the body | grey cone in front of the car | done |
+| 38 | Glass transparent | window batches on glass shaders, alpha < 1 | black windows | new |
+| 39 | Windows not doubled badly | exterior + copied interior glass don't z-fight | flickering windows | new |
+| 40 | Livery applies | EXT_SKIN/BANNER/CARBON present | paint selector does nothing | done (validator) |
+| 41 | Default skin = AC1 first skin | first livery matches AC1 skins order | car shows the wrong livery | new |
+| 42 | Every AC1 skin converted | livery count vs skins folders | missing liveries | done (noted) |
+| 43 | Skin textures differ per livery | skin texture hashes differ | every livery the same | new |
+| 44 | Paint colour vs AC1 | single-colour paint vs AC1 skin average | wrong default colour | new |
+| 45 | Year / name / brand | identity vs ui_car.json | "Ford GT40 2000" | done |
+| 46 | Country / class / tags | ui_car.json class/tags mapped | GT3 listed as road car | new |
+| 47 | Thumbnails | generated thumbnails non-empty, car centred | grey or empty car tile | new |
+
+## Tier 2: visible in the cockpit
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 48 | Every needle found | analog_instruments needles mapped to bones with geometry | dead gauge | done (validator) |
+| 49 | Needle pivots right | needle bone vs AC1 needle node pivot | needle swings off the dial | new |
+| 50 | Needle range right | needle angle at min/max vs AC1 STEP / MIN / MAX | speedo reads 2x | new |
+| 51 | Needle rotation sign | needle angle increases clockwise as in AC1 | needle runs backwards | new |
+| 52 | Rev counter matches the limiter | rpm needle at limiter vs AC1 red line | redline at wrong mark | new |
+| 53 | Fuel / temp / oil needles wired | channel assignment vs AC1 names | water temp shows fuel | done (fidelity rounds) |
+| 54 | Digital dash shows | display pages exist when AC1 has digital items | blank screen | done (noted) |
+| 55 | Digital items positioned | display item rects inside the screen mesh UV | text off the screen | new |
+| 56 | Digital font legible | traced font size vs screen resolution | unreadable digits | new |
+| 57 | Gear indicator values | N/R/1-n mapping | shows 0 in first | new |
+| 58 | Shift lights | LED thresholds vs AC1 RPM_SWITCH, ≤ limiter | lights never come on | done (validator) |
+| 59 | Dash backlights | lit with headlamps / ignition as AC1 | dark dash at night | done (noted) |
+| 60 | Cockpit LODs | interior LOD tris drop sanely | cabin vanishes when close | new |
+| 61 | Interior visible from outside | interior through the windows | empty cabin from outside | new |
+| 62 | Seat belts on/off | belt meshes switch | belts always on | done (noted) |
+| 63 | Wipers animate | wiper anim bound | wipers frozen | done (validator: no clips) |
+| 64 | Wiper sweep angle | anim rotation vs AC1 anim | wiper through the A-pillar | new |
+| 65 | Shifter animates | shift anim bound and per gear | shifter frozen | new |
+| 66 | Paddles move | paddle anim bound | paddles frozen | new |
+| 67 | Pedals move | pedal layers rotation vs AC1 | pedals frozen | done (noted) |
+| 68 | Steering-wheel display | screens on the wheel follow it | screen stays as wheel turns | new |
+| 69 | Mirror camera position | mirror camera at the mirror, facing back | mirror shows the car's inside | new |
+| 70 | Mirror VR yaw | per-side mirror yaw | mirrors aimed at the sky | done (noted) |
+| 71 | Onboard cameras | cameras.ini cameras converted, positions inside/at car | chase cam inside the car | new |
+| 72 | Bonnet / bumper cam | inside the car's length, above the body | camera under the bonnet | new |
+| 73 | Chase cams distance | vs car length (stock band) | camera too far / clips | done (validator, vs stock) |
+
+## Tier 3: materials and textures
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 74 | Every AC1 texture referenced | each material's AC1 textures resolve | white / pink parts | new |
+| 75 | Texture not blank | converted texture mean / variance vs AC1 | flat grey part | new |
+| 76 | Normal maps right way up | green channel convention vs AC1 | inside-out bumps | new |
+| 77 | Normal map on the right slot | no colour texture in a normal slot | rainbow shading | new |
+| 78 | Alpha-tested parts | AC1 alpha-test materials keep cutout | mesh grilles turn solid | new |
+| 79 | Blended parts | AC1 blend modes kept for glass/decals | decals as black squares | new |
+| 80 | Decals sorted over body | decal batches after body, offset | decals flicker | new |
+| 81 | Emissive parts | AC1 ksEmissive kept on lamps/screens only | body glows | done (partly) |
+| 82 | Metallic / roughness | AC1 ksSpecular / ksSpecularEXP → EVO roughness band | plastic chrome, mirror-like rubber | new |
+| 83 | Chrome stays chrome | high-reflection AC1 materials → metallic | grey chrome | new |
+| 84 | Carbon has its weave | carbon textures and scale kept | plain black carbon | new |
+| 85 | Detail maps tile right | detail UV scale vs AC1 detailUVMultiplier | blurry or tiny detail | new |
+| 86 | Texture resolution kept | output size vs AC1 (after budget) | blurry badges | new |
+| 87 | sRGB vs linear | colour textures sRGB, data linear | washed out or too dark | new |
+| 88 | Duplicate textures merged | identical textures stored once | bloated package | done (deep pack) |
+| 89 | Case-only name clashes | no two textures differing in case | wrong texture shown | done |
+| 90 | Double-sided parts | AC1 double-sided materials render both sides | missing back faces | done (split) |
+| 91 | Back-face winding | normals outward vs triangle winding | inside-out panels | new |
+| 92 | Smoothing kept | vertex normals vs AC1 | faceted body | new |
+| 93 | UV seams kept | UV ranges / no collapsed UVs | stretched textures | new |
+| 94 | Disc / caliper UVs in 0..1 | stock rule | smeared disc | done (validator) |
+| 95 | AO / dirt on interior | interior AO present | flat-lit cabin | new |
+| 96 | Damage / dirt textures | damage_dirt set present | car never gets dirty | new |
+
+## Tier 4: geometry and LODs
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 97 | No missing parts | AC1 mesh nodes with tris vs converted batches (count / area) | missing spoiler, grille, badge | done (sweep 2: area ratio median 1.00) |
+| 98 | No duplicated parts | same geometry twice (exterior + interior) | z-fighting | new |
+| 99 | Hidden AC1 parts stay hidden | AC1 isRenderable / isActive false nodes left out | ghost parts | new |
+| 100 | Damage parts hidden | AC1 damage glass / bent parts not shown | cracked glass on a new car | new |
+| 101 | Animated parts on their bones | doors, wings, pop-ups bound | doors frozen open | done (validator) |
+| 102 | Door hinge axis | door anim rotation axis vs AC1 | door swings off the car | new |
+| 103 | Active aero moves | AC1 wing animations kept | wing never deploys | new |
+| 104 | Pop-up headlights | animation bound to lights | lamps stay down | new |
+| 105 | Exhaust tips at the tail | exhaust emitter positions vs AC1 tips | flames from the roof | done (sweep 2: none wrong) |
+| 106 | Exhaust direction | emitter facing backwards | flames forwards | new |
+| 107 | LOD switch distances | lods.ini IN/OUT vs ours | pop-in close up | matches stock (10/20/50/100 m on every stock car) |
+| 108 | LOD silhouettes | LODn bbox vs LOD0 | car shrinks at distance | new |
+| 109 | Author LODs used | lods from kn5 vs simplified | low-detail close up | done (noted) |
+| 110 | LOD keeps wheels | wheel parts in every LOD | wheels vanish at distance | new |
+| 111 | Collider vs body | collider bbox vs body bbox | crashes register in mid-air | done: box around the body when the AC1 collider is unusable (was the donor's) |
+| 112 | Shadow footprint | shadow box vs body | shadow too big / offset | done (noted) |
+| 113 | Contact shadow under tyres | tyre shadow present | wheels float | new |
+| 114 | Plate / number boards | plate meshes kept / skin numbers | blank plates | new |
+| 115 | Antennas / thin parts | thin geometry kept (not dropped as degenerate) | missing aerial | new |
+| 116a | Parts parked far away | parts wholly metres from the car (CSP option parts) | wing floating 13 m above the car, chase cam in the sky | done (sweep 2) |
+| 116b | Wheels without rims | tyre generated even when the model has no rim | car keeps the donor's wheels and floats | done (sweep 2) |
+| 116 | Triangle budget | tris vs stock range | frame-rate drop | done (noted) |
+
+## Tier 5: physics and handling (drives like AC1)
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 117 | Final drive sane | FINAL vs setup lists | 0 km/h top gear | done |
+| 118 | Gear ratios kept | gears vs AC1 (incl. gearsets) | wrong gearing | done (noted; gearsets not offered) |
+| 119 | Top speed vs AC1 | ratio × radius × limiter vs AC1 | car tops out early | done (validator, error only) |
+| 120 | Mass and balance | total mass, front % vs car.ini | car too light / heavy | done (noted) |
+| 121 | CoG height | vs car.ini | rolls too much | new |
+| 122 | Inertia | body box vs AC1 | twitchy or lazy | done (clamped, noted) |
+| 123 | Power curve | torque curve × throttle vs AC1 power.lut + turbo | slower than AC1 | new |
+| 124 | Turbo boost | boost vs AC1 turbo sections | no boost | new |
+| 125 | Rev limiter | limiter vs AC1 | hits limiter early | done (validator, vs stock) |
+| 126 | Idle rpm | vs AC1 | stalls / revs high | done (validator, vs stock) |
+| 127 | Engine braking | coast curve vs AC1 COAST | no engine braking | new |
+| 128 | Drivetrain layout | RWD/FWD/AWD vs AC1 | wrong wheels driven | done (noted) |
+| 129 | AWD torque split | centre diff vs AC1 | oversteer/understeer changes | new |
+| 130 | Differential | power/coast/preload vs AC1 | car spins / pushes | done (noted) |
+| 131 | Brake torque & bias | vs AC1 brakes.ini | can't stop / locks | done (validator, vs stock) |
+| 132 | Handbrake | handbrake torque vs AC1 | drift cars can't drift | new |
+| 133 | Springs / dampers | rates vs AC1 | wallowy / bouncy | done (noted) |
+| 134 | Ride height | targets vs AC1 rod lengths | sits too high / low | done (noted) |
+| 135 | Bump / droop travel | vs AC1 | bottoming everywhere | done (noted) |
+| 136 | Anti-roll bars | vs AC1 ARB | rolls wrong | new |
+| 137 | Camber / toe / caster | static alignment vs AC1 setup | pulls, wears tyres | new |
+| 138 | Steering lock & ratio | vs AC1 STEER_LOCK / ratio | can't turn / twitchy | done (validator, vs stock) |
+| 139 | Tyre grip curve fit | lateral RMS vs AC1 | less grip than AC1 | done (fit report) |
+| 140 | Tyre compounds | all AC1 compounds converted | only one compound | new |
+| 141 | Tyre wear / heat | thermal model vs AC1 | tyres never heat | new |
+| 142 | Aero CL/CD | vs AC1 wings | no downforce | done (noted) |
+| 143 | Dynamic wings | AC1 wing controllers | wing angle frozen | done (noted, not converted) |
+| 144 | ABS / TC | presence and levels vs AC1 electronics | missing assists | done (noted) |
+| 145 | ERS / hybrid | power, battery, harvest vs AC1 | no hybrid boost | done (noted) |
+| 146 | Fuel tank & burn | capacity, consumption vs AC1 | runs dry / never refuels | new |
+| 147 | Setup ranges | modifiable ranges vs AC1 setup.ini | can't adjust what AC1 could | done (noted) |
+| 148 | Gear sets offered | ratios.rto / final.rto | no gearing choice | new |
+| 149 | 0-100 / lap time vs AC1 | simulated numbers vs AC1 class | car much slower/faster | done (AI stats) |
+| 150 | AI can drive it | AI lateral/braking g sane | AI crashes every corner | done (noted) |
+| 151 | Damage behaviour | damage zones vs AC1 | indestructible / fragile | new |
+
+## Tier 6: sound
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 152 | Engine on/off load | events by rpm & throttle vs AC1 | constant drone | done |
+| 153 | Pitch follows rpm | pitch curve vs AC1 | engine pitch wrong | done |
+| 154 | Loudness matched | LUFS vs targets | too quiet / clipping | done |
+| 155 | Interior vs exterior | both banks present | same sound in and out | done |
+| 156 | Limiter sound | limiter event | silent limiter | done |
+| 157 | Turbo / blow-off | events present when AC1 has them | silent turbo | done |
+| 158 | Gear shift / grind | events | silent shifts | done |
+| 159 | Backfires | events + emitters | no pops | done |
+| 160 | Horn | event | silent horn | done |
+| 161 | Skid / surface sounds | game defaults bound | silent tyres | new |
+| 162 | Wind / transmission whine | events | missing whine | new |
+| 163 | Sound positions | engine sound at engine (front/mid/rear) | mid-engine sounds front | new |
+
+## Tier 7: package / game integration
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 164 | Loads in the game | game-check | crash / missing car | done |
+| 165 | Car listed in the right class | class mapping | car in the wrong menu | new |
+| 166 | Localised names | en.loc entries for car, presets, setup | raw ids in the UI | done (validator) |
+| 167 | Brand badge | brand art present | blank badge | done (validator) |
+| 168 | Unique id | no clash with stock / other mods | car replaces another | done |
+| 169 | Multiplayer digest | client/server match | version mismatch | done |
+| 170 | Package size | vs AC1 size | huge download | done (deep pack) |
+
+## Tracks (same idea, track stage)
+
+| # | Check | Measure | Failure looks like | Status |
+|---|---|---|---|---|
+| 171 | Every layout converted | layouts vs AC1 folders | missing layout | done |
+| 172 | Track scale / orientation | road length vs AC1 ideal line length | shrunk track | new |
+| 173 | Road surface where AC1 has it | surface ids per mesh vs surfaces.ini | grass physics on tarmac | new |
+| 174 | Kerbs are kerbs | kerb surface keys | no kerb rumble | new |
+| 175 | Walls collide | wall meshes in collision | drive through walls | new |
+| 176 | No invisible walls | collision without visuals | hit thin air | new |
+| 177 | Ground has no holes | road mesh gaps under the AI line | fall through the world | new |
+| 178 | Spawn points on the road | grid/pit spots on a road surface, facing the line | start in the grass / backwards | done (partly) |
+| 179 | Pit lane & limiter | pit spline, limiter zone vs AC1 | no pit limiter | done |
+| 180 | Timing lines | start/finish and sectors vs AC1 | laps don't count | new |
+| 181 | AI line on the road | AI spline over road surfaces | AI drives in the grass | new |
+| 182 | AI line direction | matches layout direction | AI drives backwards | new |
+| 183 | DRS zones | vs AC1 | no DRS | done |
+| 184 | TV cameras | vs AC1 cameras | replays from nowhere | done |
+| 185 | Sun / time zone / climate | vs AC1 lighting | night at noon | done (partly) |
+| 186 | Track textures | road textures, decals, markings | white road | new |
+| 187 | Trees and grass | vegetation count vs AC1 | bald track | done |
+| 188 | Lights at night | CSP lights converted | dark night track | done |
+| 189 | Track map / thumbnails | UI images | blank map | done |
+| 190 | Track audio zones | reverb / zones | dead silence | done |
+
+## How to run them
+
+Build on the 2026-12-18 sweep harness: convert a sample one car at a time at
+idle priority with `ACECONV_TEXMAX=256`, unpack the meshes, actor and data,
+read the AC1 kn5 in the WHEEL / node frames, compare per car, and group
+warnings across cars so systematic problems stand out from one-offs.

@@ -132,23 +132,57 @@ fn actor_cleanup(files: &mut Files, id: &str, stem: &str, lamp_sections: &[Strin
 /// default material, like stock colliders). Ours: vertices welded on a 1 cm
 /// grid; a collider with no triangles, or more than 1.5 x the body's size,
 /// keeps the donor's.
+/// A box around the converted body: the collider when the AC1 car has none
+/// we can use. (The donor's collider was kept before: the Abarth's hull on
+/// every car, so a 4.6 m car hit things only within the Abarth's 3.7 m.)
+fn box_collider(lo: [f32; 3], hi: [f32; 3]) -> geometry::Geo {
+    let mut g = geometry::Geo::default();
+    // a little off the ground, as AC1 colliders are (kerbs and bumps)
+    let lo = [lo[0], lo[1].max(0.05).min(hi[1] - 0.1), lo[2]];
+    let c = |x: usize, y: usize, z: usize| [if x == 1 { hi[0] } else { lo[0] }, if y == 1 { hi[1] } else { lo[1] }, if z == 1 { hi[2] } else { lo[2] }];
+    // 6 faces, outward, as 2 triangles each
+    let faces: [([usize; 3], [usize; 3], [usize; 3], [usize; 3]); 6] = [
+        ([1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]), ([0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 0, 0]),
+        ([0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]), ([0, 0, 1], [0, 0, 0], [1, 0, 0], [1, 0, 1]),
+        ([0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]), ([1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]),
+    ];
+    for (a, b, cc, d) in faces {
+        let base = g.verts.len() as u32;
+        for q in [a, b, cc, d] {
+            g.verts.push(geometry::Vert { pos: c(q[0], q[1], q[2]), nrm: [0.0, 1.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0], ..Default::default() });
+        }
+        g.idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    g
+}
+
 fn collider(files: &mut Files, car: &Car, f: &frame::Frame, id: &str, stem: &str, body: ([f32; 3], [f32; 3])) -> Vec<String> {
     let mut notes = Vec::new();
     let path = format!("content\\cars\\{id}\\collider\\{stem}_collider.mesh");
+    let mut put = |files: &mut Files, g: geometry::Geo| -> usize {
+        let b = geometry::Built { bones: vec![], lods: vec![vec![geometry::Section { name: "COLLIDER".into(), material: "editor/default.material".into(), geo: g }]], lod_in: vec![0.0], skinned: false };
+        let tmpl = files.get(&path).cloned();
+        files.put(&path, b.encode(tmpl.as_deref()));
+        b.tris(0)
+    };
+    let fallback = |files: &mut Files, put: &mut dyn FnMut(&mut Files, geometry::Geo) -> usize, why: &str| -> String {
+        put(files, box_collider(body.0, body.1));
+        format!("collider: {why} - a box around the body ({:.2} x {:.2} x {:.2} m)", body.1[0] - body.0[0], body.1[1] - body.0[1], body.1[2] - body.0[2])
+    };
     let Some(cp) = &car.collider else {
-        notes.push("collider: no collider.kn5 - the donor's stays".into());
+        notes.push(fallback(files, &mut put, "no collider.kn5"));
         return notes;
     };
     let Ok(map) = crate::ac1::kn5_decrypt::open(cp) else {
-        notes.push("collider: collider.kn5 is protected - the donor's stays".into());
+        notes.push(fallback(files, &mut put, "collider.kn5 is protected"));
         return notes;
     };
     if crate::ac1::kn5::protected(&map) {
-        notes.push("collider: collider.kn5 is protected - the donor's stays".into());
+        notes.push(fallback(files, &mut put, "collider.kn5 is protected"));
         return notes;
     }
     let Ok(k) = crate::ac1::kn5::parse(&map) else {
-        notes.push("collider: collider.kn5 unreadable - the donor's stays".into());
+        notes.push(fallback(files, &mut put, "collider.kn5 unreadable"));
         return notes;
     };
     let mut dropped = Vec::new();
@@ -164,17 +198,23 @@ fn collider(files: &mut Files, car: &Car, f: &frame::Frame, id: &str, stem: &str
         v.tan = [1.0, 0.0, 0.0, 1.0];
     }
     geometry::compact(&mut g);
-    let b = geometry::Built { bones: vec![], lods: vec![vec![geometry::Section { name: "COLLIDER".into(), material: "editor/default.material".into(), geo: g }]], lod_in: vec![0.0], skinned: false };
-    let (lo, hi) = b.bounds();
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for v in &g.verts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v.pos[k]);
+            hi[k] = hi[k].max(v.pos[k]);
+        }
+    }
     let size = |l: [f32; 3], h: [f32; 3]| ((h[0] - l[0]).max(0.0), (h[1] - l[1]).max(0.0), (h[2] - l[2]).max(0.0));
     let (cs, bs) = (size(lo, hi), size(body.0, body.1));
-    if b.tris(0) == 0 || cs.0 > bs.0 * 1.5 + 0.2 || cs.2 > bs.2 * 1.5 + 0.2 || cs.1 > bs.1 * 1.5 + 0.2 {
-        notes.push(format!("collider: implausible AC1 collider ({} tris, {:.2} x {:.2} x {:.2} m) - the donor's stays", b.tris(0), cs.0, cs.1, cs.2));
+    let tris = g.idx.len() / 3;
+    if tris == 0 || cs.0 > bs.0 * 1.5 + 0.2 || cs.2 > bs.2 * 1.5 + 0.2 || cs.1 > bs.1 * 1.5 + 0.2 {
+        let why = format!("implausible AC1 collider ({tris} tris, {:.2} x {:.2} x {:.2} m)", cs.0, cs.1, cs.2);
+        notes.push(fallback(files, &mut put, &why));
         return notes;
     }
-    let tmpl = files.get(&path).cloned();
-    files.put(&path, b.encode(tmpl.as_deref()));
-    notes.push(format!("collider: {} tris", b.tris(0)));
+    let n = put(files, g);
+    notes.push(format!("collider: {n} tris"));
     notes
 }
 
@@ -317,8 +357,16 @@ pub fn convert(o: &Opts) -> Result<Report> {
     notes.extend(frame.notes.iter().cloned());
     let insts = geometry::flatten(&k, &mut notes);
     let mut hints = materials::Hints::from_data(car.ini("lights.ini"), car.ini("mirrors.ini"), skin_textures(&car));
-    hints.paint = materials::paint_fallback(&k.materials, &hints);
-    hints.damage_not_paint = materials::damage_not_paint(&k.materials, &hints);
+    // The paint rules see only body parts that stay on the car: paint is
+    // never assigned in the cockpit, on the wheels or to parked option parts
+    // (body::parked). On nohesi_370z_widebody the dash `blkpaint_lgl|vents_a`
+    // and the rims' `ext_Wheel_paint1` (skin textures, paint-like names)
+    // counted as "the car has paint", its only real paint was the parked GT
+    // wing, and the body itself went unpainted.
+    let live_mats: std::collections::HashSet<usize> = insts.iter().filter(|i| !i.cockpit && i.under == geometry::Under::Body && !body::parked(i, &frame)).map(|i| i.material).collect();
+    let mats: Vec<_> = k.materials.iter().enumerate().filter(|(n, _)| live_mats.contains(n)).map(|(_, m)| m.clone()).collect();
+    hints.paint = materials::paint_fallback(&mats, &hints);
+    hints.damage_not_paint = materials::damage_not_paint(&mats, &hints);
     if !hints.damage_not_paint.is_empty() {
         let mut v: Vec<&String> = hints.damage_not_paint.iter().collect();
         v.sort();
@@ -471,4 +519,29 @@ pub fn physics_dry_run(ac1: &Path, donor: &std::collections::BTreeMap<String, Ve
         "check": { "errors": de, "warnings": dw },
         "notes": r.notes.iter().filter(|n| n.contains("drivetrain") || n.contains("AWD") || n.contains("lock")).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(test)]
+mod collider_tests {
+    use super::*;
+
+    #[test]
+    fn box_collider_wraps_the_body() {
+        let g = box_collider([-0.9, 0.0, -2.2], [0.9, 1.3, 2.3]);
+        assert_eq!(g.idx.len(), 36);
+        let lo = (0..3).map(|k| g.verts.iter().map(|v| v.pos[k]).fold(f32::MAX, f32::min)).collect::<Vec<_>>();
+        let hi = (0..3).map(|k| g.verts.iter().map(|v| v.pos[k]).fold(f32::MIN, f32::max)).collect::<Vec<_>>();
+        assert_eq!((lo[0], lo[2], hi[0], hi[1], hi[2]), (-0.9, -2.2, 0.9, 1.3, 2.3));
+        assert!((lo[1] - 0.05).abs() < 1e-6, "lifted off the ground: {}", lo[1]);
+        // every face points away from the box centre
+        for t in g.idx.chunks(3) {
+            let p = |i: u32| g.verts[i as usize].pos;
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            let m = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0 - 0.675, (a[2] + b[2] + c[2]) / 3.0 - 0.05];
+            assert!(n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.0, "inward face {t:?}");
+        }
+    }
 }

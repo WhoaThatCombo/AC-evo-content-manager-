@@ -586,10 +586,30 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
         let blur = order.iter().filter_map(|o| rp.get(*o)).map(|x| x.1.clone()).find(|p| !p.is_empty()).unwrap_or_default();
         (rim, blur)
     };
-    let paths: BTreeMap<&str, (String, String)> = CORNERS.iter().map(|c| (*c, fallback(c, &rim_paths))).collect();
+    let mut paths: BTreeMap<&str, (String, String)> = CORNERS.iter().map(|c| (*c, fallback(c, &rim_paths))).collect();
     if paths.values().all(|p| p.0.is_empty()) {
-        notes.push("wheels: no rim geometry under WHEEL_xx - the donor rims stay".into());
-        return Ok(Wheels { notes, measured_radius: BTreeMap::new(), tyre_radius: [f.tyres[0].radius, f.tyres[1].radius] });
+        // no rim in the model (ma_t180_typef: tyres on bare hubs): empty rims
+        // on the donor's rim materials, and the tyres still made from the
+        // model's own. Before, the whole stage stopped here and the car kept
+        // the donor's rims AND tyres (an Abarth's, 9 cm short of the ground).
+        let donor = files.get(&format!("{base}\\meshes\\{stem}_rim_lf.mesh")).cloned();
+        let mats: BTreeMap<String, String> = donor.as_deref().and_then(|b| Msg::parse(b).ok())
+            .and_then(|m| m.subs(5).into_iter().next())
+            .map(|lod| lod.subs(4).into_iter().filter_map(|s| Some((s.str(1)?, s.str(4)?))).collect())
+            .unwrap_or_default();
+        let mat = |slot: RimSlot| mats.get(slot.batch()).cloned().or_else(|| mats.values().next().cloned()).unwrap_or_default();
+        for c in CORNERS {
+            let lc = c.to_lowercase();
+            for (file, slots) in [(format!("{stem}_rim_{lc}"), vec![RimSlot::Rim]), (format!("{stem}_rim_blur_{lc}"), vec![RimSlot::Blur, RimSlot::BlurStatic])] {
+                let secs: Vec<Section> = slots.iter().map(|s| geometry::placeholder(&mat(*s), s.batch())).collect();
+                let b = Built { bones: vec![], lods: vec![secs], lod_in: vec![0.0], skinned: false };
+                let mp = format!("{base}\\meshes\\{file}.mesh");
+                files.put(&mp, b.encode(donor.as_deref()));
+                let e = paths.get_mut(c).unwrap();
+                if file.contains("_rim_blur_") { e.1 = mp } else { e.0 = mp }
+            }
+        }
+        notes.push("wheels: no rim geometry under WHEEL_xx - empty rims, the model's tyres".into());
     }
     // tyres
     let mut measured = BTreeMap::new();

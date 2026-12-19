@@ -133,6 +133,28 @@ fn mirror_of(i: &Inst, f: &Frame, interior: bool) -> &'static str {
     }
 }
 
+/// A part parked far from the car: wholly more than 3 m up, 3 m to a side,
+/// 6 m fore or aft, or 1 m under the ground. Mods keep optional parts there
+/// for CSP to move into place when chosen (nohesi_bmw_f81_m3's aero kit and
+/// nohesi_370z_widebody's GT wing at 12.9 m); AC1 never shows them where
+/// they are, and converted as they were they floated above the car.
+pub(crate) fn parked(i: &Inst, f: &Frame) -> bool {
+    let m = i.mesh;
+    if m.vertex_count == 0 {
+        return false;
+    }
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for v in 0..m.vertex_count {
+        let p = m.position(v);
+        let q = f.evo(frame::xform(&i.world, [p[0] as f64, p[1] as f64, p[2] as f64]));
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    lo[1] > 3.0 || hi[1] < -1.0 || lo[0] > 3.0 || hi[0] < -3.0 || lo[2] > 6.0 || hi[2] < -6.0
+}
+
 /// Area-weighted face normal of an instance in EVO axes (unnormalised).
 fn facing(i: &Inst, f: &Frame) -> [f64; 3] {
     let m = i.mesh;
@@ -297,9 +319,16 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     for b in donor_ext_bones.iter().filter(|b| b.name.starts_with("WIPER")) {
         ext.push(b.clone());
     }
+    // HUB bones where the physics puts the wheels (Frame::hub); the parts
+    // bound under them move with them (section_geo), the rims and tyres are
+    // attached to them
+    let shifted: Vec<String> = CORNERS.iter().filter(|c| f.hub_shift(c) != [0.0; 3])
+        .map(|c| { let d = f.hub_shift(c); format!("{c} {:+.0}/{:+.0} mm", d[0] * 1000.0, d[2] * 1000.0) }).collect();
+    if !shifted.is_empty() {
+        notes.push(format!("frame: wheels drawn at the physics wheels (suspensions.ini), across/along: {}", shifted.join(", ")));
+    }
     for c in CORNERS {
-        let w = f.wheel_centres.get(c).copied().unwrap_or([0.0; 3]);
-        ext.push(bone(&format!("HUB_{c}"), EXT_ROOT, frame::translation(w)));
+        ext.push(bone(&format!("HUB_{c}"), EXT_ROOT, frame::translation(f.hub(c))));
         for part in ["DISC", "WHEEL", "SUSP", "TYRE"] {
             ext.push(bone(&format!("{part}_{c}"), &format!("HUB_{c}"), frame::I4));
         }
@@ -321,7 +350,12 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     let cockpit_mats: HashSet<usize> = insts.iter().filter(|i| i.cockpit).map(|i| i.material).collect();
     let cockpit_box = crate::car::geometry::cockpit_box(insts);
     let mut cabin_parts: Vec<String> = Vec::new();
+    let mut parked_parts: Vec<String> = Vec::new();
     for (ii, i) in insts.iter().enumerate() {
+        if parked(i, f) {
+            parked_parts.push(i.node.clone());
+            continue;
+        }
         // the seat belts are meshes of their own (car::belts)
         if crate::car::belts::belt_of(&i.path).is_some() || h.drop.contains(&i.node.to_lowercase()) {
             continue;
@@ -448,6 +482,10 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         a.fix_steer_bones(&mut int);
     }
     let lamps = sections.iter().filter(|s| s.kind == Kind::Lamp).count();
+    if !parked_parts.is_empty() {
+        parked_parts.dedup();
+        notes.push(format!("geometry: {} part(s) parked far from the car (optional parts CSP moves into place) left out: {}", parked_parts.len(), parked_parts.iter().take(8).cloned().collect::<Vec<_>>().join(" ")));
+    }
     if !cabin_parts.is_empty() {
         cabin_parts.dedup();
         notes.push(format!("geometry: {} part(s) outside COCKPIT_HR on cockpit materials go to the interior: {}", cabin_parts.len(), cabin_parts.join(" ")));
@@ -733,7 +771,18 @@ fn section_geo(s: &Sec, insts: &[Inst], f: &Frame, bones: &[Bone]) -> (Geo, usiz
         let m = f.evo_m(&i.world);
         let bi = idx.get(b.as_str()).copied().unwrap_or(0);
         let from = g.idx.len();
+        let vfrom = g.verts.len();
         geometry::append(&mut g, i.mesh, &m, bi);
+        // brake parts follow their HUB to the physics wheel (Frame::hub)
+        if let Some(c) = b.strip_prefix("DISC_").or_else(|| b.strip_prefix("SUSP_")) {
+            let d = f.hub_shift(c);
+            if d != [0.0; 3] {
+                for v in &mut g.verts[vfrom..] {
+                    v.pos[0] += d[0] as f32;
+                    v.pos[2] += d[2] as f32;
+                }
+            }
+        }
         // a mirror keeps its own triangles: an outside one its side of the car
         // (+X MIRROR_1, -X MIRROR_2); from a mesh holding every mirror (see
         // `both_sides`) the sides beyond the centre band and MIRROR_0 the band
