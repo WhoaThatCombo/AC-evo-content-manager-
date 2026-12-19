@@ -149,12 +149,17 @@ pub struct Clip {
 /// optional animations take one input; the stock speed-driven ones (the
 /// Giulia GTAm / AMG GT 63 splitters) are a speed -> 0..1 LUT, so the wing's
 /// speed controllers are sampled with the other inputs (brake, gas, steer,
-/// g) at rest: the P1's airbrake and steering trim are left out.
+/// g) at rest: the P1's airbrake and steering trim are left out. A wing
+/// without a speed controller that `drs.ini` names opens with DRS, as the
+/// stock SF-25 DRS flap (DRS on: the angle x EFFECT, or ANGLE in MODE=ANGLE).
+/// INVERTED=1 plays the clip from its end.
 #[derive(Clone)]
 pub struct WingDrive {
     pub name: String,
-    /// (km/h, 0..1 playhead)
+    /// (km/h, 0..1 playhead); empty for a DRS drive
     pub speed: Vec<(f64, f64)>,
+    /// DRS: the playhead closed and open
+    pub drs: Option<(f64, f64)>,
     /// AC1 SPEED: how fast the animation follows
     pub rate: f64,
 }
@@ -162,7 +167,7 @@ pub struct WingDrive {
 /// `wing_animations.ini` animations with a speed drive, by lower-case file
 /// stem.
 fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> HashMap<String, WingDrive> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let Some(wa) = data.get("wing_animations.ini").map(|t| crate::ac1::ini::parse(t)) else { return out };
     let aero = crate::ac1::ini::parse(data.get("aero.ini").map(|s| s.as_str()).unwrap_or(""));
     for (sec, kv) in wa.with_prefix("ANIMATION_") {
@@ -189,17 +194,13 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
                  c.get("UP_LIMIT").and_then(|v| crate::ac1::ini::num_of(v)),
                  c.get("DOWN_LIMIT").and_then(|v| crate::ac1::ini::num_of(v)))
             }).collect();
-        if !ctrl.iter().any(|c| c.0 == "SPEED_KMH" && c.2.len() >= 2) {
-            notes.push(format!("animation {stem} ({sec}): wing {wing} has no speed controller - left at its kn5 pose"));
-            continue;
-        }
-        let mut xs: Vec<f64> = vec![0.0, 400.0];
-        for c in ctrl.iter().filter(|c| c.0 == "SPEED_KMH") {
-            xs.extend(c.2.iter().map(|p| p.0.clamp(0.0, 400.0)));
-        }
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
-        let speed: Vec<(f64, f64)> = xs.iter().map(|&s| {
+        let inverted = num("INVERTED").map_or(false, |v| v > 0.5);
+        let pos = |angle: f64| {
+            let p = ((angle - min) / (max - min)).clamp(0.0, 1.0);
+            if inverted { 1.0 - p } else { p }
+        };
+        // the wing's angle through its controllers at speed s, other inputs at rest
+        let chain = |s: f64| {
             let mut angle = base;
             for (input, mult, lut, up, down) in &ctrl {
                 let x = if input == "SPEED_KMH" { s } else { 0.0 };
@@ -212,10 +213,33 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
                     angle = angle.max(*d);
                 }
             }
-            (s, ((angle - min) / (max - min)).clamp(0.0, 1.0))
-        }).collect();
-        let rate = num("SPEED").filter(|v| *v > 0.0).unwrap_or(1.0).clamp(0.25, 4.0);
-        out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed, rate });
+            angle
+        };
+        let rate = num("SPEED").filter(|v| *v > 0.0).unwrap_or(1.0).clamp(0.25, 8.0);
+        if !ctrl.iter().any(|c| c.0 == "SPEED_KMH" && c.2.len() >= 2) {
+            let drs = crate::ac1::ini::parse(data.get("drs.ini").map(|s| s.as_str()).unwrap_or(""));
+            let ws = format!("WING_{wing}");
+            if drs.has(&ws) {
+                let closed = chain(0.0);
+                let open = if drs.get(&ws, "MODE").map_or(false, |m| m.trim().eq_ignore_ascii_case("ANGLE")) {
+                    drs.num(&ws, "ANGLE").unwrap_or(closed)
+                } else {
+                    closed * drs.num(&ws, "EFFECT").unwrap_or(0.0)
+                };
+                out.insert(stem.clone(), WingDrive { name: "DRS".into(), speed: Vec::new(), drs: Some((pos(closed), pos(open))), rate });
+            } else {
+                notes.push(format!("animation {stem} ({sec}): wing {wing} has no speed controller or DRS - left at its kn5 pose"));
+            }
+            continue;
+        }
+        let mut xs: Vec<f64> = vec![0.0, 400.0];
+        for c in ctrl.iter().filter(|c| c.0 == "SPEED_KMH") {
+            xs.extend(c.2.iter().map(|p| p.0.clamp(0.0, 400.0)));
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        let speed: Vec<(f64, f64)> = xs.iter().map(|&s| (s, pos(chain(s)))).collect();
+        out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed, drs: None, rate });
     }
     out
 }
@@ -803,8 +827,11 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
         }
         if let Some(o) = &c.opt {
             optional.push((o.clone(), paths.clone()));
-            notes.push(format!("animation {} -> optional \"{}\" by speed ({} frames, {} bones; at 0 / 100 / 200 / 300 km/h {:.2} / {:.2} / {:.2} / {:.2})",
-                c.stem, o.name, c.frames, c.tracks.len(), at(&o.speed, 0.0), at(&o.speed, 100.0), at(&o.speed, 200.0), at(&o.speed, 300.0)));
+            match o.drs {
+                Some((cl, op)) => notes.push(format!("animation {} -> optional \"{}\" ({} frames, {} bones; closed {cl:.2}, open {op:.2})", c.stem, o.name, c.frames, c.tracks.len())),
+                None => notes.push(format!("animation {} -> optional \"{}\" by speed ({} frames, {} bones; at 0 / 100 / 200 / 300 km/h {:.2} / {:.2} / {:.2} / {:.2})",
+                    c.stem, o.name, c.frames, c.tracks.len(), at(&o.speed, 0.0), at(&o.speed, 100.0), at(&o.speed, 200.0), at(&o.speed, 300.0))),
+            }
             continue;
         }
         for s in &c.slots {
@@ -834,20 +861,29 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
                 }
                 g.set_f32(2, o.rate as f32);
                 g.set_varint(13, 4);
-                g.set(14, Val::Bytes([0f32, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect()));
-                let mut lut = Msg::default();
-                for (x, y) in &o.speed {
-                    let mut pt = Msg::default();
-                    if *x != 0.0 {
-                        pt.set_f32(1, *x as f32);
-                    }
-                    if *y != 0.0 {
-                        pt.set_f32(2, *y as f32);
-                    }
-                    lut.push(1, Val::Msg(pt));
-                }
+                // the stops a 0..1 value picks between: closed / open for DRS
+                let stops = match o.drs { Some((c, op)) => [c as f32, op as f32], None => [0.0, 1.0] };
+                g.set(14, Val::Bytes(stops.iter().flat_map(|v| v.to_le_bytes()).collect()));
                 let mut spec = Msg::default();
-                spec.push(2, Val::Msg(lut));
+                if o.drs.is_some() {
+                    // the stock SF-25 DRS flap: {7 {}, 10 has_drs, 11 value when open}
+                    spec.push(7, Val::Msg(Msg::default()));
+                    spec.set_varint(10, 1);
+                    spec.set_f32(11, 1.0);
+                } else {
+                    let mut lut = Msg::default();
+                    for (x, y) in &o.speed {
+                        let mut pt = Msg::default();
+                        if *x != 0.0 {
+                            pt.set_f32(1, *x as f32);
+                        }
+                        if *y != 0.0 {
+                            pt.set_f32(2, *y as f32);
+                        }
+                        lut.push(1, Val::Msg(pt));
+                    }
+                    spec.push(2, Val::Msg(lut));
+                }
                 let mut e = Msg::default();
                 e.set_str(1, &o.name);
                 e.push(2, Val::Msg(g));
@@ -973,6 +1009,16 @@ mod tests {
         // no speed controller: not driven, said so
         assert!(!w.contains_key("car_flap"));
         assert!(notes.iter().any(|n| n.contains("car_flap")));
+        // ks_ferrari_sf70h: DRS flap (wing 7 at 15 deg, EFFECT 0 = flat when
+        // open), animation 0..16 deg inverted
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_0]\nWING=7\nFILE=car_wing.ksanim\nMIN=0\nMAX=16\nINVERTED=1\nSPEED=8\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_7]\nANGLE=15\n".to_string());
+        d.insert("drs.ini".to_string(), "[WING_7]\nEFFECT=0.0\n".to_string());
+        let w = wing_animations(&d, &mut notes);
+        let (closed, open) = w["car_wing"].drs.unwrap();
+        assert!((closed - 1.0 / 16.0).abs() < 1e-9 && open == 1.0, "{closed} {open}");
+        assert_eq!(w["car_wing"].rate, 8.0);
     }
 
     #[test]
