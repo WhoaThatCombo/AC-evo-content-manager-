@@ -395,8 +395,8 @@ pub fn lathe(prof: &[(f64, f64)], seg: usize) -> Geo {
             // going from +x to -x over the top, (dr, -da) points outward
             let pos = [a as f32, (r * sn) as f32, (r * cs) as f32];
             let nrm = [na as f32, (nr * sn) as f32, (nr * cs) as f32];
-            // along u (the circumference); w = -1 like the stock tyre
-            let tan = [0.0, cs as f32, -sn as f32, -1.0];
+            // along u (the circumference); the sign (w) is set below
+            let tan = [0.0, cs as f32, -sn as f32, 1.0];
             g.verts.push(Vert { pos, nrm, uv: [s as f32 / seg as f32, (arc[j] / total) as f32], uv1: [0.0; 2], tan, bone: 0, pad: 0 });
         }
     }
@@ -409,6 +409,12 @@ pub fn lathe(prof: &[(f64, f64)], seg: usize) -> Geo {
             g.idx.extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
         }
     }
+    // w so that w x cross(N, T) runs along +dP/dv, as on every stock mesh
+    // (tyres and discs measured: 1.000) and our body meshes; a fixed -1
+    // (copied from the stock tyre, whose u runs the other way round) put
+    // the bitangent along -dP/dv and flipped the green of the tyre
+    // material's detail / scuff / damage normal layers
+    crate::car::geometry::fix_handedness(&mut g, 0);
     g
 }
 
@@ -840,7 +846,15 @@ mod tests {
         let v = g.verts[t[0] as usize].nrm;
         assert!(n[0] * v[0] + n[1] * v[1] + n[2] * v[2] > 0.0);
         // uv law
-        assert!(g.verts.iter().all(|v| (0.0..=1.0).contains(&v.uv[1])));
+        assert!(g.verts.iter().all(|v| (0.0..=1.0).contains(&v.uv[1])));        // the bitangent w x cross(N, T) runs along +dP/dv (stock: 1.000)
+        let (i0, i1) = (g.idx[0] as usize, g.idx[2] as usize);
+        let (v0, v1) = (g.verts[i0], g.verts[i1]);
+        let dp = [v1.pos[0] - v0.pos[0], v1.pos[1] - v0.pos[1], v1.pos[2] - v0.pos[2]];
+        let dv = v1.uv[1] - v0.uv[1];
+        let (nn, tt) = (v0.nrm, v0.tan);
+        let bt = [nn[1] * tt[2] - nn[2] * tt[1], nn[2] * tt[0] - nn[0] * tt[2], nn[0] * tt[1] - nn[1] * tt[0]];
+        let s = tt[3] * (bt[0] * dp[0] + bt[1] * dp[1] + bt[2] * dp[2]) * dv.signum();
+        assert!(dv != 0.0 && s > 0.0, "{s}");
     }
 
     #[test]

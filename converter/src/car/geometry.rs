@@ -293,7 +293,7 @@ pub fn append(g: &mut Geo, mesh: &Mesh, m: &M4, bone: u16) {
 
 /// Tangent w (bitangent sign) from the triangles' UV orientation, for the
 /// vertices from `from` on.
-fn fix_handedness(g: &mut Geo, from: usize) {
+pub(crate) fn fix_handedness(g: &mut Geo, from: usize) {
     let n = g.verts.len() - from;
     if n == 0 {
         return;

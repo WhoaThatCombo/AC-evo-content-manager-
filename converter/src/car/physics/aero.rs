@@ -8,11 +8,15 @@
 //! LEFT / RIGHT. Ground-height LUTs (LUT_GH_*) become `lutGH_*_mult`.
 //! AC1 wing controllers (DYNAMIC_CONTROLLER) and adjustable wing angles in
 //! the setup are not converted (a note says so).
+//!
+//! DRS: AC1 drs.ini -> CarData f14 DRSData, the same vocabulary as AC1
+//! (`drs()` below).
 
 use anyhow::Result;
 
 use super::pbx::{self, f};
 use super::{ac1_v3, Ctx};
+use crate::ac1::ini::Ini;
 use crate::io::pb::{Msg, Val};
 
 /// The largest believable total drag area (m2): road cars 0.5 .. 1,
@@ -23,6 +27,8 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let a = c.ini("aero.ini").clone();
     let tmpl = c.cd.sub(12).and_then(|x| x.subs(3).into_iter().next()).unwrap_or_default();
     let mut wings: Vec<(Msg, bool)> = Vec::new();
+    // the horizontal wings in f12.f3 order: (section, NAME, ANGLE)
+    let mut wing_secs: Vec<(String, String, f64)> = Vec::new();
     let mut curves: Vec<(String, Vec<u8>)> = Vec::new();
     let (mut cl_area, mut cd_area) = (0.0, 0.0);
     let mut n = 0;
@@ -84,6 +90,9 @@ pub fn write(c: &mut Ctx) -> Result<()> {
                 cd_area += cd_at * cd_gain * chord * span;
             }
             w.fields.sort_by_key(|x| x.num);
+            if !vertical {
+                wing_secs.push((sec.clone(), a.get(&sec, "NAME").unwrap_or(&sec).to_string(), angle));
+            }
             wings.push((w, vertical));
             n += 1;
         }
@@ -118,6 +127,16 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     ae.fields.sort_by_key(|x| x.num);
     c.note(format!("physics: aero {k} wings, CL.A {cl_area:+.3} m2, CD.A {cd_area:.3} m2"));
+    // DRS: never keep the donor's
+    c.cd.remove(14);
+    let mut notes = Vec::new();
+    if let Some(m) = drs(c.ini("drs.ini"), &wing_secs, &mut notes) {
+        let at = c.cd.fields.iter().position(|x| x.num > 14).unwrap_or(c.cd.fields.len());
+        c.cd.fields.insert(at, crate::io::pb::Field { num: 14, val: Val::Msg(m) });
+    }
+    for s in notes {
+        c.note(s);
+    }
     // a drag area no car has (road cars 0.5 .. 1, prototypes 1 .. 3): the 78
     // nohesi_* cars ship WING_0 at CL_GAIN / CD_GAIN 750 (CD.A ~500 m2, top
     // speed ~30 km/h) and set the gains at run time from their CSP script
@@ -128,4 +147,115 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             if script { "; its CSP script changes the wing gains while driving (ac.setWingGain), which EVO cannot run" } else { "" }));
     }
     Ok(())
+}
+
+/// AC1 drs.ini -> CarData f14 DRSData (CarData.proto): {1 ignore_zones,
+/// 2 limit_g, 3 wing_connections (repeated) {1 mode (0 UseEffect,
+/// 1 UseAngle), 2 effect, 3 angle, 4 connected_wing}} - AC1's
+/// [DRS_ZONES] IGNORE_ZONES, [DEACTIVATION] LIMIT_G and one connection per
+/// [WING_n] (MODE=ANGLE: the wing at ANGLE while DRS is open; else EFFECT:
+/// its angle x EFFECT).
+///
+/// `connected_wing` counts the f12.f3 wings from 1: the game's DRS loader
+/// takes wing `connected_wing - 1` and silently skips one out of range
+/// (client 2026-12-09, FUN_14268c280 "LOADING DRS"). Stock agrees: the
+/// SF-25 connects 7 = its seventh wing `DRS` (EFFECT 0: flat when open), the
+/// 992 GT3 RS 5 = `DRS` (34 -> -5 deg) and 2 = `DRF` (35 -> -6.8 deg), with
+/// ignore_zones set. `wings` = the converted f12.f3 wings in order
+/// (section, NAME, ANGLE). None when drs.ini names no converted wing.
+pub fn drs(d: &Ini, wings: &[(String, String, f64)], notes: &mut Vec<String>) -> Option<Msg> {
+    let mut m = Msg::default();
+    for sec in d.names().filter(|s| s.starts_with("WING_")) {
+        let Some(k) = wings.iter().position(|w| w.0 == sec) else {
+            notes.push(format!("physics: drs.ini [{sec}] names no aero.ini wing - ignored"));
+            continue;
+        };
+        let (_, name, closed) = &wings[k];
+        let by_angle = d.get(sec, "MODE").map_or(false, |v| v.trim().eq_ignore_ascii_case("ANGLE"));
+        let mut w = Msg::default();
+        let open = if by_angle {
+            let a = d.num(sec, "ANGLE").unwrap_or(0.0);
+            pbx::i(&mut w, 1, 1);
+            if a != 0.0 {
+                f(&mut w, 3, a);
+            }
+            a
+        } else {
+            let e = d.num(sec, "EFFECT").unwrap_or(0.0);
+            if e != 0.0 {
+                f(&mut w, 2, e);
+            }
+            closed * e + 0.0
+        };
+        pbx::i(&mut w, 4, k as i64 + 1);
+        m.push(3, Val::Msg(w));
+        notes.push(format!("physics: DRS opens wing {k} {name} ({sec}): {closed} -> {open} deg"));
+    }
+    if m.fields.is_empty() {
+        return None;
+    }
+    if d.num("DRS_ZONES", "IGNORE_ZONES").map_or(false, |v| v != 0.0) {
+        pbx::b(&mut m, 1, true);
+        notes.push("physics: DRS usable anywhere (IGNORE_ZONES)".into());
+    }
+    if let Some(g) = d.num("DEACTIVATION", "LIMIT_G").filter(|g| *g != 0.0) {
+        f(&mut m, 2, g);
+        notes.push(format!("physics: DRS closes above {g} g (LIMIT_G)"));
+    }
+    m.fields.sort_by_key(|x| x.num);
+    Some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wings(v: &[(&str, &str, f64)]) -> Vec<(String, String, f64)> {
+        v.iter().map(|(s, n, a)| (s.to_string(), n.to_string(), *a)).collect()
+    }
+
+    #[test]
+    fn sf70h_drs_flap_flattens() {
+        // ks_ferrari_sf70h: WING_0..8, WING_7 = DRS at 15 deg; drs.ini EFFECT=0.0
+        let w = wings(&[("WING_0", "BODY", 2.0), ("WING_1", "FRONT Right", 14.0), ("WING_2", "FRONT Left", 14.0), ("WING_3", "REAR", 16.0),
+            ("WING_4", "DIFF_Front", 3.5), ("WING_5", "DIFFUSER_RL", 3.5), ("WING_6", "DIFFUSER_RR", 3.5), ("WING_7", "DRS", 15.0), ("WING_8", "Monkeyseat", 1.0)]);
+        let mut notes = Vec::new();
+        let m = drs(&crate::ac1::ini::parse("[WING_7]\nEFFECT=0.0\n"), &w, &mut notes).unwrap();
+        // as the stock SF-25: f14 {f3 {f4 <wing, from 1>}}, nothing else
+        assert_eq!(m.fields.len(), 1);
+        let c = m.sub(3).unwrap();
+        assert_eq!(c.varint(4), Some(8));
+        assert_eq!(c.varint(1), None);
+        assert_eq!(c.f32(2), None);
+        assert_eq!(c.f32(3), None);
+        assert!(notes[0].contains("15 -> 0 deg"), "{notes:?}");
+    }
+
+    #[test]
+    fn p1_drs_angle_mode_zones_and_g() {
+        // ks_mclaren_p1: WING_3 REAR_ROT 60 deg, MODE=ANGLE ANGLE=10 (EFFECT 0.1
+        // unused), IGNORE_ZONES=1, LIMIT_G=0.5
+        let w = wings(&[("WING_0", "BODY", 0.0), ("WING_1", "FRONT", 2.0), ("WING_2", "REAR_H", 60.0), ("WING_3", "REAR_ROT", 60.0), ("WING_4", "DIFFUSER", 1.0)]);
+        let ini = "[HEADER]\nVERSION=2\n[WING_3]\nMODE=ANGLE   ; comment\nEFFECT=0.1\nANGLE=10\n[DRS_ZONES]\nIGNORE_ZONES=1\n[DEACTIVATION]\nLIMIT_G=0.5\n";
+        let mut notes = Vec::new();
+        let m = drs(&crate::ac1::ini::parse(ini), &w, &mut notes).unwrap();
+        assert_eq!(m.varint(1), Some(1));
+        assert_eq!(m.f32(2), Some(0.5));
+        let c = m.sub(3).unwrap();
+        assert_eq!(c.varint(1), Some(1));
+        assert_eq!(c.f32(3), Some(10.0));
+        assert_eq!(c.f32(2), None);
+        assert_eq!(c.varint(4), Some(4));
+        // field order as stock (992 GT3 RS: f1, f3)
+        assert_eq!(m.fields.iter().map(|x| x.num).collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn drs_on_a_missing_wing_is_dropped() {
+        let w = wings(&[("WING_0", "BODY", 0.0)]);
+        let mut notes = Vec::new();
+        assert!(drs(&crate::ac1::ini::parse("[WING_4]\nEFFECT=0\n[DRS_ZONES]\nIGNORE_ZONES=1\n"), &w, &mut notes).is_none());
+        assert!(notes[0].contains("names no aero.ini wing"));
+        assert!(drs(&crate::ac1::ini::parse(""), &w, &mut notes).is_none());
+    }
 }
