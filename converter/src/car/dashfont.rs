@@ -34,7 +34,10 @@ fn find_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 pub fn load(car_dir: &Path, name: &str) -> Option<BitmapFont> {
-    let dir = fonts_dir(car_dir)?;
+    // (else the car's own `fonts` folder: gp_2026_cad26 ships its
+    // arial_hd there for the user to copy into content\fonts)
+    let has = |d: &PathBuf| find_ci(d, &format!("{name}.txt")).is_some();
+    let dir = fonts_dir(car_dir).filter(has).or_else(|| Some(car_dir.join("fonts")).filter(|d| d.is_dir() && has(d)))?;
     let txt = std::fs::read_to_string(find_ci(&dir, &format!("{name}.txt"))?).ok()?;
     let img = image::open(find_ci(&dir, &format!("{name}.png"))?).ok()?.to_rgba8();
     let (w, h) = img.dimensions();

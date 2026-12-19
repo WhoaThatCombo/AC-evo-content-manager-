@@ -31,11 +31,17 @@
 //!   at least |x| + 1.5 cm so
 //!   the rest pose is inside the stops whether the game measures the
 //!   ranges from rest or from the design position.
+//! - Alignment (align.rs): AC1's camber / toe at its own rest become the
+//!   setup's targets; the basic data's static camber / toe_out_linear (and
+//!   the setup's) are what gives them at the converted car's rest, with
+//!   EVO's toe sign. The front's top point z is also the setup's caster.
 
 use anyhow::Result;
 
+use super::align::{self, Ac1Springs, Alignment, Kin};
 use super::pbx::{self, at, f, i};
 use super::{Ctx, G};
+use crate::ac1::ini::Ini;
 use crate::io::pb::{Msg, Val};
 use crate::source::{Axle, Geometry};
 
@@ -59,14 +65,47 @@ fn pts_msg(p: &[[f64; 3]]) -> Msg {
     m
 }
 
+/// AC1's springs of one corner as its rest sees them (suspensions.ini
+/// `sec`; the [HEAVE_*] spring only on all-wishbone cars, as AC1's
+/// Car::initHeaveSprings).
+fn ac1_springs(si: &Ini, sec: &str, a: &Axle, heave_ok: bool) -> Ac1Springs {
+    let n = |s: &str, k: &str| si.num(s, k).unwrap_or(0.0);
+    let rate = |s: &str| Some(n(s, "BUMP_STOP_RATE")).filter(|v| *v != 0.0).unwrap_or(500000.0);
+    let hv = format!("HEAVE_{sec}");
+    let heave = (heave_ok && si.has(&hv) && n(&hv, "SPRING_RATE") != 0.0).then(|| {
+        [n(&hv, "SPRING_RATE"), n(&hv, "PROGRESSIVE_SPRING_RATE"), n(&hv, "PACKER_RANGE"), rate(&hv), n(&hv, "BUMPSTOP_UP"), -n(&hv, "BUMPSTOP_DN")]
+    });
+    Ac1Springs {
+        k: a.spring,
+        progressive: a.progressive.unwrap_or(0.0),
+        rod: a.rod_length,
+        packer_range: n(sec, "PACKER_RANGE"),
+        bump_rate: rate(sec),
+        bump_progressive: n(sec, "BUMP_STOP_PROGRESSIVE"),
+        bump_up: n(sec, "BUMPSTOP_UP"),
+        bump_dn: -n(sec, "BUMPSTOP_DN"),
+        heave,
+    }
+}
+
+/// The front's top point z the setup's caster carries: the double
+/// wishbone's WBTYRE_TOP, the strut's STRUT_CAR.
+pub fn caster_z(g: &Geometry) -> Option<f64> {
+    match g {
+        Geometry::DoubleWishbone(p) => Some(p[4][2]),
+        Geometry::Strut(p) => Some(p[0][2]),
+        _ => None,
+    }
+}
+
 /// The geometry message of one axle.
-fn geometry(c: &mut Ctx, a: &Axle, sec: &str) -> Msg {
+fn geometry(c: &mut Ctx, a: &Axle, al: Option<Alignment>, sec: &str) -> Msg {
     let mut g = Msg::default();
     let mut basic = Msg::default();
     let is_axle = matches!(a.geometry, Geometry::Axle { .. });
     f(&mut basic, 3, if is_axle { (a.hub_mass * 0.3).max(20.0) } else { a.hub_mass });
-    f(&mut basic, 4, a.toe_out);
-    f(&mut basic, 5, a.static_camber_deg);
+    f(&mut basic, 4, al.map_or(a.toe_out, |x| x.toe_out_linear));
+    f(&mut basic, 5, al.map_or(a.static_camber_deg, |x| x.static_camber));
     f(&mut basic, 6, a.rim_offset);
     g.set(1, Val::Msg(basic));
     match &a.geometry {
@@ -102,10 +141,14 @@ fn geometry(c: &mut Ctx, a: &Axle, sec: &str) -> Msg {
 
 pub fn write(c: &mut Ctx) -> Result<()> {
     let ci = c.ini("car.ini").clone();
+    let si = c.ini("suspensions.ini").clone();
     let m = c.d.mass_static;
     let share = [c.d.cg_front, 1.0 - c.d.cg_front];
     let cog = c.frame.cog;
     let axles = c.src.axles.clone();
+    // AC1 builds heave springs only when every suspension is TYPE=DWB
+    let all_dwb = axles.iter().all(|a| a.kind == "DWB");
+    c.d.caster_z = caster_z(&axles[0].geometry);
     let mut coil: Vec<Msg> = Vec::new();
     let mut geos: Vec<Msg> = Vec::new();
     let mut base_y = [0.0; 2];
@@ -174,7 +217,23 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         co.remove(8);
         co.fields.sort_by_key(|x| x.num);
         coil.push(co);
-        geos.push(geometry(c, ax, sec));
+        // alignment: AC1's at its rest, carried to ours
+        // (AC1 runs DWB / STRUT on these points; other TYPEs, e.g. CSP's
+        // COSMIC, rest on their own model)
+        let ac1_kin = matches!(ax.kind.as_str(), "DWB" | "STRUT");
+        let al = Kin::new(&ax.geometry, ax.rim_offset).filter(|_| ac1_kin).and_then(|kin| {
+            let y_ac1 = align::ac1_rest(&kin, &ac1_springs(&si, sec, ax, all_dwb), sag * k, -ax.toe_out).unwrap_or(x_ac1);
+            align::carry(&kin, ax.static_camber_deg, ax.toe_out, y_ac1, x)
+        });
+        c.d.align[a] = al;
+        match al {
+            Some(l) => c.note(format!(
+                "physics: {sec} alignment: AC1 at rest ({:+.1} mm) camber {:+.2} toe {:+.3} caster {:+.2} KPI {:+.2} deg; ours at {:+.1} mm: static camber {:+.2} (AC1 {:+.2}), toe_out_linear {:+.6} m (AC1 TOE_OUT {:+.6})",
+                l.rest_ac1 * 1000.0, l.camber, l.toe, l.caster, l.kpi, l.rest_ours * 1000.0, l.static_camber, ax.static_camber_deg, l.toe_out_linear, ax.toe_out
+            )),
+            None => c.note(format!("physics: {sec} {} alignment not solved: STATIC_CAMBER / TOE_OUT as they are", ax.kind)),
+        }
+        geos.push(geometry(c, ax, al, sec));
         c.note(format!(
             "physics: {sec} {} k {k:.0} N/m, sag {:.3} m, rest x {:+.3} m, collar {collar:.3} m, bump {up:.3} / droop {dn:.3} m, ride target {:.0} mm",
             ax.kind, sag, x, c.d.target_height_mm[a]

@@ -20,6 +20,7 @@
 
 pub mod aero;
 pub mod ai;
+pub mod align;
 pub mod chassis;
 pub mod check;
 pub mod ctrl;
@@ -105,6 +106,13 @@ pub struct Derived {
     pub bump_dn: [f64; 2],
     pub sag: [f64; 2],
     pub rest_x: [f64; 2],
+    /// the static alignment per axle (align.rs): the setup's camber / toe
+    /// targets, static camber / toe_out_linear, caster; None = not solved
+    /// (axle, multi-link: AC1's STATIC_CAMBER / TOE_OUT as they are)
+    pub align: [Option<align::Alignment>; 2],
+    /// the front's top point z (m) the setup's `caster` must carry (the
+    /// setup apply writes it over the geometry's): WBTYRE_TOP / STRUT_CAR z
+    pub caster_z: Option<f64>,
     pub target_height_mm: [f64; 2],
     pub steer_lock: f64,
     pub steer_ratio: f64,

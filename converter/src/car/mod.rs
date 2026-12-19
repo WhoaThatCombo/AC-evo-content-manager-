@@ -16,6 +16,7 @@ pub mod brand;
 pub mod class;
 pub mod body;
 pub mod cameras;
+pub mod dashcheck;
 pub mod dashfont;
 pub mod display;
 pub mod driver;

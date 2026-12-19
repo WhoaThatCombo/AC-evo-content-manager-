@@ -32,6 +32,7 @@ const USAGE: &str = "aceconv <command> ...
   pack-share <kspkg | track dir> <out.acemod>
   unpack-share <in.acemod> <out.kspkg | dir>
   acd <ac1 car dir> [file...]               print a car's data files (data.acd or data\\)
+  dash-check [--png <dir>] <ac1 car dir>... the digital dash against AC1, offline (one TSV row per item)
   car-lock <ac1 car dir> / kn5-lock <kn5>   exit 0 when the model opens (plain or decryptable), else 1 + why
   kn5-decrypt <in.kn5> <out.kn5>            write the plain kn5 (CSP encryption removed)
   kn5-geocheck <kn5>...                     per file: normals agreement before/after decrypt, edge spread
@@ -478,6 +479,28 @@ fn run() -> Result<()> {
             }
             for d in done {
                 println!("{}{d}", if dry { "would remove " } else { "removed " });
+            }
+        }
+        "dash-check" => {
+            // dash-check [--png <dir>] <ac1 car dir>...: one TSV row per AC1 digital item
+            let mut png: Option<PathBuf> = None;
+            let mut dirs = Vec::new();
+            let mut i = 2;
+            while i < a.len() {
+                if a[i] == "--png" {
+                    png = a.get(i + 1).map(PathBuf::from);
+                    i += 2;
+                } else {
+                    dirs.push(PathBuf::from(&a[i]));
+                    i += 1;
+                }
+            }
+            println!("{}", aceconv::car::dashcheck::Row::header());
+            for d in dirs {
+                match aceconv::car::dashcheck::check(&d, png.as_deref()) {
+                    Ok(rows) => rows.iter().for_each(|r| println!("{}", r.tsv())),
+                    Err(e) => eprintln!("{}: {e:#}", d.display()),
+                }
             }
         }
         "car-frame" => {

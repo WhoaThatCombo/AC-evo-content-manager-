@@ -91,7 +91,9 @@ fn axle(s: &Ini, sec: &str, frame: &Frame) -> Axle {
         hub_mass: n("HUB_MASS").unwrap_or(40.0),
         toe_out: n("TOE_OUT").unwrap_or(0.0),
         static_camber_deg: n("STATIC_CAMBER").unwrap_or(0.0),
-        rim_offset: n("RIM_OFFSET").unwrap_or(0.0),
+        // AC1 applies RIM_OFFSET from suspensions.ini VERSION 2 on
+        // (Suspension / SuspensionStrut::loadINI); EVO always applies it
+        rim_offset: if s.num("HEADER", "VERSION").unwrap_or(1.0) > 1.0 { n("RIM_OFFSET").unwrap_or(0.0) } else { 0.0 },
     }
 }
 

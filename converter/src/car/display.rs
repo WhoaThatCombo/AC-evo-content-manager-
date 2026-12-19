@@ -181,7 +181,7 @@ fn lut_at(lut: &[(f64, f64)], v: f64) -> f64 {
 }
 
 /// Item types the page shows (others are left out with a note).
-const SUPPORTED: &[&str] = &["GEAR", "GEAR_COLOR", "SPEED", "RPM", "RPM_GRAPH", "CLOCK", "WATER_TEMP", "OIL_TEMP", "AMBIENT_TEMP", "FUEL", "FUEL_PERC",
+pub(crate) const SUPPORTED: &[&str] = &["GEAR", "GEAR_COLOR", "SPEED", "RPM", "RPM_GRAPH", "CLOCK", "WATER_TEMP", "OIL_TEMP", "AMBIENT_TEMP", "FUEL", "FUEL_PERC",
     "TURBO_BOOST", "TURBO", "PLACE_HOLDER", "LAPTIME", "LAST_LAP", "BEST_LAP", "CURRENT_LAP", "TC_LEVEL", "ABS_LEVEL", "PRESSURE", "PERF", "GFORCES",
     "FUEL_CONS", "KERS_CHARGE", "EST_LAPS", "MAX_RPM", "GEAR_TX"];
 
@@ -191,6 +191,12 @@ const PPM: f64 = 8000.0;
 /// Page width; the height grows to fit, up to `MAX_H` (then the scale drops).
 const PAGE_W: u32 = 1024;
 const MAX_H: u32 = 1024;
+/// The page widens to this before the scale drops: stock pages go up to
+/// 2048 x 1024 (39 of the 100 stock displays; 1024 x 1024 28). One
+/// cluster wider than 128 mm (ks_mclaren_570s's 270 mm screen with its rpm
+/// arc) dropped a 1024 page to 3,540 px/m: its 3.5 mm tyre pressures were
+/// 12 px high, 8 px of ink.
+const PAGE_W_MAX: u32 = 2048;
 
 /// `live`: lower-case node names of LEDs; needle objects are added here.
 /// Live parts between the screen and the text plane set the page quad's
@@ -235,11 +241,28 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
             }
             continue;
         }
-        let Some(parent) = kv.get("PARENT").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { continue };
-        let Some(aw) = f.node_world.iter().find(|(n, _)| n.eq_ignore_ascii_case(&parent)).map(|(_, m)| *m) else {
+        let parent = kv.get("PARENT").map(|s| s.trim().to_string()).unwrap_or_default();
+        let Some(aw) = null_world(&f.node_world, &k.root.name, &parent) else {
             p.notes.push(format!("display: {sec} parent {parent} is not in the kn5"));
             continue;
         };
+        if zero_high(&kind, kv.get("SIZE").map(|s| s.as_str())) {
+            continue;
+        }
+        // a car-frame item over no surface: a template's leftover
+        // (nohesi_bmw_f90_m5cs_vlct's ITEM_35..39, PARENT= at the car's
+        // origin, 4 mm off the ground); drawn, its quad stood in the floor
+        let root = parent.is_empty() || (parent.eq_ignore_ascii_case("NULL") && !f.node_world.keys().any(|n| n.eq_ignore_ascii_case(&parent)));
+        let parent = if parent.is_empty() { "NULL".to_string() } else { parent };
+        if root {
+            let v = kv.get("POSITION").map(|s| crate::ac1::ini::nums_of(s)).unwrap_or_default();
+            let h = kv.get("SIZE").and_then(|s| crate::ac1::ini::num_of(s)).unwrap_or(0.01).abs();
+            let c = [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0) + h / 2.0, v.get(2).copied().unwrap_or(0.0)];
+            if !over_surface(insts, &aw, frame::xform(&aw, c)) {
+                p.notes.push(format!("display: {sec} (no PARENT) lies over no surface at {:.3}, {:.3}, {:.3} - left out", c[0], c[1], c[2]));
+                continue;
+            }
+        }
         // a scaled null (aw_nissan_silvia_specr_sp_alt's DISPLAY_DATA is
         // 0.01: POSITION -0.6, -0.75, 0.5 and SIZE 1 are centimetres): the
         // scale goes into the item, so the screen's frame is in metres
@@ -267,7 +290,9 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
         let item = Item {
             kind: if kind == "TURBO" { "TURBO_BOOST".into() } else { kind.clone() },
             pos: [v.first().copied().unwrap_or(0.0) * sc[0], v.get(1).copied().unwrap_or(0.0) * sc[1], v.get(2).copied().unwrap_or(0.0) * sc[2]],
-            size: (num("SIZE", 0.01).abs() * sc[1]).max(0.002),
+            // (AC1's own size, however small: ks_lamborghini_huracan_performante's
+            // 1 mm GEAR under its GEAR_TX pictures grew 2 mm and 0.5 mm higher)
+            size: (num("SIZE", 0.01).abs() * sc[1]).max(1e-4),
             colour: col,
             font,
             align: s("ALIGN").to_uppercase(),
@@ -348,6 +373,49 @@ pub fn prepare(car: &Car, k: &crate::ac1::kn5::Kn5, f: &Frame, insts: &[crate::c
         if p.screens.iter().any(|s| s.steer) { ", on the steering wheel too" } else { "" },
         if skipped.is_empty() { String::new() } else { format!(", types left out: {}", skipped.join(" ")) }));
     p
+}
+
+/// An item's PARENT null's AC1 world: the named node, or with no PARENT
+/// (or NULL) the car's own frame, POSITION in kn5 space (lotus_98t's
+/// PARENT=NULL items at 0.035, 0.635, 0.955 lie on its dash LCD, the
+/// screen mesh under 98% of their cells; nohesi_ct5v's have no PARENT).
+fn null_world(nodes: &std::collections::BTreeMap<String, M4>, root: &str, parent: &str) -> Option<M4> {
+    let named = nodes.iter().find(|(n, _)| !parent.is_empty() && n.eq_ignore_ascii_case(parent)).map(|(_, m)| *m);
+    named.or_else(|| (parent.is_empty() || parent.eq_ignore_ascii_case("NULL")).then(|| nodes.get(root).copied().unwrap_or(frame::I4)))
+}
+
+/// A surface facing along a frame's z (a screen, not a side) within 3 cm
+/// of depth under a point (AC1 space).
+fn over_surface(insts: &[crate::car::geometry::Inst], w: &M4, at: [f64; 3]) -> bool {
+    let Some(inv) = frame::inv(w) else { return false };
+    let q = frame::xform(&inv, at);
+    insts.iter().any(|i| {
+        let m = frame::mul(&i.world, &inv);
+        let n = i.mesh.vertex_count;
+        let local: Vec<[f64; 3]> = (0..n).map(|v| {
+            let p = i.mesh.position(v);
+            frame::xform(&m, [p[0] as f64, p[1] as f64, p[2] as f64])
+        }).collect();
+        (0..i.mesh.index_count() / 3).any(|t| {
+            let ix = [i.mesh.index(t * 3) as usize, i.mesh.index(t * 3 + 1) as usize, i.mesh.index(t * 3 + 2) as usize];
+            if ix.iter().any(|&v| v >= n) {
+                return false;
+            }
+            let p = ix.map(|v| local[v]);
+            if p.iter().any(|v| (v[2] - q[2]).abs() > REACH) {
+                return false;
+            }
+            let nn = cross3(sub3(p[1], p[0]), sub3(p[2], p[0]));
+            let l = dot3(nn, nn).sqrt();
+            l > 1e-12 && nn[2].abs() / l >= 0.9 && inside(p.map(|v| [v[0], v[1]]), q[0], q[1])
+        })
+    })
+}
+
+/// A text item with SIZE 0: AC1 draws it zero high (nohesi_audi_rs6_c8's
+/// three spare GEAR items); the minimum height showed it.
+fn zero_high(kind: &str, size: Option<&str>) -> bool {
+    kind != "RPM_GRAPH" && kind != "GEAR_TX" && size.and_then(crate::ac1::ini::num_of) == Some(0.0)
 }
 
 /// Screens on one plane whose cluster quads would overlap become one
@@ -697,7 +765,7 @@ fn steer_subtree(k: &crate::ac1::kn5::Kn5) -> Vec<String> {
 // ------------------------------------------------------------------- text --
 
 /// A string as wide as the widest the item shows (for its box).
-fn sample(it: &Item) -> String {
+pub(crate) fn sample(it: &Item) -> String {
     let d = |n: usize| if n == 0 { String::new() } else { format!(".{}", "8".repeat(n)) };
     let body = match it.kind.as_str() {
         "GEAR" | "GEAR_COLOR" => "N".to_string(),
@@ -1476,31 +1544,39 @@ pub fn page(p: &DisplayPlan, hud: bool) -> Option<Page> {
     // shelf packing at a scale that fits MAX_H (largest first)
     let mut order: Vec<usize> = (0..cl.len()).collect();
     order.sort_by(|&a, &b| (cl[b].1.rect[3] - cl[b].1.rect[1]).total_cmp(&(cl[a].1.rect[3] - cl[a].1.rect[1])));
-    let mut ppm = PPM;
-    let (place, height) = loop {
-        let mut place = vec![(0.0f64, 0.0f64); cl.len()];
-        let (mut x, mut y, mut row) = (0.0f64, 0.0f64, 0.0f64);
-        let gap = 4.0;
-        for &i in &order {
-            let r = cl[i].1.rect;
-            let (w, h) = ((r[2] - r[0]) * ppm, (r[3] - r[1]) * ppm);
-            if x > 0.0 && x + w > PAGE_W as f64 {
-                x = 0.0;
-                y += row + gap;
-                row = 0.0;
+    let pack = |pw: u32| {
+        let mut ppm = PPM;
+        loop {
+            let mut place = vec![(0.0f64, 0.0f64); cl.len()];
+            let (mut x, mut y, mut row) = (0.0f64, 0.0f64, 0.0f64);
+            let gap = 4.0;
+            for &i in &order {
+                let r = cl[i].1.rect;
+                let (w, h) = ((r[2] - r[0]) * ppm, (r[3] - r[1]) * ppm);
+                if x > 0.0 && x + w > pw as f64 {
+                    x = 0.0;
+                    y += row + gap;
+                    row = 0.0;
+                }
+                place[i] = (x.round(), y.round());
+                x += w.ceil() + gap;
+                row = row.max(h.ceil());
             }
-            place[i] = (x.round(), y.round());
-            x += w.ceil() + gap;
-            row = row.max(h.ceil());
+            let wmax = cl.iter().map(|c| (c.1.rect[2] - c.1.rect[0]) * ppm).fold(0.0, f64::max);
+            let height = y + row;
+            if (height <= MAX_H as f64 && wmax <= pw as f64) || ppm < 500.0 {
+                return (ppm, place, height);
+            }
+            ppm *= 0.85;
         }
-        let wmax = cl.iter().map(|c| (c.1.rect[2] - c.1.rect[0]) * ppm).fold(0.0, f64::max);
-        let height = y + row;
-        if (height <= MAX_H as f64 && wmax <= PAGE_W as f64) || ppm < 500.0 {
-            break (place, height);
-        }
-        ppm *= 0.85;
     };
-    let width = PAGE_W;
+    // the narrow page when it holds every cluster at full scale, else the wide one
+    let (mut width, (mut ppm, mut place, mut height)) = (PAGE_W, pack(PAGE_W));
+    if ppm < PPM {
+        width = PAGE_W_MAX;
+        (ppm, place, height) = pack(PAGE_W_MAX);
+    }
+    let ppm = ppm;
     let height = ((height.ceil() as u32 + 31) / 32 * 32).clamp(64, MAX_H);
     let mut css = String::new();
     let mut fonts_out = Vec::new();
@@ -1849,6 +1925,9 @@ pub fn write(files: &mut Files, id: &str, stem: &str, p: &DisplayPlan, eye: [f64
                 crate::io::material::set_slot(&mut m, "Base_OpacityMap", &tp);
                 crate::io::material::set_prop(&mut m, "Base_HasOpacityMap", &[1.0]);
             }
+            // the pipeline blend state to match the variable (stock pairs
+            // them on every material; the variable alone draws opaque)
+            crate::car::materials::sync_blend(&mut m);
         }
         files.put(&mat, m.encode());
         let steer_bone = files.get(&ip).map(|b| crate::car::body::bones_of(b)).and_then(|bs| bs.iter().position(|b| b.name == "STEER_BASE")).unwrap_or(0) as u32;
@@ -1935,6 +2014,9 @@ mod tests {
         assert!(pg.html.contains(".gear") && pg.html.contains("display_speed_kmh") && pg.html.contains(".rpm"));
         // dark text stays dark (an LCD's)
         assert!(pg.css.contains("color: #0a0a0a"));
+        // a small dash keeps the narrow page at full scale
+        assert_eq!(pg.width, 1024);
+        assert!(pg.css.contains("font-size: 80.0px"));
         // u runs along -x: a quad's first corner is at its +x side
         assert!(pg.quads[0].0[0][0] > pg.quads[0].0[1][0]);
         // the text cell stands on POSITION: the quad reaches above y = 0
@@ -1959,6 +2041,49 @@ mod tests {
         // no HUD screen: no second page
         let q = DisplayPlan { screens: vec![mk("DISPLAY_DATA")], ..p };
         assert!(page(&q, true).is_none());
+    }
+
+    #[test]
+    fn a_null_parent_is_the_car_frame() {
+        let d = frame::translation([0.0, 0.62, 0.95]);
+        let nodes: std::collections::BTreeMap<String, M4> = [("lotus_98t.fbx".to_string(), frame::I4), ("DISPLAY_DATA".to_string(), d)].into_iter().collect();
+        // lotus_98t: PARENT=NULL; nohesi_ct5v: no PARENT
+        assert_eq!(null_world(&nodes, "lotus_98t.fbx", "NULL"), Some(frame::I4));
+        assert_eq!(null_world(&nodes, "lotus_98t.fbx", "null"), Some(frame::I4));
+        assert_eq!(null_world(&nodes, "lotus_98t.fbx", ""), Some(frame::I4));
+        assert_eq!(null_world(&nodes, "lotus_98t.fbx", "display_data"), Some(d));
+        // a named null the model lacks (bdc_streetspec_ae86_v4's DISPLAY_DATA): left out
+        assert_eq!(null_world(&nodes, "lotus_98t.fbx", "DISPLAY_HUD"), None);
+    }
+
+    #[test]
+    fn a_zero_size_item_is_not_drawn() {
+        // nohesi_audi_rs6_c8 ITEM_1: TYPE=GEAR, SIZE=0
+        assert!(zero_high("GEAR", Some("0")));
+        assert!(!zero_high("GEAR", Some("0.012")) && !zero_high("GEAR", None) && !zero_high("RPM_GRAPH", Some("0")));
+    }
+
+    #[test]
+    fn a_wide_screen_widens_the_page_not_shrinks_the_text() {
+        // ks_mclaren_570s: one cluster ~270 mm wide (the rpm arc beside
+        // DISPLAY_DATA), tyre pressures SIZE 0.0035
+        let mut bar = item("RPM_GRAPH", 0.0, [1.0; 3]);
+        bar.wh = [0.27, 0.03];
+        let mut pr = item("PRESSURE", -0.02, [1.0; 3]);
+        pr.size = 0.0035;
+        pr.pos[1] = -0.01;
+        let s = Screen { parent: "DISPLAY_DATA".into(), world: frame::I4, ac1_world: frame::I4, steer: false,
+            items: vec![bar, pr], join: false, area: None, extra: Vec::new() };
+        let p = DisplayPlan { screens: vec![s], template: None, limiter: 7000.0, notes: vec![], fonts: vec![], backdrops: vec![], series_used: Default::default() };
+        let pg = page(&p, false).unwrap();
+        assert_eq!(pg.width, 2048);
+        let fs: f64 = pg.css.split("font-size: ").nth(1).and_then(|t| t.split("px").next()).and_then(|v| v.parse().ok()).unwrap();
+        // 6800 px/m (the 1024 page: 3550, a 12 px cell)
+        assert!(fs > 23.0, "{fs}");
+        // the quad keeps the AC1 size: 270 mm + margins
+        let q = &pg.quads[0].0;
+        let w = ((q[0][0] - q[1][0]).powi(2) + (q[0][1] - q[1][1]).powi(2)).sqrt();
+        assert!((w - 0.27).abs() < 0.01, "{w}");
     }
 
     #[test]

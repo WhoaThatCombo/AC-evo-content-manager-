@@ -27,8 +27,17 @@
 //!   game solves for it; on the stock cars toe = -atan(toe_out_linear /
 //!   |arm|), arm the tie rod's hub point ahead of / behind the steering axis
 //!   (ks_mazda_mx5_na: 0.000096 m over 0.104 m = -0.053, file -0.05; r8 v10
-//!   rear +0.30 / +0.30; camaro rear +0.25 / +0.25). AC1's TOE_OUT and its
-//!   setup range become that angle, so a toe click keeps AC1's toe.
+//!   rear +0.30 / +0.30; camaro rear +0.25 / +0.25). AC1's TOE_OUT is
+//!   + toe-out only with the arm ahead of the axis (-atan(TOE_OUT / arm)
+//!   with the arm's sign); its setup range becomes that angle, so a toe
+//!   click keeps AC1's toe.
+//! - Alignment (align.rs): `camber` / `toe` are targets AT REST (the setup
+//!   screen solves `static_camber` / `toe_out_linear` for them on the flat
+//!   plane): AC1's camber / toe at its rest, the geometry's camber gain and
+//!   bump steer included; `static_camber` / `toe_out_linear` give them at
+//!   the converted car's rest. AC1's CAMBER / TOE_OUT ranges shift with
+//!   them. `caster` (fronts) is the top point z the setup apply writes over
+//!   the geometry's whether the file has it or not (an absent one is 0).
 //! - Wing angles: the game sets every wing named FRONT / REAR to the setup's
 //!   front / rear_wing_angle (degrees, replacing CarData's angle; unset = 0),
 //!   so both are written for the wings `aero::setup_wings` picks: AC1
@@ -163,17 +172,36 @@ pub fn steer_arm(g: &Geometry) -> Option<f64> {
     (arm.abs() >= 0.03).then_some(arm)
 }
 
-/// The setup toe angle (degrees, + toe-in) of a tie-rod offset (m, AC1
-/// TOE_OUT / EVO toe_out_linear, + toe-out) on a steering arm.
+/// The setup toe angle (degrees, + toe-in) of an EVO toe_out_linear (m,
+/// + toe-out on every axle) on a steering arm.
 fn toe_deg(toe_out: f64, arm: f64) -> f64 {
     // (+ 0.0: no negative zero for a zero offset)
     -(toe_out / arm.abs()).atan().to_degrees() + 0.0
 }
 
-/// AC1 TOE_OUT_xx as a toe-angle range (degrees, to 0.01).
-fn toe_range(s: &Ini, sec: &str, arm: f64) -> Option<(f64, f64, f64)> {
+/// The toe angle (degrees, + toe-in) of an AC1 TOE_OUT (m): AC1 moves the
+/// rod's body end outward for +, which is toe-out with the arm ahead of the
+/// axis and toe-in behind it.
+fn ac1_toe_deg(toe_out: f64, arm: f64) -> f64 {
+    toe_deg(toe_out * arm.signum(), arm)
+}
+
+/// AC1 TOE_OUT_xx as a toe-angle range (degrees, to 0.01): the angle of
+/// each setting less that of the default `toe_out`, on the default's
+/// `toe` (the target at rest).
+fn toe_range(s: &Ini, sec: &str, arm: f64, toe_out: f64, toe: f64) -> Option<(f64, f64, f64)> {
     let r2 = |v: f64| (v * 100.0).round() / 100.0 + 0.0;
-    ac1_range(s, sec, TOE_M).map(|(lo, hi, st)| (r2(toe_deg(hi, arm)), r2(toe_deg(lo, arm)), r2(toe_deg(st, arm).abs()).max(0.01)))
+    let at = |v: f64| toe + ac1_toe_deg(v, arm) - ac1_toe_deg(toe_out, arm);
+    ac1_range(s, sec, TOE_M).map(|(lo, hi, st)| (r2(at(lo).min(at(hi))), r2(at(lo).max(at(hi))), r2(ac1_toe_deg(st, arm).abs()).max(0.01)))
+}
+
+/// SetupSettingLimits of the front's caster (m): fixed at the top point z.
+fn caster_lim(z: f64) -> Msg {
+    let mut m = Msg::default();
+    f(&mut m, 1, 0.0001);
+    f(&mut m, 2, z);
+    f(&mut m, 3, z);
+    m
 }
 
 fn msg(fields: Vec<(u32, Val)>) -> Msg {
@@ -210,10 +238,16 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // 27, 3 .. 6 psi over - and F1-template cars 15.)
     let ideal = |num: u32| c.cd.str(num).and_then(|p| c.read_any(&p)).and_then(|b| Msg::parse(&b).ok()).and_then(|m| m.sub(6)).and_then(|m| pbx::rf(&m, 5));
     let pressure = cold_pressure([ideal(10), ideal(11).or(ideal(10))]);
-    let camber = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "STATIC_CAMBER").unwrap_or(0.0);
-    let toe_lin = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "TOE_OUT").unwrap_or(0.0);
+    let ac1_camber = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "STATIC_CAMBER").unwrap_or(0.0);
+    let ac1_toe_out = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "TOE_OUT").unwrap_or(0.0);
     let arm: [f64; 2] = [0, 1].map(|a| steer_arm(&c.src.axles[a].geometry).unwrap_or(STEER_ARM));
-    let toe = |a: usize| toe_deg(toe_lin(a), arm[a]);
+    // align.rs's solve; unsolved layouts (axle, multi-link) keep AC1's
+    // numbers as they are
+    let al = d.align;
+    let camber = |a: usize| al[a].map_or(ac1_camber(a), |l| l.camber);
+    let static_camber = |a: usize| al[a].map_or(ac1_camber(a), |l| l.static_camber);
+    let toe = |a: usize| al[a].map_or(toe_deg(ac1_toe_out(a), arm[a]), |l| l.toe);
+    let toe_lin = |a: usize| al[a].map_or(ac1_toe_out(a), |l| l.toe_out_linear);
     let bump_rate = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "BUMP_STOP_RATE").unwrap_or(50000.0) * 0.01;
     // AC1 DEFAULT_TURBO_ADJUSTMENT is a fraction (Lotus 98T 0.6, 935 0.9, 962C 0.8);
     // the game's turbo_boost_lv is percent (the level is lv / 100, which
@@ -245,7 +279,12 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     for k in 0..4 {
         let a = ax(k);
-        let mut al = msg(vec![(1, fv(pressure[a])), (2, fv(camber(a))), (3, fv(toe(a))), (5, fv(camber(a))), (6, fv(toe_lin(a)))]);
+        let mut al = msg(vec![(1, fv(pressure[a])), (2, fv(camber(a))), (3, fv(toe(a)))]);
+        if let Some(z) = d.caster_z.filter(|_| a == 0) {
+            al.push(4, fv(z));
+        }
+        al.push(5, fv(static_camber(a)));
+        al.push(6, fv(toe_lin(a)));
         if d.default_compound > 0 {
             al.push(7, fv(d.default_compound as f64));
         }
@@ -333,14 +372,20 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     for (k, cn) in corners.iter().enumerate() {
         let a = ax(k);
-        let cam = camber_range(&s, &format!("CAMBER_{cn}"));
-        let toe_r = toe_range(&s, &format!("TOE_OUT_{cn}"), arm[a]);
+        // AC1's STATIC_CAMBER range, moved with the default to the target at rest
+        let shift = camber(a) - ac1_camber(a);
+        let cam = camber_range(&s, &format!("CAMBER_{cn}")).map(|(lo, hi, st)| (lo + shift, hi + shift, st));
+        let toe_r = toe_range(&s, &format!("TOE_OUT_{cn}"), arm[a], ac1_toe_out(a), toe(a));
+        let caster = match d.caster_z.filter(|_| a == 0) {
+            Some(z) => caster_lim(z),
+            None => Msg::default(),
+        };
         let mut al = msg(vec![
             (1, mv(lim("pressure", pressure[a], ac1_range(&s, &format!("PRESSURE_{cn}"), 1.0)))),
             (2, mv(lim("camber", camber(a), cam))),
             (3, mv(lim("toe", toe(a), toe_r))),
-            (4, mv(Msg::default())),
-            (5, mv(lim("camber", camber(a), None))),
+            (4, mv(caster)),
+            (5, mv(lim("camber", static_camber(a), None))),
             (6, mv(lim("toe_lin", toe_lin(a), None))),
         ]);
         let n = d.compounds.max(1) as f64 - 1.0;
@@ -485,10 +530,20 @@ mod tests {
         assert!(close(toe_deg(0.000096, af), -0.05, 0.01));
         assert!(close(toe_deg(-0.000371, ar), 0.12, 0.02));
         // TOE_OUT_LF -65 .. 60 step 5 (x 0.00001 m), [FRONT] TOE_OUT=-0.00009
-        let s = ini::parse("[TOE_OUT_LF]\nMIN=-65\nMAX=60\nSTEP=5\n");
-        let (lo, hi, st) = toe_range(&s, "TOE_OUT_LF", af).unwrap();
+        let s = ini::parse("[TOE_OUT_LF]\nMIN=-65\nMAX=60\nSTEP=5\n[TOE_OUT_LR]\nMIN=-90\nMAX=90\nSTEP=5\n");
+        let t0 = ac1_toe_deg(-0.00009, af);
+        let (lo, hi, st) = toe_range(&s, "TOE_OUT_LF", af, -0.00009, t0).unwrap();
         assert!(close(lo, -0.33, 0.005) && close(hi, 0.36, 0.005) && close(st, 0.03, 1e-9), "{lo} {hi} {st}");
-        assert!((lo..=hi).contains(&toe_deg(-0.00009, af)));
+        assert!((lo..=hi).contains(&t0));
+        // the arm ahead: AC1 and EVO signs agree
+        assert_eq!(ac1_toe_deg(0.0001, af), toe_deg(0.0001, af));
+        // ks_mazda_miata's rear TOE_OUT +0.00007 behind the axle is toe-in
+        // (+0.025), and its -90 .. 90 range spans -0.30 .. +0.35 around a
+        // target of +0.05 at rest
+        let tr = ac1_toe_deg(0.00007, ar);
+        assert!(close(tr, 0.025, 0.002), "{tr}");
+        let (lo, hi, _) = toe_range(&s, "TOE_OUT_LR", ar, 0.00007, 0.05).unwrap();
+        assert!(close(lo, -0.30, 0.005) && close(hi, 0.35, 0.005), "{lo} {hi}");
         // no steering points: no arm
         assert_eq!(steer_arm(&Geometry::Unknown), None);
     }

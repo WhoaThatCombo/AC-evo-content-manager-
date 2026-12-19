@@ -136,6 +136,7 @@ pub struct Axle {
     pub hub_mass: f64,
     pub toe_out: f64,
     pub static_camber_deg: f64,
+    /// RIM_OFFSET where AC1 applies it (VERSION 2 on), else 0, m
     pub rim_offset: f64,
 }
 
