@@ -14,6 +14,11 @@
 //!   CarData collars. Stock setups are solved from the targets: their
 //!   collars differ from CarData's (mx5_na 106 / 98 mm against 122 / 107).
 //!   AC1 ROD_LENGTH_xx ranges become a target-height range.
+//! - Wing angles: the game sets every wing named FRONT / REAR to the setup's
+//!   front / rear_wing_angle (degrees, replacing CarData's angle; unset = 0),
+//!   so both are written for the wings `aero::setup_wings` picks: AC1
+//!   setup.ini [WING_n] ranges where the driver could adjust them, else
+//!   fixed at the wing's aero.ini ANGLE.
 
 use anyhow::Result;
 
@@ -174,6 +179,14 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     aero.push(2, fv(d.target_height_mm[0]));
     aero.push(3, fv(d.target_height_mm[1]));
+    // the wing angles: the game sets every wing named FRONT / REAR to them
+    // (an unset one = 0 deg), so they are always the wings' own angles
+    let (wings, _, _) = super::aero::setup_wings(c.ini("aero.ini"), &s);
+    for (k, w) in wings.iter().enumerate() {
+        if let Some(w) = w {
+            aero.push(4 + k as u32, fv(w.angle));
+        }
+    }
     set.push(6, mv(aero));
     set.push(7, mv(msg(vec![(1, fv(d.fuel))])));
     // ---- limits
@@ -261,8 +274,20 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         let r = rod.map(|(lo, hi, st)| (t - (hi - lo) / 2.0, t + (hi - lo) / 2.0, st.abs().max(0.5)));
         aero.push(2 + a as u32, mv(lim("target_height", t, r)));
     }
-    aero.push(4, mv(Msg::default()));
-    aero.push(5, mv(Msg::default()));
+    for (k, w) in wings.iter().enumerate() {
+        let m = match w {
+            // AC1's range in degrees, as the stock GT3 rear wings (unit "deg")
+            Some(w) => {
+                let mut m = lim("wing_angle", w.angle, w.range);
+                if w.range.is_some() {
+                    m.set_str(7, "deg");
+                }
+                m
+            }
+            None => Msg::default(),
+        };
+        aero.push(4 + k as u32, mv(m));
+    }
     li.push(6, mv(aero));
     li.push(7, mv(msg(vec![(1, mv(lim("fuel", d.fuel, Some((1.0, d.max_fuel, 1.0)))))])));
     // write over the donor's files (CarData names them)

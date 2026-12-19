@@ -7,8 +7,9 @@
 //! ANGLE; the four damage values per coefficient are ZONE_FRONT / REAR /
 //! LEFT / RIGHT. Ground-height LUTs (LUT_GH_*) become `lutGH_*_mult`.
 //! AC1 wing controllers ([DYNAMIC_CONTROLLER_n]) become the wing's
-//! `wing_controllers` (WingData f17, `controllers()` below). Adjustable wing
-//! angles in the setup are not converted.
+//! `wing_controllers` (WingData f17, `controllers()` below). The setup's
+//! wing angles set the wings named FRONT / REAR (`setup_wings()` below; the
+//! setup stage writes them).
 //!
 //! DRS: AC1 drs.ini -> CarData f14 DRSData, the same vocabulary as AC1
 //! (`drs()` below).
@@ -35,6 +36,9 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let mut ctl_n = 0;
     let (mut cl_area, mut cd_area) = (0.0, 0.0);
     let mut n = 0;
+    // the setup's wing angles set every wing named FRONT / REAR
+    let (_, renamed, setup_notes) = setup_wings(&a, c.ini("setup.ini"));
+    let name_of = |sec: &str| renamed.iter().find(|r| r.0 == sec).map(|r| r.1.clone()).unwrap_or_else(|| a.get(sec, "NAME").unwrap_or(sec).to_string());
     for (prefix, vertical) in [("WING_", false), ("FIN_", true)] {
         for (sec, _) in a.with_prefix(prefix).map(|(s, m)| (s.to_string(), m.clone())).collect::<Vec<_>>() {
             let mut w = tmpl.clone();
@@ -42,7 +46,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
                 w.remove(k);
             }
             pbx::b(&mut w, 1, vertical);
-            w.set_str(2, a.get(&sec, "NAME").unwrap_or(&sec));
+            w.set_str(2, &name_of(&sec));
             let chord = a.num(&sec, "CHORD").unwrap_or(1.0);
             let span = a.num(&sec, "SPAN").unwrap_or(1.0);
             f(&mut w, 3, chord);
@@ -101,7 +105,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             }
             w.fields.sort_by_key(|x| x.num);
             if !vertical {
-                wing_secs.push((sec.clone(), a.get(&sec, "NAME").unwrap_or(&sec).to_string(), angle));
+                wing_secs.push((sec.clone(), name_of(&sec), angle));
             }
             wings.push((w, vertical));
             n += 1;
@@ -117,7 +121,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     if ctl_n > 0 {
         c.note(format!("physics: {ctl_n} AC1 wing controller(s) -> WingData wing_controllers (active aero)"));
     }
-    for s in ctl_notes {
+    for s in ctl_notes.into_iter().chain(setup_notes) {
         c.note(s);
     }
     if wings.iter().all(|w| w.1) {
@@ -167,6 +171,133 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             if script { "; its CSP script changes the wing gains while driving (ac.setWingGain), which EVO cannot run" } else { "" }));
     }
     Ok(())
+}
+
+/// The wings one axle's setup angle sets (`.carsetup` AeroSettings f4
+/// front_wing_angle / f5 rear_wing_angle).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupWing {
+    /// the aero.ini sections (`WING_n` / `FIN_n`) named FRONT / REAR in
+    /// CarData, so the setup angle sets theirs
+    pub secs: Vec<String>,
+    /// the setup's angle (degrees): the first section's aero.ini ANGLE
+    pub angle: f64,
+    /// AC1 setup.ini [WING_n] (MIN, MAX, STEP) when the driver may adjust it,
+    /// widened to cover `angle` (the game's limits, `limits()`)
+    pub range: Option<(f64, f64, f64)>,
+}
+
+impl SetupWing {
+    /// The clicks of an adjustable wing, as the game counts them: angle of
+    /// click i = min + i x step (exe FUN_141141bf0: the setup value's click
+    /// index is the i whose angle EQUALS it; none = click 0).
+    pub fn clicks(&self) -> Vec<f64> {
+        let Some((lo, hi, st)) = self.range else { return Vec::new() };
+        let n = (((hi - lo) / st) + 1e-6).floor().clamp(0.0, 999.0) as usize;
+        (0..=n).map(|i| (i as f32 * st as f32 + lo as f32) as f64).collect()
+    }
+}
+
+/// Which converted wings the setup's wing angles drive. The game (exe
+/// 2026-12-09, applySetup at 0x142475a16) sets the angle (base and current,
+/// wing +0x2ac / +0x2b0) of EVERY wing named exactly `FRONT` to
+/// front_wing_angle and of every wing named exactly `REAR` to
+/// rear_wing_angle, on each setup load, whatever CarData says: the value
+/// REPLACES the angle, in degrees, and an unset one is 0. Stock agrees: the
+/// F2004 keeps AC1's FRONT 14 and sets REAR to 0 in CarData, its setup has 14 /
+/// 22; GT3s carry two wings both named REAR at 0, set by the setup. AC1's
+/// setup [WING_n] also sets wing n's angle in degrees (the F2004's 0..30
+/// FRONT around ANGLE 14).
+///
+/// So: AC1 setup.ini [WING_n] (MIN < MAX, no CSP EXT_CONTROLLER) whose
+/// aero.ini wing sits ahead of the CoG (POSITION z >= 0) drives the front
+/// angle, else the rear; the first per axle (setup.ini order) drives, a later
+/// one with the same range and ANGLE follows it (the SF70H's FRONT Left /
+/// Right, as the stock SF-25's two FRONT wings), any other stays fixed. An
+/// axle without an adjustable wing keeps the first wing already named FRONT
+/// / REAR at its ANGLE (fixed). The driving wings are named FRONT / REAR; any
+/// other wing or fin with that exact name is renamed `<NAME> (<section>)`,
+/// so the setup never sets an angle AC1 did not. Returns [front, rear], the
+/// CarData name per renamed section, and notes.
+pub fn setup_wings(a: &Ini, s: &Ini) -> ([Option<SetupWing>; 2], Vec<(String, String)>, Vec<String>) {
+    const AXLE: [&str; 2] = ["FRONT", "REAR"];
+    let mut out: [Option<SetupWing>; 2] = [None, None];
+    let mut notes = Vec::new();
+    let angle = |sec: &str| a.num(sec, "ANGLE").unwrap_or(0.0);
+    for sec in s.names().filter(|n| n.strip_prefix("WING_").map_or(false, |k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))) {
+        if s.get(sec, "EXT_CONTROLLER").is_some() {
+            notes.push(format!("physics: setup.ini [{sec}] drives a CSP controller (EXT_CONTROLLER) - not a wing angle, left out"));
+            continue;
+        }
+        let (Some(lo), Some(hi)) = (s.num(sec, "MIN"), s.num(sec, "MAX")) else { continue };
+        if hi <= lo {
+            continue;
+        }
+        if !a.has(sec) {
+            notes.push(format!("physics: setup.ini [{sec}] names no aero.ini wing - left out"));
+            continue;
+        }
+        let step = s.num(sec, "STEP").filter(|v| *v > 0.0).unwrap_or(1.0);
+        let z = a.nums(sec, "POSITION").get(2).copied().unwrap_or(0.0);
+        let k = if z >= 0.0 { 0 } else { 1 };
+        let ang = angle(sec);
+        match &mut out[k] {
+            None => {
+                if ang < lo || ang > hi {
+                    notes.push(format!("physics: setup.ini [{sec}] range {lo} .. {hi} does not hold aero.ini ANGLE {ang}; the setup range is widened to it"));
+                }
+                out[k] = Some(SetupWing { secs: vec![sec.to_string()], angle: ang, range: Some((lo.min(ang), hi.max(ang), step)) });
+            }
+            Some(w) => {
+                let r = w.range.unwrap_or_default();
+                if ang == w.angle && (lo.min(ang), hi.max(ang), step) == r {
+                    w.secs.push(sec.to_string());
+                } else {
+                    notes.push(format!("physics: setup.ini [{sec}] is a second {} wing setting (EVO has one per axle) - {} {} stays fixed at {ang} deg, {} drives",
+                        AXLE[k].to_lowercase(), sec, a.get(sec, "NAME").unwrap_or(""), w.secs[0]));
+                }
+            }
+        }
+    }
+    let secs: Vec<&str> = a.names().filter(|n| n.starts_with("WING_") || n.starts_with("FIN_")).collect();
+    for k in 0..2 {
+        if out[k].is_none() {
+            // the first horizontal wing named exactly FRONT / REAR (and not
+            // the other axle's adjustable one), fixed
+            let other: Vec<String> = out[1 - k].as_ref().map(|w| w.secs.clone()).unwrap_or_default();
+            let free = |n: &&&str| a.get(n, "NAME") == Some(AXLE[k]) && !other.iter().any(|o| o == **n);
+            if let Some(first) = secs.iter().filter(free).find(|n| n.starts_with("WING_")) {
+                let ang = angle(first);
+                let follow: Vec<String> = secs.iter().filter(free).filter(|n| angle(n) == ang).map(|n| n.to_string()).collect();
+                out[k] = Some(SetupWing { secs: follow, angle: ang, range: None });
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for n in &secs {
+        let name = a.get(n, "NAME").unwrap_or(*n);
+        let mine = (0..2).find(|&k| out[k].as_ref().map_or(false, |w| w.secs.iter().any(|x| x == n)));
+        match mine {
+            Some(k) if name != AXLE[k] => names.push((n.to_string(), AXLE[k].to_string())),
+            Some(_) => {}
+            None if AXLE.contains(&name) => {
+                let new = format!("{name} ({n})");
+                notes.push(format!("physics: aero.ini [{n}] {name} renamed {new}: the game sets every wing named {name} to the setup's {} wing angle", name.to_lowercase()));
+                names.push((n.to_string(), new));
+            }
+            None => {}
+        }
+    }
+    for (k, w) in out.iter().enumerate() {
+        if let Some(w) = w {
+            let how = match w.range {
+                Some((lo, hi, st)) => format!("adjustable {lo} .. {hi} step {st}"),
+                None => "fixed".into(),
+            };
+            notes.push(format!("physics: setup {}_wing_angle {} deg ({how}) sets {}", AXLE[k].to_lowercase(), w.angle, w.secs.join(" ")));
+        }
+    }
+    (out, names, notes)
 }
 
 /// AC1 aero.ini [DYNAMIC_CONTROLLER_n] (INPUT) -> WingControllerData.Input
@@ -432,6 +563,82 @@ mod tests {
         assert!(notes[2].contains("INPUT=RPM"));
         assert_eq!(ctl_input("LATG"), Some(3));
         assert_eq!(ctl_input("long"), Some(4));
+    }
+
+    fn sw(aero: &str, setup: &str) -> ([Option<SetupWing>; 2], Vec<(String, String)>, Vec<String>) {
+        setup_wings(&crate::ac1::ini::parse(aero), &crate::ac1::ini::parse(setup))
+    }
+
+    #[test]
+    fn f2004_setup_wings_are_its_front_and_rear() {
+        // ks_ferrari_f2004 (AC1): [WING_1] 0..30, [WING_2] 5..35, step 1;
+        // aero FRONT 14 deg at z 2.14, REAR 25 deg at z -1.783 (the stock
+        // EVO F2004 sets 14 / 22 in its setup)
+        let aero = "[WING_0]\nNAME=BODY\nPOSITION=0,0.12,-0.05\nANGLE=0.5\n[WING_1]\nNAME=FRONT\nPOSITION=0.0,-0.08,2.14\nANGLE=14\n\
+            [WING_2]\nNAME=REAR\nPOSITION=0,0.45,-1.783\nANGLE=25\n[WING_3]\nNAME=DIFFUSER_F\nPOSITION=0,-0.15,0.1\nANGLE=1.5\n[FIN_0]\nNAME=FIN\nANGLE=0\n";
+        let setup = "[WING_1]\nSHOW_CLICKS=0\nTAB=AERO\nNAME=Front\nMIN=0\nMAX=30\nSTEP=1\n[WING_2]\nNAME=Rear wing\nMIN=5\nMAX=35\nSTEP=1\n[PRESSURE_LF]\nMIN=6\nMAX=28\n";
+        let ([f, r], names, _) = sw(aero, setup);
+        assert_eq!(f, Some(SetupWing { secs: vec!["WING_1".into()], angle: 14.0, range: Some((0.0, 30.0, 1.0)) }));
+        assert_eq!(r, Some(SetupWing { secs: vec!["WING_2".into()], angle: 25.0, range: Some((5.0, 35.0, 1.0)) }));
+        assert!(names.is_empty(), "{names:?}");
+        assert_eq!(r.unwrap().clicks().len(), 31);
+    }
+
+    #[test]
+    fn sf70h_front_pair_follows_one_setting() {
+        // ks_ferrari_sf70h: FRONT Right / FRONT Left both 0..30 at 14 deg
+        // -> both named FRONT (as the stock SF-25's two FRONT wings)
+        let aero = "[WING_1]\nNAME=FRONT Right\nPOSITION=-0.49,-0.17,2.70\nANGLE=14\n[WING_2]\nNAME=FRONT Left\nPOSITION=0.49,-0.17,2.70\nANGLE=14\n\
+            [WING_3]\nNAME=REAR\nPOSITION=0,0.55,-1.700\nANGLE=16\n[WING_7]\nNAME=DRS\nPOSITION=0,0.7,-1.8\nANGLE=15\n";
+        let setup = "[WING_1]\nMIN=0\nMAX=30\nSTEP=1\n[WING_2]\nMIN=0\nMAX=30\nSTEP=1\n[WING_3]\nMIN=0\nMAX=30\nSTEP=1\n";
+        let ([f, r], names, _) = sw(aero, setup);
+        assert_eq!(f.unwrap().secs, vec!["WING_1".to_string(), "WING_2".into()]);
+        assert_eq!(r.unwrap().angle, 16.0);
+        assert_eq!(names, vec![("WING_1".to_string(), "FRONT".to_string()), ("WING_2".into(), "FRONT".into())]);
+    }
+
+    #[test]
+    fn fixed_wings_keep_their_angle() {
+        // ks_mclaren_p1: no setup wings; FRONT 2 deg is set by the setup
+        // (fixed), REAR_H / REAR_ROT are not named REAR (no rear angle)
+        let ([f, r], names, _) = sw("[WING_0]\nNAME=BODY\n[WING_1]\nNAME=FRONT\nANGLE=2\n[WING_2]\nNAME=REAR_H\nANGLE=60\n[WING_3]\nNAME=REAR_ROT\nANGLE=60\n", "[PRESSURE_LF]\nMIN=1\nMAX=2\n");
+        assert_eq!(f, Some(SetupWing { secs: vec!["WING_1".into()], angle: 2.0, range: None }));
+        assert_eq!(r, None);
+        assert!(names.is_empty());
+        assert!(f.unwrap().clicks().is_empty());
+    }
+
+    #[test]
+    fn porsche_917_30_flap_takes_the_rear_name() {
+        // ks_porsche_917_30: setup [WING_3] REAR FLAP 7..10 (7 deg) and
+        // [WING_4] GURNEY FLAP 0..90 step 90 (90 deg); aero WING_2 REAR 0 deg
+        // is not adjustable -> renamed, so the setup leaves it at 0
+        let aero = "[WING_1]\nNAME=FRONT\nPOSITION=0,-0.321,2.29\nANGLE=0\n[WING_2]\nNAME=REAR\nPOSITION=0,0.29,-1.33\nANGLE=0\n\
+            [WING_3]\nNAME=REAR FLAP\nPOSITION=0,0.49,-1.43\nANGLE=7\n[WING_4]\nNAME=GURNEY FLAP\nPOSITION=0,0.56,-1.71\nANGLE=90\n[FIN_0]\nNAME=FIN\n";
+        let setup = "[WING_3]\nMIN=7\nMAX=10\nSTEP=1\n[WING_4]\nMIN=0\nMAX=90\nSTEP=90\n";
+        let ([f, r], names, notes) = sw(aero, setup);
+        assert_eq!(f, Some(SetupWing { secs: vec!["WING_1".into()], angle: 0.0, range: None }));
+        assert_eq!(r, Some(SetupWing { secs: vec!["WING_3".into()], angle: 7.0, range: Some((7.0, 10.0, 1.0)) }));
+        assert_eq!(names, vec![("WING_2".to_string(), "REAR (WING_2)".to_string()), ("WING_3".into(), "REAR".into())]);
+        assert!(notes.iter().any(|n| n.contains("[WING_4] is a second rear wing")), "{notes:?}");
+    }
+
+    #[test]
+    fn setup_range_widens_and_csp_controllers_are_skipped() {
+        // lotus_2_eleven_gt4: rear 0..6 but ANGLE 9; ks_mazda_787b: front
+        // 0..4 at ANGLE 0.8 (off the clicks, the game shows click 0);
+        // nohesi_realistic_lexus_is500 [WING_4] EXT_CONTROLLER (CSP)
+        let ([_, r], _, notes) = sw("[WING_2]\nNAME=REAR\nPOSITION=0,0.60,-1.590\nANGLE=9\n", "[WING_2]\nMIN=0\nMAX=6\nSTEP=1\n");
+        assert_eq!(r.unwrap().range, Some((0.0, 9.0, 1.0)));
+        assert!(notes[0].contains("widened"), "{notes:?}");
+        let ([f, _], _, _) = sw("[WING_1]\nNAME=FRONT\nPOSITION=0,-0.250,2.3\nANGLE=0.8\n", "[WING_1]\nMIN=0\nMAX=4\nSTEP=1\n");
+        let f = f.unwrap();
+        assert_eq!(f.clicks(), vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert!(!f.clicks().contains(&f.angle));
+        let ([f, r], names, notes) = sw("[WING_0]\nNAME=FRONT\nPOSITION=0.000, 0.05, 1.82\nANGLE=0\n[WING_2]\nNAME=REAR\nPOSITION=0.000, 0.10, -2.3\nANGLE=0\n\
+            [WING_4]\nNAME=GT Wing\nPOSITION=0, 0.65, -2.45\nANGLE=45\n[FIN_3]\nNAME=GT Wing\n", "[WING_4]\nMIN=0\nMAX=45\nSTEP=45\nEXT_CONTROLLER=setup_aero_special.ini\n");
+        assert_eq!((f.unwrap().range, r.unwrap().secs), (None, vec!["WING_2".to_string()]));
+        assert!(names.is_empty() && notes[0].contains("EXT_CONTROLLER"));
     }
 
     #[test]

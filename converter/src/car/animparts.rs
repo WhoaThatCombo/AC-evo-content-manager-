@@ -152,14 +152,19 @@ pub struct Clip {
 /// g) at rest: the P1's airbrake and steering trim are left out. A wing
 /// without a speed controller that `drs.ini` names opens with DRS, as the
 /// stock SF-25 DRS flap (DRS on: the angle x EFFECT, or ANGLE in MODE=ANGLE).
+/// A wing with neither whose angle the driver sets in the setup (AC1
+/// setup.ini [WING_n], `aero::setup_wings`) follows the setup, as the stock
+/// GTAm / RX-7 / E30 / 190E / STO wings: the playhead of each setup click.
 /// INVERTED=1 plays the clip from its end.
 #[derive(Clone)]
 pub struct WingDrive {
     pub name: String,
-    /// (km/h, 0..1 playhead); empty for a DRS drive
+    /// (km/h, 0..1 playhead); empty for a DRS or setup drive
     pub speed: Vec<(f64, f64)>,
     /// DRS: the playhead closed and open
     pub drs: Option<(f64, f64)>,
+    /// setup: (front wing, the playhead at each setup click)
+    pub setup: Option<(bool, Vec<f64>)>,
     /// AC1 SPEED: how fast the animation follows
     pub rate: f64,
 }
@@ -209,6 +214,7 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
             continue;
         }
         let base = aero.num(&format!("WING_{wing}"), "ANGLE").unwrap_or(0.0);
+        let setup = crate::car::physics::aero::setup_wings(&aero, &crate::ac1::ini::parse(data.get("setup.ini").map(|s| s.as_str()).unwrap_or(""))).0;
         // the wing's controllers, in file order
         let ctrl: Vec<(String, bool, Vec<(f64, f64)>, Option<f64>, Option<f64>)> = aero.with_prefix("DYNAMIC_CONTROLLER_")
             .filter(|(_, c)| c.get("WING").and_then(|v| crate::ac1::ini::num_of(v)).map(|w| w as i64) == Some(wing))
@@ -228,8 +234,8 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
             let p = ((angle - min) / (max - min)).clamp(0.0, 1.0);
             if inverted { 1.0 - p } else { p }
         };
-        // the wing's angle through its controllers at speed s, other inputs at rest
-        let chain = |s: f64| {
+        // the wing's angle from `base` through its controllers at speed s, other inputs at rest
+        let chain_from = |base: f64, s: f64| {
             let mut angle = base;
             for (input, mult, lut, up, down) in &ctrl {
                 let x = if input == "SPEED_KMH" { s } else { 0.0 };
@@ -244,6 +250,7 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
             }
             angle
         };
+        let chain = |s: f64| chain_from(base, s);
         let rate = num("SPEED").filter(|v| *v > 0.0).unwrap_or(1.0).clamp(0.25, 8.0);
         if !ctrl.iter().any(|c| c.0 == "SPEED_KMH" && c.2.len() >= 2) {
             let drs = crate::ac1::ini::parse(data.get("drs.ini").map(|s| s.as_str()).unwrap_or(""));
@@ -255,7 +262,12 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
                 } else {
                     closed * drs.num(&ws, "EFFECT").unwrap_or(0.0)
                 };
-                out.insert(stem.clone(), WingDrive { name: "DRS".into(), speed: Vec::new(), drs: Some((pos(closed), pos(open))), rate });
+                out.insert(stem.clone(), WingDrive { name: "DRS".into(), speed: Vec::new(), drs: Some((pos(closed), pos(open))), setup: None, rate });
+            } else if let Some((k, w)) = setup.iter().enumerate().find_map(|(k, w)| w.as_ref().filter(|w| w.range.is_some() && w.secs.contains(&ws)).map(|w| (k, w))) {
+                // the playhead at each setup click (the game's click index
+                // into lut_normalized_positions), other inputs at rest
+                let stops: Vec<f64> = w.clicks().iter().map(|&a| pos(chain_from(a, 0.0))).collect();
+                out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed: Vec::new(), drs: None, setup: Some((k == 0, stops)), rate });
             } else {
                 notes.push(format!("animation {stem} ({sec}): wing {wing} has no speed controller or DRS - left at its kn5 pose"));
             }
@@ -268,7 +280,7 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
         let speed: Vec<(f64, f64)> = xs.iter().map(|&s| (s, pos(chain(s)))).collect();
-        out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed, drs: None, rate });
+        out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed, drs: None, setup: None, rate });
     }
     out
 }
@@ -865,9 +877,11 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
         }
         if let Some(o) = &c.opt {
             optional.push((o.clone(), paths.clone()));
-            match o.drs {
-                Some((cl, op)) => notes.push(format!("animation {} -> optional \"{}\" ({} frames, {} bones; closed {cl:.2}, open {op:.2})", c.stem, o.name, c.frames, c.tracks.len())),
-                None => notes.push(format!("animation {} -> optional \"{}\" by speed ({} frames, {} bones; at 0 / 100 / 200 / 300 km/h {:.2} / {:.2} / {:.2} / {:.2})",
+            match (o.drs, &o.setup) {
+                (Some((cl, op)), _) => notes.push(format!("animation {} -> optional \"{}\" ({} frames, {} bones; closed {cl:.2}, open {op:.2})", c.stem, o.name, c.frames, c.tracks.len())),
+                (None, Some((front, stops))) => notes.push(format!("animation {} -> optional \"{}\" by the setup's {} wing angle ({} frames, {} bones; {} clicks {:.2} .. {:.2})",
+                    c.stem, o.name, if *front { "front" } else { "rear" }, c.frames, c.tracks.len(), stops.len(), stops.first().copied().unwrap_or(0.0), stops.last().copied().unwrap_or(0.0))),
+                (None, None) => notes.push(format!("animation {} -> optional \"{}\" by speed ({} frames, {} bones; at 0 / 100 / 200 / 300 km/h {:.2} / {:.2} / {:.2} / {:.2})",
                     c.stem, o.name, c.frames, c.tracks.len(), at(&o.speed, 0.0), at(&o.speed, 100.0), at(&o.speed, 200.0), at(&o.speed, 300.0))),
             }
             continue;
@@ -886,9 +900,12 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
             }
             let i27 = a.fields.iter().position(|f| f.num == 27).unwrap();
             let an = a.open(i27)?;
-            // optional animations, as the stock speed-driven splitters:
-            // {1 name, 2 {1 clip refs, 2 rate, 13 SequentialLut, 14 stops 0 / 1},
-            //  31 {2 speed LUT {1 (km/h, 0..1)...}}}
+            // optional animations (GenericRendererOptionalAnimation), as the
+            // stock speed-driven splitters: {1 name, 2 {1 clip refs, 2 rate,
+            // 13 SequentialLut, 14 lut_normalized_positions}, 31 Wing {oneof:
+            // 1 SetupWing {1 is_front_wing}, 2 CarSpeedKmh {1 (km/h, 0..1)...},
+            // 7 StaticWing + 10 has_drs}} (exe 2026-12-09 descriptor; f31.f11
+            // and SetupWing f2 are reserved there, so ignored)
             for (o, paths) in &optional {
                 let mut g = Msg::default();
                 for pth in paths {
@@ -899,11 +916,24 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
                 }
                 g.set_f32(2, o.rate as f32);
                 g.set_varint(13, 4);
-                // the stops a 0..1 value picks between: closed / open for DRS
-                let stops = match o.drs { Some((c, op)) => [c as f32, op as f32], None => [0.0, 1.0] };
+                // lut_normalized_positions: the playheads the value picks
+                // between (closed / open for DRS, one per click for a setup
+                // wing, whose value is the click index)
+                let stops: Vec<f32> = match (o.drs, &o.setup) {
+                    (Some((c, op)), _) => vec![c as f32, op as f32],
+                    (None, Some((_, s))) => s.iter().map(|v| *v as f32).collect(),
+                    (None, None) => vec![0.0, 1.0],
+                };
                 g.set(14, Val::Bytes(stops.iter().flat_map(|v| v.to_le_bytes()).collect()));
                 let mut spec = Msg::default();
-                if o.drs.is_some() {
+                if let (None, Some((front, _))) = (o.drs, &o.setup) {
+                    // SetupWing {1 is_front_wing} (the stock GTAm rear wing: {})
+                    let mut sw = Msg::default();
+                    if *front {
+                        sw.set_varint(1, 1);
+                    }
+                    spec.push(1, Val::Msg(sw));
+                } else if o.drs.is_some() {
                     // the stock SF-25 DRS flap: {7 {}, 10 has_drs, 11 value when open}
                     spec.push(7, Val::Msg(Msg::default()));
                     spec.set_varint(10, 1);
@@ -1057,6 +1087,36 @@ mod tests {
         let (closed, open) = w["car_wing"].drs.unwrap();
         assert!((closed - 1.0 / 16.0).abs() < 1e-9 && open == 1.0, "{closed} {open}");
         assert_eq!(w["car_wing"].rate, 8.0);
+    }
+
+    #[test]
+    fn setup_wing_follows_the_setup_clicks() {
+        // ks_lamborghini_aventador_sv: REAR (WING_2) 20 deg, setup.ini
+        // [WING_2] 0..30 step 10, no controller or DRS; car_rear_wing over
+        // 0..80 deg, car_front_wing over 0..8 (clamped beyond)
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_0]\nWING=2\nFILE=car_rear_wing.ksanim\nMIN=0\nMAX=80\n[ANIMATION_1]\nWING=3\nFILE=car_rear_wing_lower.ksanim\nMIN=0\nMAX=80\n\
+            [ANIMATION_2]\nWING=2\nFILE=car_front_wing.ksanim\nMIN=0\nMAX=8\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_1]\nNAME=FRONT\nPOSITION=0,-0.34,2.300\nANGLE=0\n[WING_2]\nNAME=REAR\nPOSITION=0,0.36,-1.600\nANGLE=20\n\
+            [WING_3]\nNAME=DIFFUSER\nPOSITION=0,-0.34, -0.050\nANGLE=0\n".to_string());
+        d.insert("setup.ini".to_string(), "[WING_2]\nSHOW_CLICKS=2\nTAB=AERO\nNAME=Rear wing\nMIN=0\nMAX=30\nSTEP=10\n".to_string());
+        let mut notes = Vec::new();
+        let w = wing_animations(&d, &mut notes);
+        let (front, stops) = w["car_rear_wing"].setup.clone().unwrap();
+        assert!(!front);
+        assert_eq!(stops, vec![0.0, 0.125, 0.25, 0.375]);
+        assert_eq!(w["car_front_wing"].setup.clone().unwrap().1, vec![0.0, 1.0, 1.0, 1.0]);
+        assert!(w["car_rear_wing"].speed.is_empty() && w["car_rear_wing"].drs.is_none());
+        // the fixed diffuser has no drive
+        assert!(!w.contains_key("car_rear_wing_lower"));
+        // ks_porsche_919_hybrid_2015: setup-adjustable REAR with a speed
+        // controller keeps the speed drive
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_0]\nWING=2\nFILE=wing_1.ksanim\nMIN=1\nMAX=3\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_2]\nNAME=REAR\nPOSITION=0,0.5,-2\nANGLE=8\n[DYNAMIC_CONTROLLER_0]\nWING=2\nCOMBINATOR=ADD\nINPUT=SPEED_KMH\nLUT=(|0=0|300=-6|)\n".to_string());
+        d.insert("setup.ini".to_string(), "[WING_2]\nMIN=1\nMAX=10\nSTEP=1\n".to_string());
+        let w = wing_animations(&d, &mut notes);
+        assert!(w["wing_1"].setup.is_none() && !w["wing_1"].speed.is_empty());
     }
 
     #[test]
