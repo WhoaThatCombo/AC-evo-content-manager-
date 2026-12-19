@@ -81,14 +81,14 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 57 | Gear indicator values | N/R/1-n mapping | shows 0 in first | by construction (the page binds the game's gear, as stock pages) |
 | 58 | Shift lights | LED thresholds vs AC1 RPM_SWITCH, ≤ limiter | lights never come on | done (validator) |
 | 59 | Dash backlights | lit with headlamps / ignition as AC1 | dark dash at night | done (noted) |
-| 60 | Cockpit LODs | interior LOD tris drop sanely | cabin vanishes when close | new |
-| 61 | Interior visible from outside | interior through the windows | empty cabin from outside | new |
+| 60 | Cockpit LODs | interior LOD tris drop sanely | cabin vanishes when close | matches stock (interior LODs 5 / 10 / 20 / 50 m on every stock car and ours) |
+| 61 | Interior visible from outside | interior through the windows | empty cabin from outside | matches stock (as 60) |
 | 62 | Seat belts on/off | belt meshes switch | belts always on | done (noted) |
 | 63 | Wipers animate | wiper anim bound | wipers frozen | done (validator: no clips) |
 | 64 | Wiper sweep angle | anim rotation vs AC1 anim | wiper through the A-pillar | done (sweep 4: every converted clip replays its AC1 ksanim to 0.0 mm) |
 | 65 | Shifter animates | shift anim bound and per gear | shifter frozen | done (sweep 4, as 64) |
 | 66 | Paddles move | paddle anim bound | paddles frozen | done (sweep 4, as 64: paddles on STEER_BASE) |
-| 67 | Pedals move | pedal layers rotation vs AC1 | pedals frozen | done (noted) |
+| 67 | Pedals move | pedal layers rotation vs AC1 | pedals frozen | done (sweep 4: also the bare gas / brake / clutch / handbrake.ksanim of the drift cars and the BDC pack's wing_animations pedals -> slots 113 / 114 / 115 / 120; earlier: pedal layers noted) |
 | 68 | Steering-wheel display | screens on the wheel follow it | screen stays as wheel turns | done (sweep 4: no steering-wheel part on another bone; display quads on STEER_BASE) |
 | 69 | Mirror camera position | mirror camera at the mirror, facing back | mirror shows the car's inside | by construction (mirror cameras on the mirror bones) |
 | 70 | Mirror VR yaw | per-side mirror yaw | mirrors aimed at the sky | done (noted) |

@@ -164,6 +164,32 @@ pub struct WingDrive {
     pub rate: f64,
 }
 
+/// Pedal clips listed in `wing_animations.ini` (the BDC drift cars' throttle
+/// / brake / clutch / handbrake.ksanim, which CSP plays from the pedals):
+/// the stock pedal and handbrake slots, the input as the playhead.
+fn wing_pedals(data: &BTreeMap<String, String>) -> HashMap<String, (Vec<u32>, u64)> {
+    let mut out = HashMap::default();
+    let Some(wa) = data.get("wing_animations.ini").map(|t| crate::ac1::ini::parse(t)) else { return out };
+    for (_, kv) in wa.with_prefix("ANIMATION_") {
+        let Some(file) = kv.get("FILE").map(|f| f.trim().to_lowercase()) else { continue };
+        let stem = file.trim_end_matches(".ksanim").to_string();
+        if let Some(s) = pedal_slot(&stem) {
+            out.insert(stem, (vec![s], 1));
+        }
+    }
+    out
+}
+
+fn pedal_slot(stem: &str) -> Option<u32> {
+    Some(match stem {
+        "throttle" | "gas" | "accelerator" | "pedal_gas" | "pedal_throttle" => 113,
+        "brake" | "pedal_brake" => 114,
+        "clutch" | "pedal_clutch" => 115,
+        "handbrake" | "hand_brake" => 120,
+        _ => return None,
+    })
+}
+
 /// `wing_animations.ini` animations with a speed drive, by lower-case file
 /// stem.
 fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> HashMap<String, WingDrive> {
@@ -174,6 +200,9 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
         let num = |k: &str| kv.get(k).and_then(|v| crate::ac1::ini::num_of(v));
         let Some(file) = kv.get("FILE").map(|f| f.trim().to_lowercase()) else { continue };
         let stem = file.trim_end_matches(".ksanim").to_string();
+        if pedal_slot(&stem).is_some() {
+            continue;
+        }
         let (Some(wing), min, max) = (num("WING"), num("MIN").unwrap_or(0.0), num("MAX").unwrap_or(1.0)) else { continue };
         let wing = wing as i64;
         if (max - min).abs() < 1e-6 {
@@ -373,8 +402,12 @@ fn int_name(base: &str) -> String {
     format!("AC1_{base}_I")
 }
 
+/// `prefix` is `path` or one of its ancestors (whole segments, ASCII case
+/// ignored). Byte-wise: kn5 node names may hold any bytes (fd_adam_lz_e36_25
+/// has U+FFBF in one), so no str slicing.
 fn seg_prefix(path: &str, prefix: &str) -> bool {
-    path.len() >= prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(prefix) && (path.len() == prefix.len() || path.as_bytes()[prefix.len()] == b'/')
+    let (p, q) = (path.as_bytes(), prefix.as_bytes());
+    p.len() >= q.len() && p[..q.len()].eq_ignore_ascii_case(q) && (p.len() == q.len() || p[q.len()] == b'/')
 }
 
 impl Plan {
@@ -551,13 +584,18 @@ pub fn plan(inp: &Input) -> Plan {
     // ---- car ksanims: which nodes they move
     let mut clips_src: Vec<(String, Vec<u32>, u64, Vec<Track>, Option<Hub>)> = Vec::new();
     let wings = wing_animations(inp.data, &mut p.notes);
+    let pedals = wing_pedals(inp.data);
     if let Ok(rd) = std::fs::read_dir(inp.ac1_dir.join("animations")) {
         let mut files: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e.eq_ignore_ascii_case("ksanim")).unwrap_or(false)).collect();
         files.sort();
         for f in files {
             let stem = f.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
             // a wing_animations.ini clip: an optional animation (slot 118)
-            let Some((slots, play)) = slots_for(&stem).or_else(|| wings.contains_key(&stem).then(|| (vec![118], 4))) else { continue };
+            // bare gas / brake / clutch / handbrake.ksanim (drift cars, and the
+            // BDC pack's wing_animations.ini pedals): the car parts they move
+            // (the driver's tracks name no kn5 node and drop out below)
+            let Some((slots, play)) = slots_for(&stem).or_else(|| pedals.get(&stem).cloned()).or_else(|| pedal_slot(&stem).map(|s| (vec![s], 1)))
+                .or_else(|| wings.contains_key(&stem).then(|| (vec![118], 4))) else { continue };
             let tracks = match std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| ksanim(&b)) {
                 Ok(t) => t,
                 Err(e) => {
@@ -1019,6 +1057,25 @@ mod tests {
         let (closed, open) = w["car_wing"].drs.unwrap();
         assert!((closed - 1.0 / 16.0).abs() < 1e-9 && open == 1.0, "{closed} {open}");
         assert_eq!(w["car_wing"].rate, 8.0);
+    }
+
+    #[test]
+    fn pedal_clips_in_wing_animations_drive_the_pedals() {
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_1]\nWING=1\nFILE=throttle.ksanim\nMIN=0\nMAX=100\n[ANIMATION_4]\nWING=1\nFILE=handbrake.ksanim\nMIN=0\nMAX=100\n".to_string());
+        let p = wing_pedals(&d);
+        assert_eq!(p["throttle"], (vec![113], 1));
+        assert_eq!(p["handbrake"], (vec![120], 1));
+        let mut notes = Vec::new();
+        assert!(wing_animations(&d, &mut notes).is_empty() && notes.is_empty());
+    }
+
+    #[test]
+    fn path_prefix_by_segments_any_bytes() {
+        assert!(seg_prefix("CAR/Pedal_Gas/mesh", "car/pedal_gas"));
+        assert!(!seg_prefix("CAR/Pedal_Gas2", "CAR/Pedal_Gas"));
+        assert!(!seg_prefix("CAR/p\u{ffbf}dal", "CAR/p\u{ff}"));
+        assert!(seg_prefix("CAR/p\u{ffbf}dal/x", "CAR/p\u{ffbf}dal"));
     }
 
     #[test]
