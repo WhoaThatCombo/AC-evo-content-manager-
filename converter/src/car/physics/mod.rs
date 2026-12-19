@@ -23,6 +23,7 @@ pub mod ai;
 pub mod chassis;
 pub mod check;
 pub mod ctrl;
+pub mod damage;
 pub mod drivetrain;
 pub mod dtcheck;
 pub mod engine;
@@ -285,6 +286,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, car: &Car, frame: &Frame, 
     tyres::write(&mut c)?;
     suspension::write(&mut c)?;
     aero::write(&mut c)?;
+    damage::write(&mut c)?;
     setup::write(&mut c)?;
     let perf = ai::write(&mut c)?;
     sync(&mut c)?;

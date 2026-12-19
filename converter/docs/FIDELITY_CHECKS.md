@@ -192,7 +192,7 @@ Columns: what to check | how to measure it | what a failure looks like.
 | 148 | Gear sets offered | ratios.rto / final.rto | no gearing choice | not offered (noted): CarSetupData has no gear or final-drive field, so AC1 GEAR_n / GEAR_SET_n / FINAL_GEAR_RATIO stay at the default ratios (drivetrain.rs notes it) |
 | 149 | 0-100 / lap time vs AC1 | simulated numbers vs AC1 class | car much slower/faster | done (AI stats) |
 | 150 | AI can drive it | AI lateral/braking g sane | AI crashes every corner | done (noted) |
-| 151 | Damage behaviour | damage zones vs AC1 | indestructible / fragile | new |
+| 151 | Damage behaviour | damage zones vs AC1 | indestructible / fragile | done (2026-12-19, `physics::damage`): suspension damage (minVelocity / gain / maxDamage / debugLog) is the car's own suspensions.ini [DAMAGE] (was the template's 40 / 0.0004 / 0.05 for every car: wrong for 70 of the 383 AC1 cars that have the section, incl. 14 that switch it off with 60 / 0 / 0); gearbox `damageRpmWindow` = drivetrain.ini [DAMAGE] RPM_WINDOW_K, none without it (was the template's 100 always); engine over-rev `nominal_rpm` = RPM_THRESHOLD even below the limiter (was moved to limiter + 500 on 25 cars); turbo threshold / K and the wing ZONE_* values were already the car's. Not carried: RPM_DAMAGE_K (EVO's EngineDamageData is template-only on stock). Damage strength in game (the units of minVelocity / gain) is unverified in game: docs/FORMATS.md "Damage" |
 
 ## Tier 6: sound
 

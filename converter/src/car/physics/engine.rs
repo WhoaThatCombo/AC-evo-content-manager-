@@ -6,7 +6,8 @@
 //!   ks_mazda_miata's power.lut.
 //! - `minimum`, `limiter`, `limiterCycles`, `inertia` are MINIMUM, LIMITER,
 //!   LIMITER_HZ, INERTIA ([ENGINE_DATA]); `nominal_rpm` is [DAMAGE]
-//!   RPM_THRESHOLD (mx5_na 7700 = AC1 7700).
+//!   RPM_THRESHOLD (mx5_na 7700 = AC1 7700), even below the limiter; the
+//!   turbo damage pair is TURBO_BOOST_THRESHOLD / TURBO_DAMAGE_K (damage.rs).
 //! - Turbos (TurboData) keep AC1's [TURBO_n] names: MAX_BOOST, WASTEGATE,
 //!   LAG_UP / LAG_DN, REFERENCE_RPM -> rpm_Ref, GAMMA -> gamma_Rpm and
 //!   gamma_Gas (quattro: AC1 1.8 / 1.03 -> EVO 1.8 / 1.04). The engine's
@@ -174,7 +175,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     i(e, 6, limiter.round() as i64);
     i(e, 7, ei.num("ENGINE_DATA", "LIMITER_HZ").filter(|v| *v > 0.0).unwrap_or(20.0).round() as i64);
     e.set_str(14, &p_throttle);
-    f(e, 15, ei.num("DAMAGE", "RPM_THRESHOLD").filter(|v| *v > limiter).unwrap_or(limiter + 500.0));
+    f(e, 15, super::damage::nominal_rpm(&ei, idle, limiter));
     pbx::fo(e, 16, ei.num("DAMAGE", "TURBO_BOOST_THRESHOLD"));
     pbx::fo(e, 17, ei.num("DAMAGE", "TURBO_DAMAGE_K"));
     for n in [24u32, 25, 26, 29, 34] {
