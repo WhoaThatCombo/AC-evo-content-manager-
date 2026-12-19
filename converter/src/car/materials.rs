@@ -18,9 +18,12 @@
 //!   0.5) moves it up to half way towards 1; `txMaps` (multimap) G scales the
 //!   exponent and R the specular per texel, baked into a roughness map
 //!   (stock: a roughness map replaces the scalar);
-//! - metalness from the Fresnel F0 AC1 calls `fresnelC`: dielectrics are
-//!   about 0.04, metals 0.5 and up; smoothstep 0.15..0.5, raised for names
-//!   that say chrome / metal;
+//! - metalness from the Fresnel F0 AC1 calls `fresnelC`, capped at the
+//!   material's `fresnelMaxLevel` (AC1 never reflects more than that: the
+//!   Impala's leather has fresnelC 0.8 under a 0.085 cap and is matte in
+//!   AC1): dielectrics are about 0.04, metals 0.5 and up; smoothstep
+//!   0.15..0.5, raised for names that say chrome / metal; no reflection in
+//!   AC1 (no or a zero fresnelMaxLevel) is never metal;
 //! - base colour: the diffuse map; (ksDiffuse + ksAmbient) under 0.6 darkens
 //!   it proportionally (AC1's way of making a part darker); a missing or
 //!   near-black diffuse map gives a neutral 0.18 grey;
@@ -295,23 +298,39 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 }
 
 pub fn metalness(m: &Material) -> f32 {
-    let f0 = prop(m, "fresnelC").unwrap_or(0.04);
-    let mut v = smooth(0.15, 0.5, f0);
-    let both = m.name.to_lowercase();
     // a material AC1 draws without reflection (no fresnelMaxLevel: the
-    // ksPerPixel / _UVMult shaders, or 0) is not metal whatever its name:
-    // avrp_falcon_xa_72's floor pan and cage ("steel", "metal",
+    // ksPerPixel / _UVMult shaders, or 0) is not metal whatever its name or
+    // fresnelC: avrp_falcon_xa_72's floor pan and cage ("steel", "metal",
     // "ID06_painted_metal_rgh", "metal black.dds") are matte dark in AC1
     // and came out light grey mirrors at metalness 0.6
-    if prop(m, "fresnelMaxLevel").map_or(true, |l| l <= 0.0) {
-        return v;
-    }
+    let Some(cap) = prop(m, "fresnelMaxLevel").filter(|l| *l > 0.0) else { return 0.0 };
+    // AC1 clamps the reflection at fresnelMaxLevel: 454 of 23782 fleet
+    // materials have a fresnelC far over their cap (an intercooler pipe at
+    // 50 under 0.02, wishbones at 1.0 under 0.1) and are not mirrors in AC1
+    let f0 = prop(m, "fresnelC").unwrap_or(0.04).min(cap);
+    let mut v = smooth(0.15, 0.5, f0);
+    let both = m.name.to_lowercase();
     if re(r"(chrome|cromo|polish|mirror)").is_match(&both) {
         v = v.max(0.95);
     } else if re(r"(metal|alu|steel|iron|exhaust|titan)").is_match(&both) {
         v = v.max(0.6);
     }
     v
+}
+
+/// Whether AC1 cuts the part by its diffuse alpha (mean alpha `a`): a
+/// non-multimap material with the alpha-test flag, an alpha-test shader
+/// (ksPerPixelAT*) or alpha blending. A multimap's diffuse alpha is its
+/// detail mask, even on the _AT variants: ks_lamborghini_countach_s1's
+/// carpet and seat skin (ksPerPixelMultiMap_AT_NMDetail) have a diffuse
+/// alpha of 0 everywhere and are solid in AC1.
+pub fn cuts_out(m: &Material, a: f32) -> bool {
+    if a >= 0.98 {
+        return false;
+    }
+    let sh = m.shader.to_lowercase();
+    let multimap = m.texture("txDetail").is_some() && uses_detail(m);
+    !multimap && (m.alpha_tested || m.blend_mode == 1 || sh.starts_with("ksperpixelat"))
 }
 
 /// Whether AC1 lays the detail map under the diffuse: the multimap /
@@ -1282,9 +1301,7 @@ pub fn build(files: &mut Files, tex: &mut Tex, t: &Templates, inp: &MatIn) -> Ms
             // ks_ferrari_488_gtb / ks_ferrari_812_superfast tach graphics
             // (display.dds, blend mode 1, alpha 0.49) and their backlight
             // glow layer drew as one opaque disc over the face
-            let multimap = m.texture("txDetail").is_some() && uses_detail(m);
-            let cut = !multimap && (m.alpha_tested || m.blend_mode == 1)
-                && tex.image(&diffuse, skin.map(|x| x.1)).is_some_and(|(img, _, _)| mean(&img)[3] < 0.98);
+            let cut = tex.image(&diffuse, skin.map(|x| x.1)).is_some_and(|(img, _, _)| cuts_out(m, mean(&img)[3]));
             if cut {
                 if let Some(ap) = tex.get(files, &diffuse, Role::Alpha, skin) {
                     set_slot(&mut e, "Base_OpacityMap", &ap);
@@ -1423,7 +1440,11 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
     let multimap = m.texture("txDetail").is_some() && uses_detail(m);
     let mut shown = None;
     match tex.image(diffuse, skin.map(|x| x.1)) {
-        Some((img, _, _)) if { let mu = mean(&img); mu[0].max(mu[1]).max(mu[2]) > 0.02 || multimap } => {
+        // a dark map that cuts out (ks_corvette_c7r's black window net,
+        // ferrari_f40_todd's shadow gradient) keeps its own colour and its
+        // cut: the grey stand-in is for a dark map drawn whole (both were
+        // solid grey panels)
+        Some((img, _, _)) if { let mu = mean(&img); mu[0].max(mu[1]).max(mu[2]) > 0.02 || multimap || cuts_out(m, mu[3]) } => {
             let paint = inp.kind == Kind::Paint;
             if let Some((path, c)) = tex.albedo(files, m, skin, paint, if paint { 1.0 } else { tint }) {
                 shown = Some(c);
@@ -1438,9 +1459,8 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
             if inp.kind == Kind::Paint {
                 base = [1.0, 1.0, 1.0, 1.0];
             }
-            // alpha cut-outs (decals, grilles); a multimap's alpha is its detail mask
-            let mu = mean(&img);
-            if !multimap && (m.alpha_tested || m.blend_mode == 1) && mu[3] < 0.98 {
+            // alpha cut-outs (decals, grilles, stitching)
+            if cuts_out(m, mean(&img)[3]) {
                 if let Some(ap) = tex.get(files, diffuse, Role::Alpha, skin) {
                     set_slot(&mut s, "Base_OpacityMap", &ap);
                     setp(&mut s, "Base_HasOpacityMap", &[1.0]);
@@ -1611,6 +1631,41 @@ mod tests {
 
     fn mat(name: &str, shader: &str) -> Material {
         Material { name: name.into(), shader: shader.into(), blend_mode: 0, alpha_tested: false, depth_mode: 0, props: vec![], textures: vec![] }
+    }
+
+    fn with(name: &str, props: &[(&str, f32)]) -> Material {
+        let mut m = mat(name, "ksPerPixelReflection");
+        m.props = props.iter().map(|(n, v)| (n.to_string(), crate::ac1::kn5::Prop { value: *v, v2: [0.0; 2], v3: [0.0; 3], v4: [0.0; 4] })).collect();
+        m
+    }
+
+    #[test]
+    fn alpha_test_shaders_cut_out() {
+        // a multimap's alpha is its detail mask, AT variant or not
+        let mut carpet = mat("INT_Carpet_Base", "ksPerPixelMultiMap_AT_NMDetail");
+        carpet.textures = vec![("txDiffuse".into(), "s.dds".into()), ("txDetail".into(), "d.dds".into())];
+        carpet.alpha_tested = true;
+        assert!(!cuts_out(&carpet, 0.0));
+        let mut net = mat("INT_Side_NET", "ksPerPixelAT");
+        net.alpha_tested = true;
+        assert!(cuts_out(&net, 0.46));
+        assert!(!cuts_out(&net, 0.99));
+        let mut grad = mat("INT_GRADIENT", "ksPerPixel");
+        grad.blend_mode = 1;
+        assert!(cuts_out(&grad, 0.6));
+        assert!(!cuts_out(&mat("EXT_Body", "ksPerPixel"), 0.5));
+    }
+
+    #[test]
+    fn metal_only_where_ac1_reflects() {
+        // chevrolet_impala bump_leather: fresnelC 0.8 under a 0.085 cap = matte
+        assert_eq!(metalness(&with("bump_leather", &[("fresnelC", 0.8), ("fresnelMaxLevel", 0.085)])), 0.0);
+        // no reflection at all (cap 0 / no cap): never metal, whatever the name
+        assert_eq!(metalness(&with("metal", &[("fresnelC", 0.4), ("fresnelMaxLevel", 0.0)])), 0.0);
+        assert_eq!(metalness(&with("chrome", &[("fresnelC", 1.0)])), 0.0);
+        // a real mirror finish stays metal
+        assert!(metalness(&with("int_chrome", &[("fresnelC", 1.0), ("fresnelMaxLevel", 0.5)])) > 0.9);
+        assert!(metalness(&with("alu", &[("fresnelC", 0.6), ("fresnelMaxLevel", 1.0)])) > 0.9);
     }
 
     #[test]

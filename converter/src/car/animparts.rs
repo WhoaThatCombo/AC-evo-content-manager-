@@ -10,6 +10,12 @@
 //!   node, in the exterior AND interior mesh (`AC1_<node>` / `AC1_<node>_I`),
 //!   the node's meshes skinned to it, one `.animation` per mesh side, the
 //!   actor slot (f103.27) pointed at them;
+//! - suspension ksanims (`CAR_SUSP_xx`) -> slots 109..112 (LF, RF, LR, RR,
+//!   as the stock F2004 / Lotus Emira): the arm bones plus a HUB_xx track
+//!   that moves the hub as the AC1 clip moves its hub (the game picks the
+//!   frame from the hub);
+//! - `wing_animations.ini` clips -> optional animations (slot 118) played by
+//!   speed, as the stock Giulia GTAm / AMG GT 63 splitters (`WingDrive`);
 //! - `analog_instruments.ini` needles -> an interior bone at the needle node
 //!   (its frame: the needle turns about its local Z), the needle meshes
 //!   forced interior and skinned to it, a `.caranalogicsystem` written from
@@ -130,6 +136,181 @@ pub struct Clip {
     pub frames: usize,
     /// (bone base name, local per frame)
     tracks: Vec<(String, Vec<M4>)>,
+    /// a suspension clip's hub motion (the HUB_xx track)
+    hub: Option<Hub>,
+    /// a wing animation's drive (an optional animation, slot 118)
+    opt: Option<WingDrive>,
+}
+
+/// How an AC1 wing animation moves: `wing_animations.ini` [ANIMATION_n]
+/// plays FILE at (wing angle - MIN) / (MAX - MIN), the angle being aero.ini
+/// [WING_n] ANGLE through the wing's DYNAMIC_CONTROLLERs in order (COMBINATOR
+/// ADD / MULT of LUT(INPUT), each clamped to DOWN_LIMIT .. UP_LIMIT). EVO's
+/// optional animations take one input; the stock speed-driven ones (the
+/// Giulia GTAm / AMG GT 63 splitters) are a speed -> 0..1 LUT, so the wing's
+/// speed controllers are sampled with the other inputs (brake, gas, steer,
+/// g) at rest: the P1's airbrake and steering trim are left out.
+#[derive(Clone)]
+pub struct WingDrive {
+    pub name: String,
+    /// (km/h, 0..1 playhead)
+    pub speed: Vec<(f64, f64)>,
+    /// AC1 SPEED: how fast the animation follows
+    pub rate: f64,
+}
+
+/// `wing_animations.ini` animations with a speed drive, by lower-case file
+/// stem.
+fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> HashMap<String, WingDrive> {
+    let mut out = HashMap::new();
+    let Some(wa) = data.get("wing_animations.ini").map(|t| crate::ac1::ini::parse(t)) else { return out };
+    let aero = crate::ac1::ini::parse(data.get("aero.ini").map(|s| s.as_str()).unwrap_or(""));
+    for (sec, kv) in wa.with_prefix("ANIMATION_") {
+        let num = |k: &str| kv.get(k).and_then(|v| crate::ac1::ini::num_of(v));
+        let Some(file) = kv.get("FILE").map(|f| f.trim().to_lowercase()) else { continue };
+        let stem = file.trim_end_matches(".ksanim").to_string();
+        let (Some(wing), min, max) = (num("WING"), num("MIN").unwrap_or(0.0), num("MAX").unwrap_or(1.0)) else { continue };
+        let wing = wing as i64;
+        if (max - min).abs() < 1e-6 {
+            continue;
+        }
+        let base = aero.num(&format!("WING_{wing}"), "ANGLE").unwrap_or(0.0);
+        // the wing's controllers, in file order
+        let ctrl: Vec<(String, bool, Vec<(f64, f64)>, Option<f64>, Option<f64>)> = aero.with_prefix("DYNAMIC_CONTROLLER_")
+            .filter(|(_, c)| c.get("WING").and_then(|v| crate::ac1::ini::num_of(v)).map(|w| w as i64) == Some(wing))
+            .map(|(_, c)| {
+                let lut = c.get("LUT").map(|l| {
+                    let l = l.trim();
+                    if l.starts_with('(') { crate::ac1::ini::lut(l) } else { data.get(&l.to_lowercase()).map(|t| crate::ac1::ini::lut(t)).unwrap_or_default() }
+                }).unwrap_or_default();
+                (c.get("INPUT").map(|s| s.trim().to_uppercase()).unwrap_or_default(),
+                 c.get("COMBINATOR").map(|s| s.trim().eq_ignore_ascii_case("MULT")).unwrap_or(false),
+                 lut,
+                 c.get("UP_LIMIT").and_then(|v| crate::ac1::ini::num_of(v)),
+                 c.get("DOWN_LIMIT").and_then(|v| crate::ac1::ini::num_of(v)))
+            }).collect();
+        if !ctrl.iter().any(|c| c.0 == "SPEED_KMH" && c.2.len() >= 2) {
+            notes.push(format!("animation {stem} ({sec}): wing {wing} has no speed controller - left at its kn5 pose"));
+            continue;
+        }
+        let mut xs: Vec<f64> = vec![0.0, 400.0];
+        for c in ctrl.iter().filter(|c| c.0 == "SPEED_KMH") {
+            xs.extend(c.2.iter().map(|p| p.0.clamp(0.0, 400.0)));
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        let speed: Vec<(f64, f64)> = xs.iter().map(|&s| {
+            let mut angle = base;
+            for (input, mult, lut, up, down) in &ctrl {
+                let x = if input == "SPEED_KMH" { s } else { 0.0 };
+                let v = crate::ac1::ini::lut_at(lut, x).unwrap_or(if *mult { 1.0 } else { 0.0 });
+                angle = if *mult { angle * v } else { angle + v };
+                if let Some(u) = up {
+                    angle = angle.min(*u);
+                }
+                if let Some(d) = down {
+                    angle = angle.max(*d);
+                }
+            }
+            (s, ((angle - min) / (max - min)).clamp(0.0, 1.0))
+        }).collect();
+        let rate = num("SPEED").filter(|v| *v > 0.0).unwrap_or(1.0).clamp(0.25, 4.0);
+        out.insert(stem.clone(), WingDrive { name: format!("AC1 wing {wing}"), speed, rate });
+    }
+    out
+}
+
+/// The hub of a suspension clip: its corner (0..3 = LF, RF, LR, RR) and, per
+/// frame, how far the AC1 hub has moved from its kn5 place (car space, m).
+/// Only the translation: the wheels hang off HUB_xx, and AC1 draws them
+/// where the physics puts them, not turned with the clip's upright.
+pub struct Hub {
+    pub corner: usize,
+    pub delta: Vec<[f64; 3]>,
+}
+
+const CORNER: [&str; 4] = ["LF", "RF", "LR", "RR"];
+
+/// The exact wheel node names AC1 moves by itself (WHEEL_ / SUSP_ / HUB_ /
+/// DISC_ + corner).
+fn wheel_node(name: &str) -> bool {
+    let u = name.to_uppercase();
+    ["WHEEL_", "SUSP_", "HUB_", "DISC_"].iter().any(|p| CORNER.iter().any(|c| u.len() == p.len() + 2 && u.starts_with(p) && u.ends_with(c)))
+}
+
+fn anc_wheel(nodes: &[NodeInfo], mut i: usize) -> bool {
+    while let Some(p) = nodes[i].parent {
+        if wheel_node(&nodes[p].name) {
+            return true;
+        }
+        i = p;
+    }
+    false
+}
+
+/// Make a suspension clip symmetric about the kn5 pose (the frame where the
+/// hub is at rest): that frame becomes the middle one and the shorter side
+/// is completed by mirroring the longer (frame -j = F0 x inv(Fj) x F0, hub
+/// 2 d0 - dj). AC1 clips run from droop to bump with the model posed
+/// anywhere along them - apex_indycar's at full droop, where a clip-driven
+/// hub could never drop below its rest height. The stock clips hold their
+/// rest pose about the middle frame (ks_ferrari_f2004 0.330 of 0.255..0.361,
+/// bind 0.327). Returns the new frame count.
+fn centre_on_rest(h: &mut Hub, keyed: &mut [(String, Vec<M4>)]) -> usize {
+    let n = h.delta.len();
+    let i0 = (0..n).min_by(|&a, &b| {
+        let l = |d: &[f64; 3]| d.iter().map(|x| x * x).sum::<f64>();
+        l(&h.delta[a]).partial_cmp(&l(&h.delta[b])).unwrap()
+    }).unwrap_or(0);
+    let (before, after) = (i0, n - 1 - i0);
+    let k = before.max(after).min(100);
+    // (source frame, mirrored)
+    let mut plan: Vec<(usize, bool)> = Vec::with_capacity(2 * k + 1);
+    for j in (1..=k).rev() {
+        plan.push(if j <= before { (i0 - j, false) } else { (i0 + j, true) });
+    }
+    plan.push((i0, false));
+    for j in 1..=k {
+        plan.push(if j <= after { (i0 + j, false) } else { (i0 - j, true) });
+    }
+    let d0 = h.delta[i0];
+    h.delta = plan.iter().map(|&(s, m)| {
+        let d = h.delta[s];
+        if m { [2.0 * d0[0] - d[0], 2.0 * d0[1] - d[1], 2.0 * d0[2] - d[2]] } else { d }
+    }).collect();
+    for (_, keys) in keyed.iter_mut() {
+        let f0 = keys[i0.min(keys.len() - 1)];
+        *keys = plan.iter().map(|&(s, m)| {
+            let f = keys[s.min(keys.len() - 1)];
+            match (m, inv4(&f)) {
+                (true, Some(inv)) => mul(&mul(&f0, &inv), &f0),
+                _ => f,
+            }
+        }).collect();
+    }
+    plan.len()
+}
+
+/// The hub motion of a CAR_SUSP_xx clip: its HUB_xx track (else SUSP_xx,
+/// WHEEL_xx, DISC_xx: some rear clips move SUSP_xx), as the node's world
+/// place per frame minus its kn5 place. None when no such node moves 2 mm.
+fn susp_hub(nodes: &[NodeInfo], by_name: &HashMap<String, usize>, tracks: &[Track], corner: usize) -> Option<Hub> {
+    for pre in ["HUB_", "SUSP_", "WHEEL_", "DISC_"] {
+        let want = format!("{pre}{}", CORNER[corner]).to_lowercase();
+        let Some(t) = tracks.iter().find(|t| t.node.to_lowercase() == want && !t.frames.is_empty()) else { continue };
+        let Some(&i) = by_name.get(&want) else { continue };
+        let pw = nodes[i].parent.map(|p| nodes[p].world).unwrap_or(I4);
+        let rest = nodes[i].world;
+        let delta: Vec<[f64; 3]> = t.frames.iter().map(|f| {
+            let w = mul(f, &pw);
+            [w[12] - rest[12], w[13] - rest[13], w[14] - rest[14]]
+        }).collect();
+        let (lo, hi) = delta.iter().fold((f64::MAX, f64::MIN), |a, d| (a.0.min(d[1]), a.1.max(d[1])));
+        if hi - lo > 0.002 {
+            return Some(Hub { corner, delta });
+        }
+    }
+    None
 }
 
 pub struct Needle {
@@ -310,6 +491,12 @@ fn slots_for(stem: &str) -> Option<(Vec<u32>, u64)> {
         "pedal_gas" | "pedal_accel" | "pedal_throttle" | "gas" | "throttle" => (vec![113], 1),
         "pedal_brake" | "brake" => (vec![114], 1),
         "pedal_clutch" | "clutch" => (vec![115], 1),
+        // suspension per corner (stock F2004 / Lotus Emira: 109..112 = LF,
+        // RF, LR, RR, no play type; the game picks the frame from the hub)
+        "susp_lf" => (vec![109], 0),
+        "susp_rf" => (vec![110], 0),
+        "susp_lr" => (vec![111], 0),
+        "susp_rr" => (vec![112], 0),
         _ => return None,
     };
     // the bare names are only car animations with the car_ prefix (shift.ksanim,
@@ -338,13 +525,15 @@ pub fn plan(inp: &Input) -> Plan {
     }
     let mut p = Plan::default();
     // ---- car ksanims: which nodes they move
-    let mut clips_src: Vec<(String, Vec<u32>, u64, Vec<Track>)> = Vec::new();
+    let mut clips_src: Vec<(String, Vec<u32>, u64, Vec<Track>, Option<Hub>)> = Vec::new();
+    let wings = wing_animations(inp.data, &mut p.notes);
     if let Ok(rd) = std::fs::read_dir(inp.ac1_dir.join("animations")) {
         let mut files: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e.eq_ignore_ascii_case("ksanim")).unwrap_or(false)).collect();
         files.sort();
         for f in files {
             let stem = f.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let Some((slots, play)) = slots_for(&stem) else { continue };
+            // a wing_animations.ini clip: an optional animation (slot 118)
+            let Some((slots, play)) = slots_for(&stem).or_else(|| wings.contains_key(&stem).then(|| (vec![118], 4))) else { continue };
             let tracks = match std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| ksanim(&b)) {
                 Ok(t) => t,
                 Err(e) => {
@@ -352,6 +541,16 @@ pub fn plan(inp: &Input) -> Plan {
                     continue;
                 }
             };
+            // a suspension clip (CAR_SUSP_xx): the game picks its frame from
+            // the hub, so the clip's own hub motion becomes the HUB_xx track
+            // and the wheel nodes (which the body stage puts on the HUB bones)
+            // are left out of the AC1_ bones
+            let susp = slots.first().copied().filter(|s| (109..=112).contains(s)).map(|s| (s - 109) as usize);
+            let hub = susp.and_then(|c| susp_hub(&nodes, &by_name, &tracks, c));
+            if susp.is_some() && hub.is_none() {
+                p.notes.push(format!("animation {stem}: its hub does not move - skipped"));
+                continue;
+            }
             // tracks that MOVE a node with geometry under it (AC1 exporters
             // write every node of the scene into each ksanim, static ones too)
             let mut odd = 0;
@@ -360,11 +559,16 @@ pub fn plan(inp: &Input) -> Plan {
                 if t.frames.is_empty() || nodes[i].meshes == 0 {
                     return false;
                 }
+                if susp.is_some() && (wheel_node(&nodes[i].name) || anc_wheel(&nodes, i)) {
+                    return false;
+                }
                 let moves = t.frames.iter().any(|f| f.iter().zip(&t.frames[0]).any(|(a, b)| (a - b).abs() > 1e-4));
-                // frame 0 must be the node's kn5 pose (else the part would jump)
+                // frame 0 must be the node's kn5 pose (else the part would jump);
+                // a suspension clip holds the kn5 pose somewhere between droop
+                // and bump, so there any frame may be it
                 let l = &nodes[i].local;
-                let f0 = &t.frames[0];
-                let off = ((f0[12] - l[12]).powi(2) + (f0[13] - l[13]).powi(2) + (f0[14] - l[14]).powi(2)).sqrt();
+                let off = |f: &M4| ((f[12] - l[12]).powi(2) + (f[13] - l[13]).powi(2) + (f[14] - l[14]).powi(2)).sqrt();
+                let off = if susp.is_some() { t.frames.iter().map(off).fold(f64::MAX, f64::min) } else { off(&t.frames[0]) };
                 if moves && off > 0.05 {
                     odd += 1;
                     return false;
@@ -375,20 +579,21 @@ pub fn plan(inp: &Input) -> Plan {
                 p.notes.push(format!("animation {stem}: {odd} track(s) whose first frame is not the kn5 pose - left out"));
             }
             if live.is_empty() {
-                p.notes.push(format!("animation {stem}: moves no geometry of the kn5 - skipped"));
+                p.notes.push(format!("animation {stem}: moves no geometry of the kn5{} - skipped", if susp.is_some() { " but the hub" } else { "" }));
                 continue;
             }
-            clips_src.push((stem, slots, play, live));
+            clips_src.push((stem, slots, play, live, hub));
         }
     }
     // a later clip for the same slot (car_shift vs car_shift_up) replaces nothing: keep the first per slot
     let mut taken: HashSet<u32> = HashSet::default();
     clips_src.retain_mut(|c| {
-        c.1.retain(|s| taken.insert(*s));
+        // optional animations (118) are a list
+        c.1.retain(|s| *s == 118 || taken.insert(*s));
         !c.1.is_empty()
     });
     let mut animated: Vec<usize> = Vec::new();
-    for (_, _, _, tr) in &clips_src {
+    for (_, _, _, tr, _) in &clips_src {
         for t in tr {
             let i = by_name[&t.node.to_lowercase()];
             if !animated.contains(&i) {
@@ -493,7 +698,7 @@ pub fn plan(inp: &Input) -> Plan {
         p.needles.push(Needle { field: spec.field, bone: int_name(&b), lut: spec.lut, clock: spec.clock, what: format!("{} -> {}", spec.section, spec.channel) });
     }
     // ---- clips
-    for (stem, slots, play, tracks) in clips_src {
+    for (stem, slots, play, tracks, hub) in clips_src {
         let n = tracks.iter().map(|t| t.frames.len()).max().unwrap_or(1);
         let mut keyed: Vec<(String, Vec<M4>)> = Vec::new();
         for t in &tracks {
@@ -508,7 +713,13 @@ pub fn plan(inp: &Input) -> Plan {
         } else {
             slots
         };
-        p.clips.push(Clip { stem: stem.clone(), slots, play, frames: n, tracks: keyed });
+        let mut hub = hub.map(|h| Hub { corner: h.corner, delta: (0..n).map(|f| h.delta[f.min(h.delta.len() - 1)]).collect() });
+        let mut n = n;
+        if let Some(h) = hub.as_mut() {
+            n = centre_on_rest(h, &mut keyed);
+        }
+        let opt = wings.get(&stem).cloned();
+        p.clips.push(Clip { stem: stem.clone(), slots, play, frames: n, tracks: keyed, hub, opt });
     }
     p
 }
@@ -524,6 +735,17 @@ fn analogic_bytes(needles: &[Needle]) -> Vec<u8> {
     crate::car::needles::analogic(needles)
 }
 
+fn at(l: &[(f64, f64)], x: f64) -> f64 {
+    crate::ac1::ini::lut_at(l, x).unwrap_or(0.0)
+}
+
+/// The HUB_xx bone's rest local in the exterior mesh.
+fn hub_bind(files: &Files, base: &str, corner: usize) -> Option<M4> {
+    let ep = files.under(&format!("{base}\\meshes")).into_iter().find(|k| k.to_lowercase().ends_with("_exterior.mesh"))?;
+    let want = format!("HUB_{}", CORNER[corner]);
+    crate::car::body::bones_of(files.get(&ep)?).into_iter().find(|b| b.name == want).map(|b| b.local)
+}
+
 /// Write clips + analogic system and point the actor at them. Runs after
 /// finish::convert (which empties the donor's car animation slots).
 pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
@@ -533,12 +755,13 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
     let mut actor = Msg::parse(&ab)?;
     let mut notes = p.notes.clone();
     let mut slot_paths: BTreeMap<u32, (u64, Vec<String>)> = BTreeMap::new();
+    let mut optional: Vec<(WingDrive, Vec<String>)> = Vec::new();
     for c in &p.clips {
         let mut paths = Vec::new();
         for (interior, side) in [(false, "ext"), (true, "int")] {
             let steer_inv = p.steer_world.get().and_then(|w| inv4(&w));
             let top = |b: &str| p.bones.iter().any(|(n, par, _)| n == b && par.is_none());
-            let tr: Vec<(String, Vec<M4>)> = c.tracks.iter().filter(|(b, _)| p.on_side(b, interior))
+            let mut tr: Vec<(String, Vec<M4>)> = c.tracks.iter().filter(|(b, _)| p.on_side(b, interior))
                 .filter(|(b, _)| !(p.steer.contains(b) && top(b) && steer_inv.is_none()))
                 .map(|(b, k)| {
                     let k = match steer_inv {
@@ -550,6 +773,25 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
             if tr.is_empty() {
                 continue;
             }
+            // a suspension clip drives the hub: without its HUB_xx track the
+            // wheel would not follow the travel, so no track, no clip
+            if let Some(h) = &c.hub {
+                if interior {
+                    continue;
+                }
+                let Some(hl) = hub_bind(files, &base, h.corner) else {
+                    notes.push(format!("animation {}: no HUB_{} bone in the exterior mesh - skipped", c.stem, CORNER[h.corner]));
+                    continue;
+                };
+                let keys = h.delta.iter().map(|d| {
+                    let mut m = hl;
+                    m[12] += d[0];
+                    m[13] += d[1];
+                    m[14] += d[2];
+                    m
+                }).collect();
+                tr.push((format!("HUB_{}", CORNER[h.corner]), keys));
+            }
             let refs: Vec<(&str, Vec<M4>)> = tr.iter().map(|(a, b)| (a.as_str(), b.clone())).collect();
             let path = format!("{base}\\animations\\{id}_ac1_{}_{side}.animation", c.stem);
             files.put(&path, encode_clip(&format!("{}_{side}", c.stem), &refs));
@@ -557,6 +799,12 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
         }
         if paths.is_empty() {
             notes.push(format!("animation {}: its parts were not converted - skipped", c.stem));
+            continue;
+        }
+        if let Some(o) = &c.opt {
+            optional.push((o.clone(), paths.clone()));
+            notes.push(format!("animation {} -> optional \"{}\" by speed ({} frames, {} bones; at 0 / 100 / 200 / 300 km/h {:.2} / {:.2} / {:.2} / {:.2})",
+                c.stem, o.name, c.frames, c.tracks.len(), at(&o.speed, 0.0), at(&o.speed, 100.0), at(&o.speed, 200.0), at(&o.speed, 300.0)));
             continue;
         }
         for s in &c.slots {
@@ -567,12 +815,45 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
     }
     {
         let a = actor.msg_mut(103)?;
-        if !slot_paths.is_empty() {
+        if !slot_paths.is_empty() || !optional.is_empty() {
             if a.get(27).is_none() {
                 put(a, 27, Val::Msg(Msg::default()));
             }
             let i27 = a.fields.iter().position(|f| f.num == 27).unwrap();
             let an = a.open(i27)?;
+            // optional animations, as the stock speed-driven splitters:
+            // {1 name, 2 {1 clip refs, 2 rate, 13 SequentialLut, 14 stops 0 / 1},
+            //  31 {2 speed LUT {1 (km/h, 0..1)...}}}
+            for (o, paths) in &optional {
+                let mut g = Msg::default();
+                for pth in paths {
+                    let mut r = Msg::default();
+                    r.set_str(1, pth);
+                    r.set_f32(2, 1.0);
+                    g.push(1, Val::Msg(r));
+                }
+                g.set_f32(2, o.rate as f32);
+                g.set_varint(13, 4);
+                g.set(14, Val::Bytes([0f32, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect()));
+                let mut lut = Msg::default();
+                for (x, y) in &o.speed {
+                    let mut pt = Msg::default();
+                    if *x != 0.0 {
+                        pt.set_f32(1, *x as f32);
+                    }
+                    if *y != 0.0 {
+                        pt.set_f32(2, *y as f32);
+                    }
+                    lut.push(1, Val::Msg(pt));
+                }
+                let mut spec = Msg::default();
+                spec.push(2, Val::Msg(lut));
+                let mut e = Msg::default();
+                e.set_str(1, &o.name);
+                e.push(2, Val::Msg(g));
+                e.push(31, Val::Msg(spec));
+                put(an, 118, Val::Msg(e));
+            }
             for (slot, (play, paths)) in &slot_paths {
                 let pos = an.fields.iter().position(|f| f.num == *slot);
                 let i = match pos {
@@ -609,7 +890,7 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
                 if *play != 0 {
                     s.set_varint(13, *play);
                 }
-                // legacy mirror (2..19 = 102..119)
+                // legacy mirror (2..19 = 102..119; 18 is the optional list)
                 let legacy = slot - 100;
                 if (2..=19).contains(&legacy) {
                     let mut l = Msg::default();
@@ -643,4 +924,60 @@ pub fn write(files: &mut Files, id: &str, p: &Plan) -> Result<Vec<String>> {
     }
     files.put(&ap, actor.encode());
     Ok(notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suspension_clips_drive_the_corner_slots() {
+        assert_eq!(slots_for("car_susp_lf"), Some((vec![109], 0)));
+        assert_eq!(slots_for("car_susp_rr"), Some((vec![112], 0)));
+        // the bare name is not a car animation
+        assert_eq!(slots_for("susp_lf"), None);
+    }
+
+    #[test]
+    fn suspension_clip_is_centred_on_its_rest_pose() {
+        // apex_indycar: the model rests at frame 0 (full droop), 3 frames up
+        let mut h = Hub { corner: 0, delta: vec![[0.0, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.02, 0.0]] };
+        let rot = |a: f64| -> M4 { let (s, c) = a.sin_cos(); [1., 0., 0., 0., 0., c, s, 0., 0., -s, c, 0., 0.3, 0.5, 1.2, 1.] };
+        let mut keyed = vec![("ARM".to_string(), vec![rot(0.0), rot(0.1), rot(0.2)])];
+        assert_eq!(centre_on_rest(&mut h, &mut keyed), 5);
+        let ys: Vec<f64> = h.delta.iter().map(|d| d[1]).collect();
+        assert_eq!(ys, vec![-0.02, -0.01, 0.0, 0.01, 0.02]);
+        // the arm turns the other way below rest, about the same pivot
+        let k = &keyed[0].1;
+        assert!((k[0][6] - (-0.2f64).sin()).abs() < 1e-9 && (k[0][12] - 0.3).abs() < 1e-9 && (k[0][13] - 0.5).abs() < 1e-9);
+        assert_eq!(k[2], rot(0.0));
+    }
+
+    #[test]
+    fn wing_follows_its_speed_controller() {
+        // ks_mclaren_p1's rear wing: ANGLE 60 x speed LUT, clamped 0..60,
+        // animation over 0..60 degrees; the brake controller (an airbrake)
+        // is sampled at rest
+        let mut d = BTreeMap::new();
+        d.insert("wing_animations.ini".to_string(), "[ANIMATION_0]\nWING=2\nFILE=car_rear_wing.ksanim\nMIN=0\nMAX=60\nSPEED=4\n[ANIMATION_1]\nWING=4\nFILE=car_flap.ksanim\nMIN=0\nMAX=10\n".to_string());
+        d.insert("aero.ini".to_string(), "[WING_2]\nANGLE=60\n[WING_4]\nANGLE=1\n[DYNAMIC_CONTROLLER_0]\nWING=2\nCOMBINATOR=MULT\nINPUT=SPEED_KMH\nLUT=speedr.lut\nUP_LIMIT=60\nDOWN_LIMIT=0\n[DYNAMIC_CONTROLLER_1]\nWING=2\nCOMBINATOR=ADD\nINPUT=BRAKE\nLUT=(|0=0|1=5|)\n".to_string());
+        d.insert("speedr.lut".to_string(), "0|0\n15|0\n16|0.5\n40|0.5\n41|1\n257|1\n280|0.75\n".to_string());
+        let mut notes = Vec::new();
+        let w = wing_animations(&d, &mut notes);
+        let r = &w["car_rear_wing"];
+        assert_eq!(at(&r.speed, 0.0), 0.0);
+        assert!((at(&r.speed, 30.0) - 0.5).abs() < 1e-9);
+        assert!((at(&r.speed, 100.0) - 1.0).abs() < 1e-9);
+        assert!((at(&r.speed, 280.0) - 0.75).abs() < 1e-9);
+        assert_eq!(r.rate, 4.0);
+        // no speed controller: not driven, said so
+        assert!(!w.contains_key("car_flap"));
+        assert!(notes.iter().any(|n| n.contains("car_flap")));
+    }
+
+    #[test]
+    fn only_the_exact_wheel_names_are_wheel_nodes() {
+        assert!(wheel_node("HUB_LF") && wheel_node("susp_rr") && wheel_node("WHEEL_LR"));
+        assert!(!wheel_node("SUSP_ARM_LF") && !wheel_node("HUB_LF_2") && !wheel_node("Wheel_Hub_LF"));
+    }
 }
