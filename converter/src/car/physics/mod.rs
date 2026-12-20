@@ -108,8 +108,12 @@ pub struct Derived {
     pub rest_x: [f64; 2],
     /// the static alignment per axle (align.rs): the setup's camber / toe
     /// targets, static camber / toe_out_linear, caster; None = not solved
-    /// (axle, multi-link: AC1's STATIC_CAMBER / TOE_OUT as they are)
+    /// (multi-link: AC1's STATIC_CAMBER / TOE_OUT as they are; a live axle
+    /// is all zero: AC1's has no camber / toe of its own)
     pub align: [Option<align::Alignment>; 2],
+    /// the axles' heave (third) springs, AC1 [HEAVE_FRONT] / [HEAVE_REAR]
+    /// (suspension.rs: CarData heaveSprings + setup springs / dampers 5, 6)
+    pub heave: [Option<suspension::Heave>; 2],
     /// the front's top point z (m) the setup's `caster` must carry (the
     /// setup apply writes it over the geometry's): WBTYRE_TOP / STRUT_CAR z
     pub caster_z: Option<f64>,

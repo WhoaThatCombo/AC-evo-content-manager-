@@ -48,7 +48,20 @@
 //!   setup's targets; the basic data's static camber / toe_out_linear (and
 //!   the setup's) are what gives them at the converted car's rest (the same
 //!   rest now, so AC1's STATIC_CAMBER / TOE_OUT carry over), with EVO's toe
-//!   sign. The front's top point z is also the setup's caster.
+//!   sign. The front's top point z is also the setup's caster. A live axle
+//!   (AC1 AXLE: wheels square on the rigid axle, STATIC_CAMBER / TOE_OUT
+//!   without effect) gets camber / toe 0 everywhere, as stock ae86's rear.
+//!   ML (no fleet car uses it; EVO's multi-link has no stock car to check
+//!   its toe against) keeps STATIC_CAMBER / TOE_OUT as they are.
+//! - Heave springs (`heave_of`): AC1 [HEAVE_FRONT] / [HEAVE_REAR] ->
+//!   CarData heaveSprings (front [0], rear [1]: stock ks_ferrari_f2004 has
+//!   AC1's SPRING_RATE 130000 / 90000 and HEAVE_FRONT's dampers there) and
+//!   the setup's fifth / sixth spring and damper. The game, like AC1, runs
+//!   it on the axle's mean hub height with the corners' mean collar, so the
+//!   corner collar is solved for corner + heave spring together.
+//! - CSP's COSMIC (36 fleet cars, both axles) is a free multibody (bodies,
+//!   hinges, coilovers between any two) with no EVO counterpart: it keeps
+//!   the drawn pose and the template's geometry.
 
 use anyhow::Result;
 
@@ -81,7 +94,9 @@ fn pts_msg(p: &[[f64; 3]]) -> Msg {
 
 /// AC1's springs of one corner as its rest sees them (suspensions.ini
 /// `sec`; the [HEAVE_*] spring only on all-wishbone cars, as AC1's
-/// Car::initHeaveSprings).
+/// Car::initHeaveSprings). AC1's AXLE has no packer and stops of a fixed
+/// 500000 N/m (SuspensionAxle::step); its ML neither packer (never loaded)
+/// nor stops (SuspensionML::step).
 fn ac1_springs(si: &Ini, sec: &str, a: &Axle, heave_ok: bool) -> Ac1Springs {
     let n = |s: &str, k: &str| si.num(s, k).unwrap_or(0.0);
     let rate = |s: &str| Some(n(s, "BUMP_STOP_RATE")).filter(|v| *v != 0.0).unwrap_or(500000.0);
@@ -89,17 +104,120 @@ fn ac1_springs(si: &Ini, sec: &str, a: &Axle, heave_ok: bool) -> Ac1Springs {
     let heave = (heave_ok && si.has(&hv) && n(&hv, "SPRING_RATE") != 0.0).then(|| {
         [n(&hv, "SPRING_RATE"), n(&hv, "PROGRESSIVE_SPRING_RATE"), n(&hv, "PACKER_RANGE"), rate(&hv), n(&hv, "BUMPSTOP_UP"), -n(&hv, "BUMPSTOP_DN")]
     });
+    let (axle, ml) = (a.kind == "AXLE", a.kind == "ML");
     Ac1Springs {
         k: a.spring,
         progressive: a.progressive.unwrap_or(0.0),
         rod: a.rod_length,
-        packer_range: n(sec, "PACKER_RANGE"),
-        bump_rate: rate(sec),
-        bump_progressive: n(sec, "BUMP_STOP_PROGRESSIVE"),
-        bump_up: n(sec, "BUMPSTOP_UP"),
-        bump_dn: -n(sec, "BUMPSTOP_DN"),
+        packer_range: if axle || ml { 0.0 } else { n(sec, "PACKER_RANGE") },
+        bump_rate: if axle { 500000.0 } else { rate(sec) },
+        bump_progressive: if axle || ml { 0.0 } else { n(sec, "BUMP_STOP_PROGRESSIVE") },
+        bump_up: if ml { 0.0 } else { n(sec, "BUMPSTOP_UP") },
+        bump_dn: if ml { 0.0 } else { -n(sec, "BUMPSTOP_DN") },
         heave,
     }
+}
+
+/// An axle's heave (third) spring in EVO's terms: CarData heaveSprings
+/// (a CoiloverData per axle) and the setup's springs / dampers 5 and 6.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Heave {
+    pub k: f64,
+    pub progressive: f64,
+    /// stop ranges on the axle's mean hub height from design (m; the down
+    /// one positive, the game negates it) and their Force at `HEAVE_STOP_REF`
+    pub up: f64,
+    pub up_force: f64,
+    pub dn: f64,
+    pub dn_force: f64,
+    /// slow bump, slow rebound, fast bump, fast rebound, fast thresholds
+    /// bump / rebound
+    pub damp: [f64; 6],
+}
+
+/// The heave stops' Reference (m): Force = rate x 0.01 with Gamma 1 is
+/// AC1's linear rate.
+const HEAVE_STOP_REF: f64 = 0.01;
+
+/// AC1's [HEAVE_`sec`] as EVO's heave coilover; None without one (or a
+/// SPRING_RATE of 0, which AC1 skips). `y` = the axle's rest (hub height
+/// over design), `rod` = the corners' ROD_LENGTH.
+///
+/// Both games build the heave spring only when all four corners are
+/// double wishbones (AC1 Car::initHeaveSprings; EVO 20260907
+/// FUN_142229670 "IGNORING HEAVE SPRING BECAUSE SUSPENSION {} IS NOT
+/// DOUBLE WISHBONE") and run it the same way (AC1 HeaveSpring::step, EVO
+/// FUN_1423f7fe0 + FUN_142418da0): travel = the mean of the two hubs'
+/// heights over design, the spring compressed travel + the MEAN OF THE TWO
+/// CORNERS' rod / collar (the heave's own ROD_LENGTH / collar is replaced
+/// whenever a corner spring is non-zero), and the full force on each hub.
+/// So EVO's heave holds the same (k + kp c) c as AC1's at the same rest.
+/// AC1's stops (BUMPSTOP_UP / DN on the mean height, a fixed 500000 N/m)
+/// and packer (PACKER_RANGE on the compression, BUMP_STOP_RATE) become the
+/// coilover's bump stops (EVO: x > up.range, x < -down.range, x the mean
+/// height): the up stop is whichever of the two AC1 meets first, both kept
+/// clear of the rest (as the corners') so the rest holds.
+pub fn heave_of(si: &Ini, sec: &str, y: f64, rod: f64) -> Option<Heave> {
+    let hv = format!("HEAVE_{sec}");
+    let n = |k: &str| si.num(&hv, k).unwrap_or(0.0);
+    if !si.has(&hv) || n("SPRING_RATE") == 0.0 {
+        return None;
+    }
+    let mut up = (1.0, 500000.0);
+    if n("BUMPSTOP_UP") != 0.0 {
+        up = (n("BUMPSTOP_UP"), 500000.0);
+    }
+    if n("PACKER_RANGE") != 0.0 && n("PACKER_RANGE") - rod < up.0 {
+        up = (n("PACKER_RANGE") - rod, Some(n("BUMP_STOP_RATE")).filter(|v| *v != 0.0).unwrap_or(500000.0));
+    }
+    let dn = if n("BUMPSTOP_DN") != 0.0 { n("BUMPSTOP_DN") } else { 1.0 };
+    // AC1 Damper::load: a threshold of 0 is 0.2 m/s, a fast rate of 0 the slow one
+    let or = |v: f64, d: f64| if v != 0.0 { v } else { d };
+    let (b, r) = (n("DAMP_BUMP"), n("DAMP_REBOUND"));
+    Some(Heave {
+        k: n("SPRING_RATE"),
+        progressive: n("PROGRESSIVE_SPRING_RATE"),
+        up: up.0.max(y + 0.015),
+        up_force: up.1 * HEAVE_STOP_REF,
+        dn: dn.max(-y + 0.015),
+        dn_force: 500000.0 * HEAVE_STOP_REF,
+        damp: [b, r, or(n("DAMP_FAST_BUMP"), b), or(n("DAMP_FAST_REBOUND"), r), or(n("DAMP_FAST_BUMPTHRESHOLD"), 0.2), or(n("DAMP_FAST_REBOUNDTHRESHOLD"), 0.2)],
+    })
+}
+
+/// The heave spring's CoiloverData, on the axle's corner coilover `co`
+/// (the template's message layout); `h` None = an inert one (k 0) for an
+/// axle without one beside one that has it: the game reads the front's
+/// as heaveSprings[0] and the rear's as [1] whenever the list is not empty.
+fn heave_coilover(co: &Msg, h: Option<&Heave>) -> Result<Msg> {
+    let z = Heave { up: 1.0, up_force: 0.0, dn: 1.0, dn_force: 0.0, ..Default::default() };
+    let h = h.unwrap_or(&z);
+    let mut m = co.clone();
+    f(&mut m, 1, h.k);
+    pbx::fo(&mut m, 2, Some(h.progressive).filter(|v| *v != 0.0));
+    for (num, range, force) in [(3u32, h.up, h.up_force), (4u32, h.dn, h.dn_force)] {
+        let b = m.msg_mut(num)?;
+        f(b, 1, range);
+        f(b, 2, HEAVE_STOP_REF);
+        f(b, 3, force);
+        f(b, 4, 1.0);
+        f(b, 5, 0.02);
+        b.remove(6);
+    }
+    let d = m.msg_mut(6)?;
+    {
+        let fa = d.msg_mut(1)?;
+        f(fa, 1, h.damp[2]);
+        f(fa, 2, h.damp[3]);
+    }
+    {
+        let sl = d.msg_mut(2)?;
+        f(sl, 1, h.damp[0]);
+        f(sl, 2, h.damp[1]);
+    }
+    f(d, 3, h.damp[4]);
+    f(d, 4, h.damp[5]);
+    Ok(m)
 }
 
 /// The collar (m) at which EVO's coilover holds the spring force `f` (N,
@@ -215,7 +333,18 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         // the coilover's own travel (a strut's along the strut) and the
         // collar that carries the load there: (kp c + k) c = load / ratio
         let (t, mr) = align::spring_at(kin.as_ref(), y, rack, &mut [0.0; 6]).filter(|v| v.1 > 0.2).unwrap_or((y, 1.0));
-        let collar = collar_for(k, ax.progressive.unwrap_or(0.0), sag * k / mr, t);
+        // a heave spring (wishbones only: travel t = y) shares the collar
+        // (the game sets it to the corners' mean) and carries its share
+        let heave = if all_dwb { heave_of(&si, sec, y, ax.rod_length) } else { None };
+        let (kc, kpc) = (k + heave.map_or(0.0, |h| h.k), ax.progressive.unwrap_or(0.0) + heave.map_or(0.0, |h| h.progressive));
+        let collar = collar_for(kc, kpc, sag * k / mr, t);
+        c.d.heave[a] = heave;
+        if let Some(h) = heave {
+            c.note(format!(
+                "physics: HEAVE_{sec} k {:.0} N/m + {:.0} N/m^2 at {:+.1} mm compression (corner {:.0} N/m); stops up {:.3} / down {:.3} m; dampers {:.0} / {:.0} (fast {:.0} / {:.0}) N s/m",
+                h.k, h.progressive, (y + collar) * 1000.0, k, h.up, h.dn, h.damp[0], h.damp[1], h.damp[2], h.damp[3]
+            ));
+        }
         let x = t;
         let up = (ax.bump_stop_up - y).clamp(0.01, BUMP_MAX).max(x.abs() + 0.015);
         let dn = (ax.bump_stop_down + y).clamp(0.01, DROOP_MAX).max(x.abs() + 0.015);
@@ -276,8 +405,21 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         // alignment: AC1's at its rest, carried to ours (the same rest
         // unless AC1's did not solve: AC1's linear one, sag - ROD_LENGTH)
         let al = kin.as_ref().and_then(|kn| align::carry(kn, ax.static_camber_deg, ax.toe_out, solved.unwrap_or(sag - ax.rod_length), y));
+        // AC1's live axle has no camber and no toe of its own: the wheels
+        // sit square on the rigid axle (SuspensionAxle::getHubWorldMatrix),
+        // STATIC_CAMBER / TOE_OUT unread or unused; so zero targets and
+        // zero static camber / toe_out_linear (as stock ae86's rear
+        // setups: no camber / toe targets)
+        let al = match ax.kind.as_str() {
+            "AXLE" => Some(Alignment { rest_ac1: solved.unwrap_or(y), rest_ours: y, ..Default::default() }),
+            _ => al,
+        };
         c.d.align[a] = al;
         match al {
+            Some(_) if ax.kind == "AXLE" => c.note(format!(
+                "physics: {sec} AXLE alignment: camber / toe 0 (AC1's rigid axle ignores STATIC_CAMBER {:+.2} / TOE_OUT {:+.6})",
+                ax.static_camber_deg, ax.toe_out
+            )),
             Some(l) => c.note(format!(
                 "physics: {sec} alignment: AC1 at rest ({:+.1} mm) camber {:+.2} toe {:+.3} caster {:+.2} KPI {:+.2} deg; ours at {:+.1} mm: static camber {:+.2} (AC1 {:+.2}), toe_out_linear {:+.6} m (AC1 TOE_OUT {:+.6})",
                 l.rest_ac1 * 1000.0, l.camber, l.toe, l.caster, l.kpi, l.rest_ours * 1000.0, l.static_camber, ax.static_camber_deg, l.toe_out_linear, ax.toe_out
@@ -304,6 +446,11 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     sp.set(40, Val::Msg(geos[0].clone()));
     sp.set(41, Val::Msg(geos[1].clone()));
     sp.remove(17);
+    if c.d.heave.iter().any(|h| h.is_some()) {
+        for a in 0..2 {
+            sp.push(17, Val::Msg(heave_coilover(&coil[a], c.d.heave[a].as_ref())?));
+        }
+    }
     for (num, v) in [(18u32, arb[0]), (19, arb[1])] {
         let a = sp.msg_mut(num)?;
         f(a, 1, v.max(0.0));
@@ -363,6 +510,69 @@ mod tests {
             let c = collar_for(k, 0.0, sag * k, t);
             assert!((c - (sag - y)).abs() < 1e-12 && (k * (t + c) - sag * k).abs() < 1e-6);
         }
+    }
+
+    /// AC1 ks_ferrari_f2004's suspensions.ini (the springs / heave parts).
+    const F2004: &str = "[FRONT]\nTYPE=DWB\nROD_LENGTH=-0.010\nHUB_MASS=19\nSPRING_RATE=40000\nPROGRESSIVE_SPRING_RATE=20000\nBUMP_STOP_RATE=150000\nBUMPSTOP_UP=0.060\nBUMPSTOP_DN=0.100\nPACKER_RANGE=0.050\n\
+        [HEAVE_FRONT]\nROD_LENGTH=0.00\nSPRING_RATE=130000\nPROGRESSIVE_SPRING_RATE=50000\nBUMP_STOP_RATE=250000\nBUMPSTOP_UP=0.060\nBUMPSTOP_DN=0.080\nPACKER_RANGE=0.100\nDAMP_BUMP=4610\nDAMP_FAST_BUMP=1700\nDAMP_FAST_BUMPTHRESHOLD=0.088\nDAMP_REBOUND=5560\nDAMP_FAST_REBOUND=2660\nDAMP_FAST_REBOUNDTHRESHOLD=0.180\n\
+        [REAR]\nTYPE=DWB\nROD_LENGTH=-0.0400\nHUB_MASS=28.5\nSPRING_RATE=60000\nPROGRESSIVE_SPRING_RATE=10000\nBUMP_STOP_RATE=150000\nBUMPSTOP_UP=0.100\nBUMPSTOP_DN=0.200\nPACKER_RANGE=0.060\n\
+        [HEAVE_REAR]\nROD_LENGTH=0.080\nSPRING_RATE=90000\nPROGRESSIVE_SPRING_RATE=10000\nBUMP_STOP_RATE=150000\nBUMPSTOP_UP=0.100\nBUMPSTOP_DN=0.300\nPACKER_RANGE=0.150\nDAMP_BUMP=4800\nDAMP_FAST_BUMP=1340\nDAMP_FAST_BUMPTHRESHOLD=0.088\nDAMP_REBOUND=4990\nDAMP_FAST_REBOUND=2180\nDAMP_FAST_REBOUNDTHRESHOLD=0.180\n";
+
+    /// ks_ferrari_f2004's heave springs become EVO's: AC1's rates and
+    /// dampers (stock EVO ks_ferrari_f2004 heaveSprings[0] holds the same
+    /// k 130000 and HEAVE_FRONT's 4610 / 5560 / 1700 / 2660 / 0.088 / 0.18),
+    /// the stop AC1 meets first (the 0.06 m hard stop before the packer at
+    /// 0.10 + 0.01 m compression) at AC1's 500000 N/m. With the heave spring
+    /// in the game the corner collar that holds AC1's rest is ROD_LENGTH
+    /// again (it carried the heave's load too while the heave was dropped).
+    #[test]
+    fn f2004_heave() {
+        let si = crate::ac1::ini::parse(F2004);
+        let front = Geometry::DoubleWishbone([
+            [0.6554, 0.08421, 0.04061], [0.6281, 0.05491, -0.3009], [0.7827, -0.1233, 0.01249], [0.7789, -0.1217, -0.4213],
+            [0.19779, 0.11579, -0.01037], [0.13715, -0.10163, 0.0017], [0.6554, 0.08421, 0.1061], [0.15779, 0.11579, 0.1061],
+        ]);
+        let ax = Axle { kind: "DWB".into(), spring: 40000.0, progressive: Some(20000.0), rod_length: -0.01, hub_mass: 19.0, ..Default::default() };
+        let s = ac1_springs(&si, "FRONT", &ax, true);
+        assert_eq!(s.heave, Some([130000.0, 50000.0, 0.1, 250000.0, 0.06, -0.08]));
+        // 605 kg + 80 l, CG_LOCATION 0.448, RIM_OFFSET 0.06, TOE_OUT 0.00012
+        let load = (605.0 + 80.0 * crate::car::physics::KG_PER_LITRE) * G * 0.448 / 2.0;
+        let f = load - 19.0 * G;
+        let kin = Kin::new(&front, 0.06).unwrap();
+        let y = align::ac1_rest(Some(&kin), &s, f, -0.00012).unwrap();
+        // the corner and heave springs share it: (40000 + 130000) N/m on
+        // (y - 0.01) compression and no packer / stop reached
+        assert!(y - 0.01 < 0.05 && y < 0.06 && y > -0.08, "rest {y}");
+        let h = heave_of(&si, "FRONT", y, -0.01).unwrap();
+        assert_eq!((h.k, h.progressive, h.up, h.dn), (130000.0, 50000.0, 0.06, 0.08));
+        assert_eq!((h.up_force, h.dn_force), (5000.0, 5000.0));
+        assert_eq!(h.damp, [4610.0, 5560.0, 1700.0, 2660.0, 0.088, 0.18]);
+        let c = collar_for(40000.0 + h.k, 20000.0 + h.progressive, f, y);
+        assert!((c - -0.01).abs() < 1e-9, "collar {c}");
+        // without the heave spring the corner alone had to carry it
+        let alone = collar_for(40000.0, 20000.0, f, y);
+        assert!(alone - c > 0.02, "corner-only collar {alone}");
+        // the rear: the packer (0.15 + 0.04 m) lies past the 0.10 m stop
+        let h = heave_of(&si, "REAR", 0.0, -0.04).unwrap();
+        assert_eq!((h.k, h.up, h.dn), (90000.0, 0.1, 0.3));
+        assert_eq!(h.damp, [4800.0, 4990.0, 1340.0, 2180.0, 0.088, 0.18]);
+        // no section / a zero rate: none (AC1 skips a zero rate)
+        assert!(heave_of(&crate::ac1::ini::parse("[HEAVE_FRONT]\nSPRING_RATE=0\n"), "FRONT", 0.0, 0.0).is_none());
+        assert!(heave_of(&si, "SIDE", 0.0, 0.0).is_none());
+    }
+
+    /// AC1's live axle (ks_toyota_ae86 [REAR]: PACKER_RANGE 0.12,
+    /// BUMP_STOP_RATE 50000) has no packer and stops of 500000 N/m; its
+    /// heave section would be ignored (not all wishbones).
+    #[test]
+    fn ae86_axle_springs() {
+        let si = crate::ac1::ini::parse("[REAR]\nTYPE=AXLE\nROD_LENGTH=0.020\nSPRING_RATE=22000\nBUMP_STOP_RATE=50000\nBUMPSTOP_UP=0.120\nBUMPSTOP_DN=0.160\nPACKER_RANGE=0.120\n");
+        let ax = Axle { kind: "AXLE".into(), spring: 22000.0, rod_length: 0.02, ..Default::default() };
+        let s = ac1_springs(&si, "REAR", &ax, false);
+        assert_eq!((s.packer_range, s.bump_rate, s.bump_up, s.bump_dn), (0.0, 500000.0, 0.12, -0.16));
+        // spring on the hub height: (y + 0.02) 22000 = the load
+        let y = align::ac1_rest(None, &s, 2000.0, 0.0).unwrap();
+        assert!((y - (2000.0 / 22000.0 - 0.02)).abs() < 1e-9, "{y}");
     }
 
     /// AC1 ks_toyota_ae86's front strut at its rest (44.3 mm, align.rs):

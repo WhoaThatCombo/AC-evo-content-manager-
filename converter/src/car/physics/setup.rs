@@ -50,7 +50,7 @@
 use anyhow::Result;
 
 use super::pbx::{self, f};
-use super::Ctx;
+use super::{suspension, Ctx};
 use crate::ac1::ini::Ini;
 use crate::io::pb::{Msg, Val};
 use crate::source::Geometry;
@@ -229,6 +229,13 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let d = c.d.clone();
     let corners = ["LF", "RF", "LR", "RR"];
     let ax = |k: usize| if k < 2 { 0 } else { 1 };
+    // heave springs: the setup's springs / dampers 5 and 6 (front, rear),
+    // applied by the game only when it has all six (as stock ks_ferrari_f2004;
+    // 20260907 FUN_142231810); an axle without one gets the inert k 0
+    let inert = suspension::Heave { up: 1.0, dn: 1.0, ..Default::default() };
+    let heave: Vec<suspension::Heave> = if d.heave.iter().any(|h| h.is_some()) { d.heave.iter().map(|h| h.unwrap_or(inert)).collect() } else { Vec::new() };
+    // AC1's live axle: no camber / toe adjustment (its wheels sit square on the axle)
+    let live: [bool; 2] = [0, 1].map(|a| c.src.axles[a].kind == "AXLE");
     let arb = [si.num("ARB", "FRONT").unwrap_or(0.0), si.num("ARB", "REAR").unwrap_or(0.0)];
     // the diff the drivetrain stage made `differential_data` (the rear diff
     // of the four-wheel types), so a setup load never undoes it
@@ -274,11 +281,21 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             (3, mv(msg(vec![(1, fv(d.bump_dn[a])), (2, fv(bump_rate(a)))]))),
         ])));
     }
+    for h in &heave {
+        set.push(2, mv(msg(vec![
+            (1, fv(h.k)),
+            (2, mv(msg(vec![(1, fv(h.up)), (2, fv(h.up_force))]))),
+            (3, mv(msg(vec![(1, fv(h.dn)), (2, fv(h.dn_force))]))),
+        ])));
+    }
     for k in 0..4 {
         let a = ax(k);
         let sb = damp(a, "DAMP_BUMP", 3000.0);
         let sr = damp(a, "DAMP_REBOUND", 6000.0);
         set.push(3, mv(msg(vec![(1, fv(sb)), (2, fv(damp(a, "DAMP_FAST_BUMP", sb * 0.5))), (3, fv(sr)), (4, fv(damp(a, "DAMP_FAST_REBOUND", sr * 0.5)))])));
+    }
+    for h in &heave {
+        set.push(3, mv(msg(vec![(1, fv(h.damp[0])), (2, fv(h.damp[2])), (3, fv(h.damp[1])), (4, fv(h.damp[3]))])));
     }
     for k in 0..4 {
         let a = ax(k);
@@ -361,6 +378,17 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         sl.push(5, mv(msg(vec![(1, fv(1.0))])));
         li.push(2, mv(sl));
     }
+    // heave: AC1's SPRING_RATE_HF / HR (an inert axle's k 0 stays fixed)
+    for (h, cn) in heave.iter().zip(["HF", "HR"]) {
+        let mut sl = msg(vec![
+            (1, mv(lim("wheel_rate", h.k, spring_range(&s, &format!("SPRING_RATE_{cn}")).filter(|_| h.k > 0.0)))),
+            (2, mv(msg(vec![(1, mv(lim("bump_range", h.up, None))), (2, mv(lim("bump_rate", h.up_force, None)))]))),
+            (3, mv(msg(vec![(1, mv(lim("bump_range", h.dn, None))), (2, mv(lim("bump_rate", h.dn_force, None)))]))),
+        ]);
+        sl.push(4, mv(msg(vec![(1, fv(1.0))])));
+        sl.push(5, mv(msg(vec![(1, fv(1.0))])));
+        li.push(2, mv(sl));
+    }
     for (k, cn) in corners.iter().enumerate() {
         let a = ax(k);
         let sb = damp(a, "DAMP_BUMP", 3000.0);
@@ -373,12 +401,21 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             (4, mv(lim("damper", damp(a, "DAMP_FAST_REBOUND", sr * 0.5), r("DAMP_FAST_REBOUND")))),
         ])));
     }
+    for (h, cn) in heave.iter().zip(["HF", "HR"]) {
+        let r = |key: &str| ac1_range(&s, &format!("{key}_{cn}"), 1.0).filter(|r| r.1 > 100.0 && h.k > 0.0);
+        li.push(3, mv(msg(vec![
+            (1, mv(lim("damper", h.damp[0], r("DAMP_BUMP")))),
+            (2, mv(lim("damper", h.damp[2], r("DAMP_FAST_BUMP")))),
+            (3, mv(lim("damper", h.damp[1], r("DAMP_REBOUND")))),
+            (4, mv(lim("damper", h.damp[3], r("DAMP_FAST_REBOUND")))),
+        ])));
+    }
     for (k, cn) in corners.iter().enumerate() {
         let a = ax(k);
         // AC1's STATIC_CAMBER range, moved with the default to the target at rest
         let shift = camber(a) - ac1_camber(a);
-        let cam = camber_range(&s, &format!("CAMBER_{cn}")).map(|(lo, hi, st)| (lo + shift, hi + shift, st));
-        let toe_r = toe_range(&s, &format!("TOE_OUT_{cn}"), arm[a], ac1_toe_out(a), toe(a));
+        let cam = camber_range(&s, &format!("CAMBER_{cn}")).map(|(lo, hi, st)| (lo + shift, hi + shift, st)).filter(|_| !live[a]);
+        let toe_r = toe_range(&s, &format!("TOE_OUT_{cn}"), arm[a], ac1_toe_out(a), toe(a)).filter(|_| !live[a]);
         let caster = match d.caster_z.filter(|_| a == 0) {
             Some(z) => caster_lim(z),
             None => Msg::default(),

@@ -141,7 +141,15 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
         let hub = rf_at(&s, &[geo, 1, 3]).unwrap_or(40.0);
         let load = fz[a];
         d.sag[a] = (load - hub * G).max(load * 0.5) / d.spring[a].max(1000.0);
-        d.rest_x[a] = d.sag[a] - d.collar[a];
+        // the compression that holds the load: corner + the axle's heave
+        // spring (heaveSprings[0] front, [1] rear; same collar), progressive
+        // rates included
+        let hv = s.subs(17).get(a).cloned().unwrap_or_default();
+        let k = d.spring[a].max(1000.0) + rf(&hv, 1).unwrap_or(0.0);
+        let kp = rf(&co, 2).unwrap_or(0.0) + rf(&hv, 2).unwrap_or(0.0);
+        let f = d.sag[a] * d.spring[a].max(1000.0);
+        let c = if kp > 0.0 { (-k + (k * k + 4.0 * kp * f).sqrt()) / (2.0 * kp) } else { f / k };
+        d.rest_x[a] = c - d.collar[a];
     }
     // ERS: the crank motor's torque at full deployment, the front motors'
     if let Some(e) = cd.sub(15) {
