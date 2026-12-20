@@ -220,11 +220,11 @@ async function convertPage() {
   const cbC = el('label', 'tiny', '<input type="checkbox" checked> Put it in the game');
   const cbS = el('label', 'tiny', '<input type="checkbox"> Also in my dedicated server');
   if (T) cbS.hidden = true;
-  // cars only: the converter's --upscale (bundled Real-ESRGAN); remembered
+  // cars only: the converter's --upscale (its own upscaler); remembered
   const cbU = el('label', 'tiny', '<input type="checkbox" checked> Upscale low-resolution textures');
-  cbU.title = 'Sharpens colour maps that are below the stock cars\' texel density (small liveries, decals, lamps, '
-    + 'cockpit atlases) with an AI upscaler on your graphics card (Vulkan; without one it falls back to a plain resize). '
-    + 'Adds roughly 5-20 seconds per car and makes the package up to about a quarter larger. Normal maps and masks are left as they are.';
+  cbU.title = 'Sharpens textures that are below the stock cars\' detail level (small liveries, decals, lamps, '
+    + 'cockpit atlases, and their normal and roughness maps) with the converter\'s own upscaler, trained on car textures. '
+    + 'The first conversion of a car takes about half a minute longer and the package is larger; later ones reuse the cache.';
   cbU.querySelector('input').checked = st.upscale !== false;
   cbU.querySelector('input').onchange = e => api('convert/settings', { upscale: e.target.checked });
   if (T) cbU.hidden = true;

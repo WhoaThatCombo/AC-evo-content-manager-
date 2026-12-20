@@ -62,8 +62,8 @@ Environment: ACECONV_GAME_CONTENT (content.kspkg), ACECONV_THREADS (default 2),
 ACECONV_BAKES (track lighting bakes: comma list of ao, probes, pigment, or none; unset = all),
 ACECONV_BANK_VORBIS (car sound samples: <quality 0.6..1> Vorbis, 0 PCM16; unset = as the AC1 bank),
 ACECONV_VEGETATION (track plants: comma list of trees, grass, or none; unset = both),
-ACECONV_UPSCALE (car colour maps below the stock texel density: on = Real-ESRGAN, lanczos, unset / off = none),
-ACECONV_UPSCALER (realesrgan-ncnn-vulkan.exe or its folder; default: realesrgan\\ beside this exe).";
+ACECONV_UPSCALE (car maps below the stock texel density: on = the converter's own upscaler for colour maps,
+normal maps and masks; lanczos = colour maps by Lanczos; unset / off = none).";
 
 /// Below-normal work by default: the converter shares the PC with the game.
 fn low_priority() {

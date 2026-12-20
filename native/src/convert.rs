@@ -204,12 +204,6 @@ pub(crate) fn command(conv: &Path, args: &[String]) -> Command {
     let t = threads().0.to_string();
     cmd.env("ACECONV_THREADS", &t);
     cmd.env("ACECONV_SHARE_THREADS", &t);
-    // the bundled Real-ESRGAN (tools\realesrgan; the converter also looks
-    // beside itself, which a run from the source tree is not)
-    let up = crate::bundle::tools_dir().join("realesrgan");
-    if up.is_dir() {
-        cmd.env("ACECONV_UPSCALER", up);
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

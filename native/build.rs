@@ -43,29 +43,6 @@ fn bundle() {
             println!("cargo:warning=bundle: tools/{name} is missing");
         }
     }
-    // Real-ESRGAN (ncnn / Vulkan build, BSD-3-Clause; CREDITS.md): the
-    // converter's optional texture upscale finds it in tools/realesrgan.
-    // Every file there: the exe, its OpenMP runtime, the models.
-    let rg = repo.join("tools").join("realesrgan");
-    println!("cargo:rerun-if-changed={}", rg.display());
-    fn walk_all(base: &Path, d: &Path, out: &mut Vec<(String, PathBuf)>) {
-        let Ok(rd) = std::fs::read_dir(d) else { return };
-        let mut ents: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-        ents.sort();
-        for p in ents {
-            if p.is_dir() {
-                walk_all(base, &p, out);
-            } else {
-                let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
-                out.push((format!("tools/realesrgan/{rel}"), p));
-            }
-        }
-    }
-    if rg.join("realesrgan-ncnn-vulkan.exe").is_file() {
-        walk_all(&rg, &rg, &mut files);
-    } else {
-        println!("cargo:warning=bundle: tools/realesrgan is missing - the converter's upscale falls back to Lanczos");
-    }
     // evoview's frame upscalers: nothing bundled. The player adds the vendors' DLLs (AMD's
     // FSR pair, NVIDIA's nvngx_dlss.dll) by dropping them on the app
     // (evodrive::add_dlls); evoview reaches DLSS through the NGX runtime in

@@ -32,6 +32,7 @@ pub mod materials;
 pub mod needles;
 pub mod physics;
 pub mod skins;
+pub mod sr;
 pub mod upscale;
 pub mod usersettings;
 pub mod wheels;

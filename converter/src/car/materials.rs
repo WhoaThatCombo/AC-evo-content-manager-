@@ -519,7 +519,7 @@ pub struct Tex<'a> {
     pub count: usize,
     pub bytes: usize,
     pub notes: Vec<String>,
-    /// colour maps the optional upscale pass made, by source hash
+    /// maps the optional upscale pass made, by source hash and slot
     /// (`car::upscale`; empty unless ACECONV_UPSCALE is on)
     pub upscaled: crate::car::upscale::Upscaled,
 }
@@ -721,7 +721,7 @@ pub fn paint_tone(v: f32) -> f32 {
     0.85 * v.max(0.0).powf(0.75)
 }
 
-fn is_flat_normal(img: &Image) -> bool {
+pub fn is_flat_normal(img: &Image) -> bool {
     let step = ((img.w * img.h) as usize / 65536).max(1);
     let mut dev = 0f64;
     let mut n = 0f64;
@@ -1064,6 +1064,7 @@ impl<'a> Tex<'a> {
                 if is_flat_normal(&img) {
                     None
                 } else {
+                    let img = self.upscaled.get_as(h, crate::car::upscale::Slot::Normal).unwrap_or(img);
                     let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
                     let p = self.unique_path(files, &dir, &format!("{stem}_nm"));
                     self.put(files, &p, &img, Fmt::Bc6h, false, &src);
@@ -1136,6 +1137,7 @@ impl<'a> Tex<'a> {
             }
             Role::Rough(e, s) => {
                 let (exp, spec) = (e as f32 / 1000.0, s as f32 / 1000.0);
+                let img = self.upscaled.get_as(h, crate::car::upscale::Slot::Mask).unwrap_or(img);
                 let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
                 // R = specular mask, G = glossiness (exponent multiplier)
                 let px: Vec<u8> = img.px.chunks_exact(4).flat_map(|c| {
