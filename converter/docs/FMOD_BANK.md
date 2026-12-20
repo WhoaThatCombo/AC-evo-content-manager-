@@ -6,6 +6,14 @@ Writer notes for `src/sound/bankwrite` and `src/sound/bankread`, worked out by b
 ## 0. Determinism
 fmodstudiocl output is byte-identical across rebuilds and project paths. No timestamps, no randomness.
 
+The converter's car bank also carries gains set from loudness renders through the game's fmodstudio.dll (see
+"Level" below), so those renders must repeat exactly. Studio is initialised with SYNCHRONOUS_UPDATE | LOAD_FROM_UPDATE
+(| ALLOW_MISSING_PLUGINS): no Studio update or bank-loading thread, one mix block per update on the calling thread.
+With ALLOW_MISSING_PLUGINS alone (0x2, once mislabelled "SYNCHRONOUS_UPDATE") an occasional render under CPU load came
+out a few thousandths of a dB off and changed an engine gain in the bank (nohesi_ct5v: engine_int -15.799 vs
+-15.805 dB, 1 car in ~50 double builds). The measured levels are also snapped to 0.1 LU before they set a gain, so the
+last bits of FMOD's float mix (its SIMD path depends on the CPU) do not reach the bytes.
+
 ## 1. Container
 * RIFF LE: `RIFF <size> 'FEV '`, chunks `<id4><u32 size><body>`, odd sizes padded with one zero byte (not counted).
   `LIST <size> <type4>` holds children.

@@ -746,6 +746,11 @@ const AC1_ENGINE_COMPRESSOR: &str = "{3d9b7e15-62c4-4f0a-8b1e-7c5a2f9d0e64}";
 /// 1.9 dB over their sweep and 7.7 dB at most; an AC1 limiter louder than this would clip the mix.
 const LIMITER_HEADROOM: f32 = 6.0;
 
+/// A measured loudness on a 0.1 LU grid (well under the 0.5 LU the fit stops at).
+fn quantize_level(v: f32) -> f32 {
+    ((v as f64 * 10.0).round() / 10.0) as f32
+}
+
 /// Convert the AC1 car's sounds: build, measure the engine level through the game's runtime,
 /// rebuild at the target level.
 pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
@@ -784,6 +789,9 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
                     break;
                 }
             };
+            // the levels go into the bank: on a 0.1 LU grid, so the last bits of FMOD's float mix
+            // (its SIMD path differs between CPUs) do not change the bytes
+            let lv: Vec<f32> = lv.iter().map(|v| quantize_level(*v)).collect();
             let (de, di) = ((TARGET_EXT - lv[0]).clamp(-30.0, 30.0), (TARGET_INT - lv[1]).clamp(-30.0, 30.0));
             // the horn on its own target (a silent render leaves it at its offset from engine_ext)
             let dh = match lv.get(4) {
@@ -1679,6 +1687,15 @@ pub fn limiter_rpm(car_dir: &Path) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_snap_to_a_grid() {
+        // two renders a few thousandths of a dB apart (nohesi_ct5v's engine_int) give one level
+        assert_eq!(quantize_level(-17.295122).to_bits(), quantize_level(-17.2894).to_bits());
+        assert_eq!(quantize_level(-13.398968), -13.4);
+        assert_eq!(quantize_level(-15.1), -15.1);
+        assert_eq!(quantize_level(-9.06), -9.1);
+    }
 
     #[test]
     fn backfire_ramp_decay() {

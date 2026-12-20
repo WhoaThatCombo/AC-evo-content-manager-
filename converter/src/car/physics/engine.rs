@@ -18,10 +18,33 @@
 //!   6 Speed, 7 Gear, 17 Const, ...). AC1's ctrl_turbo<n>.ini controller
 //!   caps the boost instead, so ours keeps AC1's MAX_BOOST as the wastegate:
 //!   at full spool both give min(MAX_BOOST, controller).
-//! - Coast (OURS): AC1 [COAST_REF] (TORQUE at RPM, NON_LINEARITY 0 linear ..
-//!   1 quadratic) -> a negative torque curve from 0 to 1.2 x the limiter,
-//!   as stock coast curves are; a coast .lut is used as it is (negated when
-//!   positive).
+//!   Lag is the same keep factor on both sides: AC1 (Engine::loadINI) and
+//!   EVO's engine loader both turn it into a rate of (1 - lag) x 1.3333 /
+//!   0.003 per second, so it is carried as it is (AC1 ferrari_f40 LAG_DN /
+//!   LAG_UP 0.985 / 0.9965 -> stock ks_ferrari_f40_lm 0.985 / 0.997).
+//! - Idle and coast. AC1 holds the idle itself (below MINIMUM the engine
+//!   gives at least 15 N m) and its engine braking is zero at MINIMUM:
+//!   coast = c1 (rpm - MINIMUM) - c2 (rpm - MINIMUM)^2 with c1 = -TORQUE /
+//!   ((1 - NON_LINEARITY) RPM - MINIMUM), c2 = TORQUE / (NON_LINEARITY RPM)^2
+//!   (Engine::loadCoastSettings). EVO has no idle control: at or under
+//!   EngineData `minimum` its engine step gives -0.05 x rpm, above it
+//!   power x gas + coast x (1 - gas) with the coast curve SIGNED, so the
+//!   idle is where the coast curve crosses zero. Every stock combustion
+//!   engine (all 74) has that shape: a positive hump under the idle, zero
+//!   there, drag above, and `minimum` near half the idle (mx5_na: 500, zero
+//!   at 1050; f40_lm 500 / 1000; f2004 2000 / 4000 = AC1's MINIMUM 4000).
+//!   Ours: a hump of 0.25 x peak torque (20 .. 50 N m; stock median 35)
+//!   under AC1's MINIMUM, zero at MINIMUM, AC1's own coast above it to 1.2 x
+//!   the limiter; `minimum` = max(MINIMUM / 2, min(500, 0.8 MINIMUM)). The
+//!   old curve (0 at 0 rpm, -TORQUE x rpm / RPM, `minimum` = MINIMUM) left
+//!   the engine to sink to the stall line at idle and braked harder than
+//!   AC1 low in the revs (mx5 at 3000 rpm: 26.9 against AC1's 21.8 N m).
+//!   A coast .lut (AC1 itself ignores one) is kept above MINIMUM, negated
+//!   when positive.
+//! - No throttle lag (EngineData 40 / 41): AC1 has none, and neither do
+//!   the twins mx5_na, ae86, f40_lm, f2004; the donor's 0.975 / 0.955 went.
+//! - LIMITER_HZ 0 / missing: AC1 cuts for 50 steps (150 ms); 7 Hz is the
+//!   nearest the game's (1000 / Hz) / 3 steps gets (47).
 
 use anyhow::Result;
 
@@ -153,7 +176,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let p_coast = path_of(3, "coast.curve");
     let p_throttle = path_of(14, "throttle.curve");
     c.put(&p_power, pbx::curve(&torque));
-    let coast = coast_curve(c, &ei, limiter);
+    let coast = coast_curve(c, &ei, idle, limiter, peak);
     c.put(&p_coast, pbx::curve(&coast));
     let throttle: Vec<(f64, f64)> = c.data_text("throttle.lut").map(crate::ac1::ini::lut).filter(|l| l.len() >= 2).map(|l| {
         // AC1 throttle.lut: pedal % -> throttle % (0..100); a 0..1 table is scaled
@@ -171,14 +194,17 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     e.set_str(2, &p_power);
     e.set_str(3, &p_coast);
     e.remove(4);
-    i(e, 5, idle.round() as i64);
+    i(e, 5, evo_minimum(idle).round() as i64);
     i(e, 6, limiter.round() as i64);
-    i(e, 7, ei.num("ENGINE_DATA", "LIMITER_HZ").filter(|v| *v > 0.0).unwrap_or(20.0).round() as i64);
+    i(e, 7, ei.num("ENGINE_DATA", "LIMITER_HZ").filter(|v| *v >= 0.5).unwrap_or(7.0).round() as i64);
     e.set_str(14, &p_throttle);
     f(e, 15, super::damage::nominal_rpm(&ei, idle, limiter));
     pbx::fo(e, 16, ei.num("DAMAGE", "TURBO_BOOST_THRESHOLD"));
     pbx::fo(e, 17, ei.num("DAMAGE", "TURBO_DAMAGE_K"));
-    for n in [24u32, 25, 26, 29, 34] {
+    // 40 / 41 throttle_lag_up / _dn: the donor's (0.975 / 0.955) slowed
+    // every converted throttle; AC1 has no throttle lag (nor have the
+    // twins mx5_na, ae86, f40_lm, f2004)
+    for n in [24u32, 25, 26, 29, 34, 40, 41] {
         e.remove(n);
     }
     let any_ctrl = turbos.iter().any(|t| !t.stages.is_empty());
@@ -221,26 +247,90 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-fn coast_curve(c: &mut Ctx, ei: &crate::ac1::ini::Ini, limiter: f64) -> Vec<(f64, f64)> {
+/// EVO EngineData `minimum` for AC1's idle (MINIMUM): under it the game's
+/// engine has no torque of its own, so it sits well below the idle, as on
+/// stock cars (about half: mx5_na 500 under 1050, f2004 2000 under 4000).
+pub fn evo_minimum(idle: f64) -> f64 {
+    (0.5 * idle).max((0.8 * idle).min(500.0))
+}
+
+/// AC1's engine braking at `rpm` (Engine::loadCoastSettings + step): zero up
+/// to MINIMUM (`idle`), then c1 (rpm - idle) - c2 (rpm - idle)^2, negative.
+pub fn ac1_coast(torque: f64, ref_rpm: f64, nl: f64, idle: f64, rpm: f64) -> f64 {
+    if rpm <= idle {
+        return 0.0;
+    }
+    let lin = (1.0 - nl) * ref_rpm - idle;
+    // a reference under the idle makes AC1's c1 positive (the engine drives
+    // itself); the drag through 0 rpm instead
+    let c1 = if lin > 1.0 { -torque / lin } else if nl < 1.0 { -torque / ref_rpm.max(1.0) } else { 0.0 };
+    let q = nl * ref_rpm;
+    let c2 = if q > 0.0 { torque / (q * q) } else { 0.0 };
+    let x = rpm - idle;
+    c1 * x - c2 * x * x
+}
+
+/// The positive hump under the idle that holds an EVO engine there: zero
+/// at 0 rpm and at the idle, `h` N m at half the idle.
+fn idle_hump(idle: f64, peak: f64) -> Vec<(f64, f64)> {
+    let h = (0.25 * peak).clamp(20.0, 50.0);
+    vec![(0.0, 0.0), (0.25 * idle, 0.5 * h), (0.5 * idle, h), (0.8 * idle, 0.5 * h), (idle, 0.0)]
+}
+
+fn coast_curve(c: &mut Ctx, ei: &crate::ac1::ini::Ini, idle: f64, limiter: f64, peak: f64) -> Vec<(f64, f64)> {
+    let mut out = idle_hump(idle, peak);
     let mode = ei.get("HEADER", "COAST_CURVE").unwrap_or("FROM_COAST_REF").trim().to_uppercase();
     if mode != "FROM_COAST_REF" && mode != "FROM_COAST_DATA" {
         let file = ei.get("COAST_CURVE", "FILENAME").map(|s| s.to_string()).unwrap_or_else(|| mode.to_lowercase());
         let l = c.lut(&file);
         if l.len() >= 2 {
             let sign = if l.iter().map(|p| p.1).sum::<f64>() > 0.0 { -1.0 } else { 1.0 };
-            return l.iter().map(|p| (p.0, p.1 * sign)).collect();
+            out.extend(l.iter().filter(|p| p.0 > idle).map(|p| (p.0, (p.1 * sign).min(0.0))));
+            return out;
         }
     }
     let rpm = ei.num("COAST_REF", "RPM").filter(|v| *v > 0.0).unwrap_or(limiter);
     let tq = ei.num("COAST_REF", "TORQUE").filter(|v| *v > 0.0).unwrap_or(40.0);
     let nl = ei.num("COAST_REF", "NON_LINEARITY").unwrap_or(0.0).clamp(0.0, 1.0);
-    let mut out = Vec::new();
-    let top = (limiter * 1.2).max(rpm);
+    let top = (limiter * 1.2).max(rpm).max(idle * 2.0);
     let n = 12;
-    for k in 0..=n {
-        let r = top * k as f64 / n as f64;
-        let x = r / rpm;
-        out.push((r, -tq * ((1.0 - nl) * x + nl * x * x)));
+    for k in 1..=n {
+        let r = idle + (top - idle) * k as f64 / n as f64;
+        out.push((r, ac1_coast(tq, rpm, nl, idle, r)));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coast_is_ac1s_above_the_idle() {
+        // AC1 ks_mazda_miata: COAST_REF RPM 7250 TORQUE 65, MINIMUM 850
+        assert_eq!(ac1_coast(65.0, 7250.0, 0.0, 850.0, 850.0), 0.0);
+        assert!((ac1_coast(65.0, 7250.0, 0.0, 850.0, 7250.0) + 65.0).abs() < 1e-9);
+        // half way: half the torque (the old curve through 0 rpm gave 36.3)
+        assert!((ac1_coast(65.0, 7250.0, 0.0, 850.0, 4050.0) + 32.5).abs() < 1e-9);
+        // ks_ferrari_f2004: 100 at 19000 over MINIMUM 4000
+        assert!((ac1_coast(100.0, 19000.0, 0.0, 4000.0, 19000.0) + 100.0).abs() < 1e-9);
+        // NON_LINEARITY > 0: AC1 sizes c1 and c2 each on its own, so the sum
+        // passes TORQUE before RPM (kept: that is how AC1 brakes)
+        let q = ac1_coast(60.0, 7000.0, 0.5, 1000.0, 7000.0);
+        assert!(q < -60.0 && q.is_finite());
+    }
+
+    #[test]
+    fn idle_is_where_the_coast_crosses_zero() {
+        // AC1 ks_mazda_miata: MINIMUM 850, peak 135 N m -> a 33.75 N m hump
+        let h = idle_hump(850.0, 135.0);
+        assert_eq!(h.last(), Some(&(850.0, 0.0)));
+        assert!((h.iter().map(|p| p.1).fold(0.0, f64::max) - 33.75).abs() < 1e-9);
+        assert!(h.iter().all(|p| p.1 >= 0.0));
+        // EVO minimum well under the idle: stock mx5_na 500, f40_lm 500, f2004 2000
+        assert_eq!(evo_minimum(850.0), 500.0);
+        assert_eq!(evo_minimum(1000.0), 500.0);
+        assert_eq!(evo_minimum(4000.0), 2000.0);
+        assert_eq!(evo_minimum(600.0), 480.0);
+    }
 }

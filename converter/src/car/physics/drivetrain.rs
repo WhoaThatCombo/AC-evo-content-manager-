@@ -41,7 +41,33 @@
 //!   the setup screen edits it (stock R8 V10: setup diff = rear diff).
 //! - Locks are 0..1 on both sides (power = coast = 1 -> Spool); preload N m.
 //!
-//! Auto-shift defaults, when drivetrain.ini has no [AUTO_SHIFTER] UP / DOWN:
+//! Gearbox response (stock twins carry AC1's numbers, AC1 semantics from
+//! Drivetrain::loadINI / AutoBlip / Autoclutch / AutoShifter):
+//! - CHANGE_UP_TIME / CHANGE_DN_TIME / AUTO_CUTOFF_TIME are ms on both sides
+//!   (mx5_na 300 / 300, f40_lm 250 / 270 = AC1); AC1 reads 0 as 100 / 150 ms.
+//!   VALID_SHIFT_RPM_WINDOW (0 -> 500), CONTROLS_WINDOW_GAIN, GEARBOX
+//!   INERTIA (also the clutch inertia), CLUTCH MAX_TORQUE (0 -> 450) and
+//!   AUTO_SHIFTER UP / SLIP_THRESHOLD / GAS_CUTOFF_TIME (s) as they are. A
+//!   missing SUPPORTS_SHIFTER is 0 in AC1 (paddles).
+//! - [DOWNSHIFT_PROTECTION] -> GearBoxData f8 {1 isActive, 3 overrev, 4
+//!   lockN} (ks_ferrari_f2004 ACTIVE 1 OVERREV 1500 LOCK_N 1 -> {1, 1500,
+//!   1}). AC1 reads it only on a paddle gearbox (SUPPORTS_SHIFTER 0); a
+//!   paddle gearbox without the section is protected with OVERREV 0, LOCK_N
+//!   1; an H-pattern one never (stock mx5_na: empty). 97 of 402 fleet cars
+//!   carry the section; it used to be dropped and the donor's kept.
+//! - [AUTOBLIP] (ms, level): 0|0, POINT_0|LEVEL, POINT_1|LEVEL, POINT_2|0
+//!   (f40 20 / 150 / 200 at 0.7 -> stock f40_lm the same); ELECTRONIC != 0.
+//!   No section: LEVEL 0 (AC1 blips nothing).
+//! - Autoclutch profiles (s, engagement) from [UPSHIFT_PROFILE] /
+//!   [DOWNSHIFT_PROFILE] POINT_n / 1000 (f2004 1 / 15 / 20 -> 0.001 / 0.015
+//!   / 0.02). MIN_RPM / MAX_RPM 0 -> 1500 / 2500 as AC1; FORCED_ON is read
+//!   only with [HEADER] VERSION > 2 (AC1). AC1's UPSHIFT_PROFILE=NONE (324
+//!   fleet cars) still gets the profile: Kunos gave the twins one in EVO
+//!   (mx5_na, countach, f40_lm, ae86; only the f2004 has none).
+//! - No [AUTO_SHIFTER]: AC1 takes ai.ini [GEARS] UP / DOWN / SLIP_THRESHOLD
+//!   / GAS_CUTOFF_TIME; so does ours, else the defaults below.
+//!
+//! Auto-shift defaults, when neither file has UP / DOWN:
 //! the stock medians measured by tools/aifit.py (tools/aifit_summary.txt,
 //! "auto-shift rpm over the limiter"; the 69 stock cars with a redline):
 //! up = GearBoxData.autoshifter.up / engine limiter, down = AiGears
@@ -293,13 +319,17 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     c.d.traction_type = traction_type;
     c.d.ac1_traction = trac.clone();
     c.d.efficiency = match traction { 1 => 0.88, 2 => 0.82, _ => 0.85 };
-    c.d.shift_up_rpm = dt.num("AUTO_SHIFTER", "UP").filter(|v| *v > c.d.idle && *v <= c.d.limiter + 1.0).unwrap_or(c.d.limiter * AUTO_UP_OF_LIMITER);
-    c.d.shift_down_rpm = dt.num("AUTO_SHIFTER", "DOWN").filter(|v| *v > c.d.idle).unwrap_or(c.d.limiter * AUTO_DOWN_OF_LIMITER);
+    let ai = c.data_text("ai.ini").map(crate::ac1::ini::parse).unwrap_or_default();
+    let shifter = auto_shifter(&dt, &ai);
+    c.d.shift_up_rpm = shifter.0.filter(|v| *v > c.d.idle && *v <= c.d.limiter + 1.0).unwrap_or(c.d.limiter * AUTO_UP_OF_LIMITER);
+    c.d.shift_down_rpm = shifter.1.filter(|v| *v > c.d.idle).unwrap_or(c.d.limiter * AUTO_DOWN_OF_LIMITER);
     let num = |s: &str, k: &str, d: f64| dt.num(s, k).unwrap_or(d);
+    // AC1 reads 0 for a missing key, then falls back on some of them
+    let nz = |s: &str, k: &str, d: f64| dt.num(s, k).filter(|v| *v != 0.0).unwrap_or(d);
     // profiles
     let gb_cd = c.cd.sub(23).unwrap_or_default();
     let blip_path = gb_cd.sub(12).and_then(|b| b.str(1)).unwrap_or_else(|| format!("{}\\data\\autoblipprofile.curve", c.base));
-    let lvl = num("AUTOBLIP", "LEVEL", 0.7);
+    let lvl = num("AUTOBLIP", "LEVEL", 0.0);
     let blip = vec![(0.0, 0.0), (num("AUTOBLIP", "POINT_0", 10.0), lvl), (num("AUTOBLIP", "POINT_1", 150.0), lvl), (num("AUTOBLIP", "POINT_2", 180.0), 0.0)];
     c.put(&blip_path, pbx::curve(&blip));
     let cl_cd = c.cd.sub(25).and_then(|x| x.sub(3)).unwrap_or_default();
@@ -329,11 +359,13 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         push(&(k + 1).to_string(), *r);
     }
     f(g, 3, final_drive);
-    f(g, 4, num("GEARBOX", "CHANGE_UP_TIME", 200.0));
-    f(g, 5, num("GEARBOX", "CHANGE_DN_TIME", 250.0));
+    f(g, 4, nz("GEARBOX", "CHANGE_UP_TIME", 100.0));
+    f(g, 5, nz("GEARBOX", "CHANGE_DN_TIME", 150.0));
     pbx::fo(g, 6, dt.num("GEARBOX", "AUTO_CUTOFF_TIME").filter(|v| *v > 0.0));
-    pbx::b(g, 7, num("GEARBOX", "SUPPORTS_SHIFTER", 1.0) > 0.0);
-    f(g, 9, num("GEARBOX", "VALID_SHIFT_RPM_WINDOW", 800.0));
+    let h_pattern = num("GEARBOX", "SUPPORTS_SHIFTER", 0.0) != 0.0;
+    pbx::b(g, 7, h_pattern);
+    g.set(8, Val::Msg(downshift_protection(&dt, h_pattern)));
+    f(g, 9, nz("GEARBOX", "VALID_SHIFT_RPM_WINDOW", 500.0));
     f(g, 10, num("GEARBOX", "CONTROLS_WINDOW_GAIN", 0.4));
     f(g, 11, num("GEARBOX", "INERTIA", 0.02));
     {
@@ -346,9 +378,13 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     {
         let a = at(&mut c.cd, &[23, 13])?;
         i(a, 1, up.round() as i64);
+        // f2 is not in the game's descriptor, but every stock gearbox carries
+        // it near AC1's DOWN (f40_lm 4000 = AC1 ferrari_f40 DOWN); the
+        // donor's 3500 stood in every converted car
+        i(a, 2, down.round() as i64);
         i(a, 5, down.round() as i64);
-        f(a, 3, num("AUTO_SHIFTER", "SLIP_THRESHOLD", 0.95));
-        f(a, 4, num("AUTO_SHIFTER", "GAS_CUTOFF_TIME", 0.2));
+        f(a, 3, shifter.2.unwrap_or(0.95));
+        f(a, 4, shifter.3.unwrap_or(0.2));
         a.fields.sort_by_key(|x| x.num);
     }
     // DrivetrainData (CarData f3)
@@ -362,17 +398,102 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // 2 (length-delimited where ClutchData has floats): dropped
     cl.fields.retain(|x| !((x.num == 1 || x.num == 2) && matches!(x.val, Val::Bytes(_) | Val::Msg(_))));
     f(cl, 1, num("GEARBOX", "INERTIA", 0.02));
-    f(cl, 2, num("CLUTCH", "MAX_TORQUE", 400.0));
+    f(cl, 2, nz("CLUTCH", "MAX_TORQUE", 450.0));
     let a = cl.msg_mut(3)?;
     a.set_str(1, &up_path);
     a.set_str(2, &dn_path);
-    pbx::b(a, 3, num("AUTOCLUTCH", "FORCED_ON", 0.0) > 0.0);
-    f(a, 4, num("AUTOCLUTCH", "MIN_RPM", 1000.0));
-    f(a, 5, num("AUTOCLUTCH", "MAX_RPM", 1800.0));
+    let (lo, hi) = autoclutch_window(&dt);
+    pbx::b(a, 3, num("HEADER", "VERSION", 0.0) > 2.0 && num("AUTOCLUTCH", "FORCED_ON", 0.0) != 0.0);
+    f(a, 4, lo);
+    f(a, 5, hi);
     pbx::b(a, 6, num("AUTOCLUTCH", "USE_ON_CHANGES", 0.0) > 0.0);
     a.fields.sort_by_key(|x| x.num);
     c.note(format!("physics: drivetrain {} (AC1 {}) {} gears {:?}, final {final_drive:.3}, diff {p:.2}/{co:.2}/{pre:.0}", TRACTION_NAMES[traction_type as usize], trac, gears.len(), gears));
     Ok(())
+}
+
+/// AC1's auto-shifter (up, down, slip threshold, gas cut-off s):
+/// drivetrain.ini [AUTO_SHIFTER], or without that section ai.ini [GEARS].
+pub fn auto_shifter(dt: &Ini, ai: &Ini) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
+    let (src, sec) = if dt.has("AUTO_SHIFTER") { (dt, "AUTO_SHIFTER") } else { (ai, "GEARS") };
+    let g = |k: &str| src.num(sec, k);
+    (g("UP"), g("DOWN"), g("SLIP_THRESHOLD"), g("GAS_CUTOFF_TIME"))
+}
+
+/// GearBoxData f8 DownshiftProtectionData {1 isActive, 3 overrev, 4 lockN}
+/// as AC1 sets it up (Drivetrain::loadINI): read only on a paddle gearbox,
+/// a paddle gearbox without the section protected (overrev 0, lock N),
+/// an H-pattern one never. Zero fields are left out, as stock writes them.
+pub fn downshift_protection(dt: &Ini, h_pattern: bool) -> Msg {
+    let s = "DOWNSHIFT_PROTECTION";
+    let (active, overrev, lock_n) = if h_pattern {
+        (false, 0.0, true)
+    } else if dt.has(s) {
+        (dt.num(s, "ACTIVE").unwrap_or(0.0) != 0.0, dt.num(s, "OVERREV").unwrap_or(0.0), dt.num(s, "LOCK_N").unwrap_or(0.0) != 0.0)
+    } else {
+        (true, 0.0, true)
+    };
+    let mut m = Msg::default();
+    if active {
+        pbx::b(&mut m, 1, true);
+        if overrev.round() != 0.0 {
+            i(&mut m, 3, overrev.round() as i64);
+        }
+        if lock_n {
+            pbx::b(&mut m, 4, true);
+        }
+    }
+    m
+}
+
+/// The autoclutch rpm window: AC1 MIN_RPM / MAX_RPM, 1500 / 2500 when
+/// either is 0 or missing (Autoclutch::init).
+pub fn autoclutch_window(dt: &Ini) -> (f64, f64) {
+    let lo = dt.num("AUTOCLUTCH", "MIN_RPM").unwrap_or(0.0).trunc();
+    let hi = dt.num("AUTOCLUTCH", "MAX_RPM").unwrap_or(0.0).trunc();
+    if lo == 0.0 || hi == 0.0 { (1500.0, 2500.0) } else { (lo, hi) }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+    use crate::ac1::ini::parse;
+
+    fn fields(m: &Msg) -> Vec<(u32, String)> {
+        m.fields.iter().map(|x| (x.num, format!("{:?}", x.val))).collect()
+    }
+
+    #[test]
+    fn downshift_protection_as_ac1() {
+        // ks_ferrari_f2004: paddles, ACTIVE 1 OVERREV 1500 LOCK_N 1 -> stock {1, 1500, 1}
+        let dt = parse("[GEARBOX]\nSUPPORTS_SHIFTER=0\n[DOWNSHIFT_PROTECTION]\nACTIVE=1\nDEBUG=0\nOVERREV=1500\nLOCK_N=1\n");
+        let m = downshift_protection(&dt, false);
+        assert_eq!(fields(&m).iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 3, 4]);
+        assert_eq!(m.fields.iter().find(|x| x.num == 3).map(|x| format!("{:?}", x.val)), Some(format!("{:?}", Val::Varint(1500))));
+        // ks_ferrari_488_gt3: OVERREV 500 LOCK_N 0
+        let dt = parse("[DOWNSHIFT_PROTECTION]\nACTIVE=1\nOVERREV=500\nLOCK_N=0\n");
+        assert_eq!(fields(&downshift_protection(&dt, false)).iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 3]);
+        // ACTIVE=0 (5 fleet cars): off
+        let dt = parse("[DOWNSHIFT_PROTECTION]\nACTIVE=0\nOVERREV=1000\nLOCK_N=0\n");
+        assert!(downshift_protection(&dt, false).fields.is_empty());
+        // ks_mazda_miata: H-pattern, never (stock mx5_na: empty)
+        assert!(downshift_protection(&dt, true).fields.is_empty());
+        // paddles, no section: on, overrev 0, lock N
+        assert_eq!(fields(&downshift_protection(&parse(""), false)).iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 4]);
+    }
+
+    #[test]
+    fn autoclutch_and_shifter_as_ac1() {
+        // ks_mazda_miata 950 / 1250; a zero falls back to AC1's 1500 / 2500
+        assert_eq!(autoclutch_window(&parse("[AUTOCLUTCH]\nMIN_RPM=950\nMAX_RPM=1250\n")), (950.0, 1250.0));
+        assert_eq!(autoclutch_window(&parse("[AUTOCLUTCH]\nMIN_RPM=0\nMAX_RPM=3000\n")), (1500.0, 2500.0));
+        // ks_ferrari_f2004 [AUTO_SHIFTER] wins over ai.ini
+        let dt = parse("[AUTO_SHIFTER]\nUP=18500\nDOWN=9000\nSLIP_THRESHOLD=1.1\nGAS_CUTOFF_TIME=0.050\n");
+        let ai = parse("[GEARS]\nUP=9000\nDOWN=6000\n");
+        assert_eq!(auto_shifter(&dt, &ai), (Some(18500.0), Some(9000.0), Some(1.1), Some(0.05)));
+        // no [AUTO_SHIFTER]: ai.ini [GEARS]
+        assert_eq!(auto_shifter(&parse(""), &ai).0, Some(9000.0));
+    }
 }
 
 #[cfg(test)]

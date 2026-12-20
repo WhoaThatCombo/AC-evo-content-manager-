@@ -109,8 +109,9 @@ class Rt:
                 self.plugins += [d, buf]
         self.cs = cs
         self.wav = C.create_string_buffer(os.path.abspath(out_wav).encode()) if out_wav else None
-        # studio SYNCHRONOUS_UPDATE (2), core NORMAL; extradriverdata = the WAV file name
-        self.ck(st.FMOD_Studio_System_Initialize(self.sys, 256, 2, 0, self.wav), 'initialize')
+        # studio ALLOW_MISSING_PLUGINS | SYNCHRONOUS_UPDATE | LOAD_FROM_UPDATE (0x16, as src/sound/render.rs),
+        # core NORMAL; extradriverdata = the WAV file name
+        self.ck(st.FMOD_Studio_System_Initialize(self.sys, 256, 0x16, 0, self.wav), 'initialize')
         self.banks = []
 
     @staticmethod
@@ -382,7 +383,7 @@ def main():
         return
     ed = rt.event(a.event)
     rt.ck(rt.st.FMOD_Studio_EventDescription_LoadSampleData(ed), 'load sample data')
-    # sample loading runs on FMOD's loader thread and finishes in an update; every update renders a
+    # sample loading is driven by update (LOAD_FROM_UPDATE); every update renders a
     # block into the WAV, so the blocks spent loading are cut from the file afterwards
     pre = 0
     for _ in range(4000):

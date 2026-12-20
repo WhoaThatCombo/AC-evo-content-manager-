@@ -70,3 +70,30 @@ fn car_converts_to_the_same_bytes_twice() {
     let _ = std::fs::remove_dir_all(&root);
     assert!(a == b, "two conversions of ks_alfa_romeo_gta differ ({} vs {} bytes)", a.len(), b.len());
 }
+
+/// The car sound stage twice: the bank carries gains set from renders through the game's
+/// fmodstudio.dll, which used to run on FMOD's own threads and now and then came out a few
+/// thousandths of a dB apart (skipped without the AC1 car or the game).
+#[test]
+fn sound_bank_builds_to_the_same_bytes_twice() {
+    let cars = std::env::var_os("AC1_CARS").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\assettocorsa\content\cars"));
+    let src = cars.join("ks_porsche_991_turbo_s");
+    let content = aceconv::io::gamedir::evo_content();
+    let game = content.parent().map(Path::to_path_buf).unwrap_or_default();
+    if !src.is_dir() || !content.is_file() || !game.join("fmodstudio.dll").is_file() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("aceconv_sound_determinism_{}", std::process::id()));
+    let run = |name: &str| {
+        let o = aceconv::sound::map::Opts { car_id: "ks_porsche_991_turbo_s_det".into(), content: content.clone(),
+            limiter: aceconv::sound::map::limiter_rpm(&src), work: root.join(name), vorbis: None };
+        aceconv::sound::map::build(&src, &o).unwrap()
+    };
+    let (a, b) = (run("a"), run("b"));
+    let _ = std::fs::remove_dir_all(&root);
+    // the level was measured (not the fixed fallback gains)
+    assert!(a.notes.iter().any(|n| n.contains("level: engine ext")), "{:?}", a.notes);
+    assert!(a.bank == b.bank, "two builds of the ks_porsche_991_turbo_s bank differ ({} vs {} bytes)", a.bank.len(), b.bank.len());
+    assert!(a.strings == b.strings, "the strings banks differ");
+}

@@ -12,6 +12,15 @@ const VERSION: c_uint = 0x0002_0313;
 const RATE: c_int = 48000;
 const BLOCK: c_uint = 512;
 
+/// Studio init flags: ALLOW_MISSING_PLUGINS (0x2) | SYNCHRONOUS_UPDATE (0x4) | LOAD_FROM_UPDATE (0x10).
+/// The measured level goes into the bank, so the render has to come out the same every time. It
+/// used to pass 0x2 alone, which leaves Studio's update and its bank / sample loading on FMOD's
+/// own threads, so a render could depend on thread timing: of ~50 cars built twice under CPU load
+/// (the converter runs at idle priority), one got an engine gain a few thousandths of a dB apart
+/// (nohesi_ct5v, engine_int -15.799 vs -15.805 dB). With these flags all of it runs on the
+/// calling thread, one mix block per update.
+pub(crate) const STUDIO_INIT: c_uint = 0x2 | 0x4 | 0x10;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Vec3 {
@@ -102,8 +111,8 @@ pub fn loudness(game: &Path, banks: &[&[u8]], shots: &[Shot], tmp: &Path) -> Res
                     unsafe { load_plugin(cs, c.as_ptr(), &mut h, 0) };
                 }
             }
-            // studio SYNCHRONOUS_UPDATE, core NORMAL; extra driver data = the WAV path
-            ck(unsafe { init(sys, 128, 2, 0, wc.as_ptr() as *mut c_void) }, "Initialize")?;
+            // studio STUDIO_INIT, core NORMAL; extra driver data = the WAV path
+            ck(unsafe { init(sys, 128, STUDIO_INIT, 0, wc.as_ptr() as *mut c_void) }, "Initialize")?;
             for b in banks {
                 let mut bk: P = std::ptr::null_mut();
                 ck(unsafe { load_mem(sys, b.as_ptr() as *const c_char, b.len() as c_int, 0, 0, &mut bk) }, "LoadBankMemory")?;
@@ -220,6 +229,13 @@ fn wav_lufs(p: &Path, skip: usize) -> Result<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_runs_on_the_calling_thread() {
+        // SYNCHRONOUS_UPDATE + LOAD_FROM_UPDATE: no Studio update or loading thread, so the
+        // render does not depend on how the OS schedules them
+        assert_eq!(STUDIO_INIT & 0x14, 0x14);
+    }
 
     #[test]
     fn k_weighted_loudness() {
