@@ -122,6 +122,12 @@ pub struct Derived {
     pub steer_ratio: f64,
     pub has_abs: bool,
     pub abs_on: bool,
+    /// ABS levels the game gets (AC1's CURVE levels, else 1) and the
+    /// setup's default level (1-based, loosest first; 0 = off)
+    pub abs_levels: usize,
+    pub abs_default: usize,
+    /// AC1 brake temperatures ([TEMPS_REAR]): the discs fade with a perf curve
+    pub brake_temps: bool,
     pub has_tc: bool,
     pub tc_on: bool,
     pub tc_levels: usize,

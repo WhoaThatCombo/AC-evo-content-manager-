@@ -6,9 +6,40 @@
 //! the box colliders are car.ini / colliders.ini values unchanged on
 //! ks_mazda_mx5_na; `bodyMeshOffset.position` is AC1's GRAPHICS_OFFSET
 //! (mx5_na: (0, -0.5, -0.08) against AC1 (0, -0.47, -0.075)), i.e. the
-//! mesh origin relative to the physics CoG. Brakes: `frontBias` is
-//! FRONT_SHARE in percent (supra_mkiv 0.695 -> 69.5) and `totalTorque` is
-//! MAX_TORQUE (supra 2800 -> 2800). Controls are car.ini [CONTROLS].
+//! mesh origin relative to the physics CoG. Controls are car.ini [CONTROLS].
+//!
+//! Brakes. Both games put the pedal's torque the same way: each front
+//! wheel gets total x front share, each rear wheel total x (1 - share),
+//! and the handbrake torque goes to each rear wheel, the wheel taking the
+//! larger of (ABS x pedal torque) and the handbrake (AC1 BrakeSystem::step
+//! and Tyre::updateLockedState; the game's brake step and wheel torque, as
+//! evoview's numeric cross-check transcribes them). So `totalTorque` is
+//! MAX_TORQUE, `frontBias` FRONT_SHARE in percent and `handBrakeTorque`
+//! HANDBRAKE_TORQUE, unchanged (supra_mkiv 2800 / 0.695 -> 2800 / 69.5; a
+//! missing HANDBRAKE_TORQUE reads 0 in AC1). The other stock twins were
+//! re-tuned, not rescaled (MAX_TORQUE x 0.78 F2004 .. x 1.86 MX-5 NA).
+//!
+//! Brake temperatures: AC1 runs disc temperatures (and fades the torque
+//! with [TEMPS_xx] PERF_CURVE, deg C -> factor) only when brakes.ini has
+//! [TEMPS_REAR]. EVO's disc model is physical (W/K, J/K, m^2), so AC1's
+//! COOL_TRANSFER / TORQUE_K do not carry: the cars Kunos brought over with
+//! AC1 temperatures (ks_ferrari_288_gto, ks_ferrari_f40_lm) carry the stock
+//! road disc record (`ROAD_DISC`, also common_phsx vintage_road_*.brakes)
+//! with AC1's curve as `TEMPS_FRONT_PERF.curve` / `TEMPS_REAR_PERF.curve`,
+//! and the stock vintage curve is AC1's road PERF_CURVE point for point
+//! (0 0.9 .. 600 1.0 .. 1200 0.8). A car without them gets the game's own
+//! disc record (no fade), as the stock road cars do; the discs heat either
+//! way, which is what the disc shader's glow reads.
+//!
+//! ABS: AC1 cuts a wheel's brake while its slip ratio is below
+//! -SLIP_RATIO_LIMIT; the game below -(max .. min slip ratio, max going
+//! straight, min at the level's reference slip angle). The twins carried
+//! the AC1 limit as `maxSlipRatio` with `minSlipRatio` half of it
+//! (supra_mkiv 0.125 -> 0.0625 / 0.125, ae86 0.13 -> 0.065 / 0.13, f40
+//! 0.12 -> max 0.12). Stock level lists run loosest first (GT3 0.14 ..
+//! 0.02, r8 v10 0.11 / 0.10); AC1's CURVE tables run tightest first
+//! (r8_lms_2016 0.08 .. 0.16), so the levels are sorted, and the setup
+//! starts at the level of AC1's SLIP_RATIO_LIMIT.
 
 use anyhow::Result;
 
@@ -82,19 +113,32 @@ pub fn general(c: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
-    let bi = c.ini("brakes.ini").clone();
+/// brakes.ini [DATA] -> (totalTorque N m, frontBias %, handBrakeTorque N m),
+/// AC1's numbers unchanged (module docs). A missing or negative
+/// HANDBRAKE_TORQUE is 0, as AC1 reads it.
+pub fn brake_data(bi: &crate::ac1::ini::Ini) -> (f64, f64, f64) {
     let torque = bi.num("DATA", "MAX_TORQUE").filter(|v| *v > 0.0).unwrap_or(2000.0);
     let share = bi.num("DATA", "FRONT_SHARE").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.65);
+    (torque, share * 100.0, bi.num("DATA", "HANDBRAKE_TORQUE").filter(|v| *v >= 0.0).unwrap_or(0.0))
+}
+
+pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
+    let bi = c.ini("brakes.ini").clone();
+    let (torque, bias, handbrake) = brake_data(&bi);
     c.d.brake_torque = torque;
-    c.d.front_bias = share * 100.0;
+    c.d.front_bias = bias;
+    let temps = disc_temps(&bi, |v| c.lut(v));
+    let base = c.base.clone();
+    c.d.brake_temps = temps.is_some();
+    let mut curves: Vec<(String, Vec<u8>)> = Vec::new();
     let b = at(&mut c.cd, &[5])?;
     f(b, 1, torque);
-    f(b, 2, share * 100.0);
-    f(b, 3, bi.num("DATA", "HANDBRAKE_TORQUE").unwrap_or(torque * 0.4));
+    f(b, 2, bias);
+    f(b, 3, handbrake);
     pbx::b(b, 4, bi.num("DATA", "COCKPIT_ADJUSTABLE").unwrap_or(0.0) > 0.0);
     f(b, 5, bi.num("DATA", "ADJUST_STEP").filter(|v| *v > 0.0).unwrap_or(0.5));
-    // AC1 has no electronic brake balance: empty controllers, EBB off
+    // no electronic brake balance carried (AC1 [EBB] / ctrl_ebb.ini: none
+    // in the fleet): empty controllers, EBB off
     for n in [8u32, 9, 14] {
         b.set(n, Val::Msg(Msg::default()));
     }
@@ -102,6 +146,27 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
     b.remove(10);
     b.remove(11);
     b.remove(15);
+    // discs: inline records only (no shared .brakes compound files)
+    for n in [6u32, 7, 12, 13] {
+        b.remove(n);
+    }
+    if let Some(axles) = &temps {
+        for (k, perf) in axles.iter().enumerate() {
+            let path = perf.as_ref().map(|p| {
+                let path = format!("{base}\\data\\temps_{}_perf.curve", if k == 0 { "front" } else { "rear" });
+                curves.push((path.clone(), pbx::curve(p)));
+                path
+            });
+            b.set(6 + k as u32, Val::Msg(disc_record(path.as_deref())));
+        }
+    }
+    for (p, data) in curves {
+        c.put(&p, data);
+    }
+    if let Some(a) = &temps {
+        let fmt = |p: &Option<Vec<(f64, f64)>>| p.as_ref().map(|p| format!("{} points, {:.2} .. {:.2}", p.len(), p.iter().map(|x| x.1).fold(f64::MAX, f64::min), p.iter().map(|x| x.1).fold(f64::MIN, f64::max))).unwrap_or_else(|| "none".into());
+        c.note(format!("physics: brake temperatures (AC1 [TEMPS_xx]): stock road disc record, perf curve front {} / rear {}", fmt(&a[0]), fmt(&a[1])));
+    }
     let ci = c.ini("car.ini").clone();
     let lock = ci.num("CONTROLS", "STEER_LOCK").filter(|v| *v > 30.0).unwrap_or(450.0);
     let ratio = ci.num("CONTROLS", "STEER_RATIO").filter(|v| v.abs() > 1.0).unwrap_or(14.0);
@@ -115,6 +180,67 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
     f(k, 4, ci.num("CONTROLS", "LINEAR_STEER_ROD_RATIO").unwrap_or(0.002));
     f(k, 5, ci.num("CONTROLS", "STEER_ASSIST").unwrap_or(1.0));
     Ok(())
+}
+
+/// The stock road disc + pad record, BrakeDiscData field -> value: the
+/// fronts and rears of ks_ferrari_288_gto and ks_ferrari_f40_lm (the AC1
+/// cars Kunos carried with [TEMPS_xx]) and common_phsx
+/// vintage_road_front / _rear.brakes (ks_mini_jcs_1990, ks_peugeot_205_t16).
+/// 1 coolTransfer, 2 torqueK, 3 coolSpeedFactor, 4 rainCoolFactor, 5
+/// emissivity, 6 surface, 7 tReferenceWear, 8 / 9 thermal capacities, 10
+/// conductivity, 11 conduction thickness, 13-16 pad wear fade, 17 / 18 pad
+/// / disc mm, 19 / 20 wear rates.
+pub const ROAD_DISC: [(u32, f64); 19] = [
+    (1, 1.3), (2, 0.7), (3, 1.5), (4, 0.8), (5, 0.7), (6, 0.2), (7, 600.0), (8, 100.0), (9, 1600.0), (10, 250.0), (11, 0.005),
+    (13, 15.0), (14, 1.5), (15, 0.01), (16, 0.16), (17, 29.0), (18, 32.0), (19, 0.18), (20, 0.198),
+];
+
+/// A BrakeDiscData: the stock road record, with a perf curve path (12).
+pub fn disc_record(perf: Option<&str>) -> Msg {
+    let mut m = Msg::default();
+    for (n, v) in ROAD_DISC {
+        f(&mut m, n, v);
+        if n == 11 {
+            if let Some(p) = perf {
+                m.set_str(12, p);
+            }
+        }
+    }
+    m
+}
+
+/// AC1 brake temperatures: None unless brakes.ini has [TEMPS_REAR] (AC1's
+/// flag: the rear section is read last and decides it); else the front /
+/// rear PERF_CURVE (deg C -> torque factor) when the axle's section has a
+/// usable one (two points or more, factors in 0 .. 2).
+pub fn disc_temps(bi: &crate::ac1::ini::Ini, lut: impl Fn(&str) -> Vec<(f64, f64)>) -> Option<[Option<Vec<(f64, f64)>>; 2]> {
+    if !bi.has("TEMPS_REAR") {
+        return None;
+    }
+    let perf = |sec: &str| -> Option<Vec<(f64, f64)>> {
+        let mut p = lut(bi.get(sec, "PERF_CURVE")?);
+        p.sort_by(|a, b| a.0.total_cmp(&b.0));
+        p.dedup_by(|a, b| a.0 == b.0);
+        (p.len() >= 2 && p.iter().all(|x| x.1 > 0.0 && x.1 <= 2.0)).then_some(p)
+    };
+    Some([perf("TEMPS_FRONT"), perf("TEMPS_REAR")])
+}
+
+/// Share of AC1's SLIP_RATIO_LIMIT the game's `minSlipRatio` gets (the
+/// slip ratio the ABS allows at the level's reference slip angle; the
+/// limit itself is `maxSlipRatio`, going straight): supra_mkiv 0.0625 /
+/// 0.125, ae86 0.065 / 0.13.
+pub const ABS_MIN_SHARE: f64 = 0.5;
+
+/// AC1 ABS levels in the game's order (loosest first) and the 1-based
+/// level of AC1's SLIP_RATIO_LIMIT (the nearest one: AC1 starts at the
+/// table entry equal to it).
+pub fn abs_order(levels: &[f64], limit: f64) -> (Vec<f64>, usize) {
+    let mut l = levels.to_vec();
+    l.sort_by(|a, b| b.total_cmp(a));
+    l.dedup();
+    let at = l.iter().enumerate().min_by(|a, b| (a.1 - limit).abs().total_cmp(&(b.1 - limit).abs())).map(|x| x.0).unwrap_or(0);
+    (l, at + 1)
 }
 
 /// Levels of an AC1 electronics LUT (`CURVE=abs.lut`: index -> slip ratio),
@@ -134,7 +260,10 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
     c.d.abs_on = c.d.has_abs && on("ABS", "ACTIVE");
     c.d.has_tc = on("TRACTION_CONTROL", "PRESENT");
     c.d.tc_on = c.d.has_tc && on("TRACTION_CONTROL", "ACTIVE");
-    let abs_levels = levels(c, "ABS", &ei);
+    let abs_limit = ei.num("ABS", "SLIP_RATIO_LIMIT").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.12);
+    let (abs_levels, abs_at) = abs_order(&levels(c, "ABS", &ei), abs_limit);
+    c.d.abs_levels = abs_levels.len();
+    c.d.abs_default = if c.d.abs_on { abs_at } else { 0 };
     let tc_levels = levels(c, "TRACTION_CONTROL", &ei);
     c.d.tc_levels = if c.d.has_tc { tc_levels.len() } else { 0 };
     let e = at(&mut c.cd, &[7])?;
@@ -151,8 +280,8 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
         a.push(1, Val::Msg(off));
         for s in &abs_levels {
             let mut m = tmpl.clone();
-            f(&mut m, 1, s * 0.75);
-            f(&mut m, 2, s * 1.25);
+            f(&mut m, 1, s * ABS_MIN_SHARE);
+            f(&mut m, 2, *s);
             if m.get(4).is_none() {
                 f(&mut m, 4, 0.35);
             }
@@ -164,6 +293,8 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
         a.fields.sort_by_key(|x| x.num);
         f(a, 2, ei.num("ABS", "RATE_HZ").filter(|v| *v > 1.0).unwrap_or(40.0));
         pbx::i(a, 3, 4);
+        // AC1's ABS works above 20 km/h (ABS::step)
+        f(a, 4, 20.0);
     }
     // TC (f1): only when the AC1 car has it (stock road cars without TC carry no block)
     if c.d.has_tc {
@@ -203,6 +334,61 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
     }
     // ESP (f4): an empty block, like stock road cars without stability control
     e.set(4, Val::Msg(Msg::default()));
-    c.note(format!("physics: electronics ABS {}{} TC {}{}", if c.d.has_abs { "yes" } else { "no (assist only)" }, if c.d.abs_on { ", on" } else { "" }, if c.d.has_tc { format!("{} levels", c.d.tc_levels) } else { "no".into() }, if c.d.tc_on { ", on" } else { "" }));
+    c.note(format!("physics: electronics ABS {} level(s) {}{}{} TC {}{}", c.d.abs_levels, abs_levels.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join("/"), if c.d.has_abs { "" } else { " (assist only)" }, if c.d.abs_on { format!(", on at {}", c.d.abs_default) } else { String::new() }, if c.d.has_tc { format!("{} levels", c.d.tc_levels) } else { "no".into() }, if c.d.tc_on { ", on" } else { "" }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ac1::ini::{lut, parse};
+
+    #[test]
+    fn brakes_carry_unchanged() {
+        // ks_toyota_supra_mkiv -> stock 2800 / 69.5 (the twin kept them)
+        let s = parse("[DATA]\nMAX_TORQUE=2800\nFRONT_SHARE=0.695\nHANDBRAKE_TORQUE=1600\n");
+        let (t, b, h) = brake_data(&s);
+        assert_eq!(t, 2800.0);
+        assert!((b - 69.5).abs() < 1e-9);
+        assert_eq!(h, 1600.0);
+        // ks_ferrari_f2004: no handbrake (stock twin: none either)
+        assert_eq!(brake_data(&parse("[DATA]\nMAX_TORQUE=4000\nFRONT_SHARE=0.55\nHANDBRAKE_TORQUE=0\n")).2, 0.0);
+        // a missing key reads 0 in AC1, not a share of the pedal torque
+        assert_eq!(brake_data(&parse("[DATA]\nMAX_TORQUE=1400\nFRONT_SHARE=0.67\n")).2, 0.0);
+    }
+
+    #[test]
+    fn disc_temps_follow_ac1() {
+        // ks_ferrari_288_gto brakes.ini
+        let gto = parse("[DATA]\nMAX_TORQUE=2300\nFRONT_SHARE=0.63\nHANDBRAKE_TORQUE=1000\n\n[TEMPS_FRONT]\nCOOL_TRANSFER=0.015\nTORQUE_K=1.35\nPERF_CURVE=(|0=0.70|300=0.8|500=1.0|600=1.0|800=0.7|1200=0.2|)\nCOOL_SPEED_FACTOR=0.034\n\n[TEMPS_REAR]\nCOOL_TRANSFER=0.012\nTORQUE_K=1.25\nPERF_CURVE=(|0=0.70|300=0.8|500=1.0|600=1.0|800=0.7|1200=0.2|)\nCOOL_SPEED_FACTOR=0.03\n");
+        let [fr, rr] = disc_temps(&gto, lut).expect("temps");
+        let fr = fr.expect("front curve");
+        assert_eq!(fr.len(), 6);
+        assert_eq!(fr[0], (0.0, 0.7));
+        assert_eq!(fr[5], (1200.0, 0.2));
+        assert_eq!(rr.map(|r| r.len()), Some(6));
+        // ks_mazda_miata: no temperatures (stock mx5_na: no disc record)
+        assert!(disc_temps(&parse("[DATA]\nMAX_TORQUE=1400\n[DISCS_GRAPHICS]\nFRONT_MAX_GLOW=0\n"), lut).is_none());
+        // AC1 decides on [TEMPS_REAR]: a front section alone runs no temperatures
+        assert!(disc_temps(&parse("[TEMPS_FRONT]\nPERF_CURVE=(|0=0.9|600=1.0|)\n"), lut).is_none());
+        // the record is the stock road one, with the curve
+        let m = disc_record(Some("content\\cars\\x\\data\\temps_front_perf.curve"));
+        assert!(m.str(12).is_some_and(|p| p.ends_with("temps_front_perf.curve")));
+        assert_eq!(ROAD_DISC.iter().find(|x| x.0 == 1).map(|x| x.1), Some(1.3));
+        assert!(disc_record(None).str(12).is_none());
+    }
+
+    #[test]
+    fn abs_levels_loosest_first() {
+        // ks_audi_r8_lms_2016 abs_control.lut (0.08 .. 0.16), SLIP_RATIO_LIMIT 0.12
+        let (l, at) = abs_order(&[0.08, 0.09, 0.10, 0.105, 0.11, 0.115, 0.12, 0.125, 0.14, 0.16], 0.12);
+        assert_eq!(l.first(), Some(&0.16));
+        assert_eq!(l.last(), Some(&0.08));
+        assert_eq!((l.len(), at), (10, 4));
+        assert_eq!(l[at - 1], 0.12);
+        // one level (ks_toyota_supra_mkiv 0.125): min / max as the stock twin's
+        let (l, at) = abs_order(&[0.125], 0.125);
+        assert_eq!((l.len(), at), (1, 1));
+        assert!((l[0] * ABS_MIN_SHARE - 0.0625).abs() < 1e-12);
+    }
 }
