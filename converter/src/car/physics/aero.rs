@@ -13,6 +13,23 @@
 //!
 //! DRS: AC1 drs.ini -> CarData f14 DRSData, the same vocabulary as AC1
 //! (`drs()` below).
+//!
+//! Force scale (checked 2026-12-19): the game's wing is AC1's, so the values
+//! carry one to one. Per wing, in body axes at POSITION, with v the air speed
+//! there: aoa = atan(v.y / v.z) (fins: atan(v.x / v.z)); drag = 0.5 rho |v|^2
+//! x chord x span x LUT_AOA_CD(angle_mult x ANGLE + aoa) x CD_GAIN x GH_CD(h)
+//! along -v; lift = 0.5 rho (v.y^2 + v.z^2) x chord x span x
+//! LUT_AOA_CL(same) x CL_GAIN x GH_CL(h) x clamp01(1 + YAW_CL_GAIN sin|yaw|)
+//! square to v; rho = 1.2922 - 0.0041 T(C) (AC1 Engine::getAirDensity; the
+//! game subtracts 0.0001333 x altitude), thinned by a wake the same way. AC1:
+//! Wing::step / addDrag / addLift (acs 1.16.4 0x1402b2420 / 0x1402b2730);
+//! the game (20260907): FUN_1423c1f10 (aoa, yaw), FUN_1423c14e0 (drag),
+//! FUN_1423c1890 (lift), FUN_14229d2d0 (rho). Only in the game: drag adds
+//! WingData f20 drag_per_cool_transfer x the cooling term (never written
+//! here), and no force below 1 m/s forward air speed. The stock twins differ
+//! by Kunos's own re-tunes, not by a scale (mx5 BODY CD_GAIN 1.4 -> 1.0,
+//! F2004 BODY 1.0 -> 0.45 and wings 1.0 / 0.88 -> 1.1, Countach body
+//! redrawn, 935 moved to body maps; Supra / AE86 kept): `examples/aerotwins.rs`.
 
 use anyhow::Result;
 
