@@ -29,3 +29,7 @@
 | zip | MIT | donor archive |
 | md-5 | MIT / Apache-2.0 | content digests |
 | memmap2, memchr, rayon, regex, serde, serde_json, indexmap, rustc-hash, anyhow, libloading | MIT / Apache-2.0 / Unlicense / ISC | general |
+
+## Programs the converter can run (not linked, not in this repository)
+
+- **Real-ESRGAN** by Xintao Wang et al. (<https://github.com/xinntao/Real-ESRGAN>, BSD-3-Clause, Copyright (c) 2021, Xintao Wang): the models behind the optional texture upscale (`car::upscale`, `--upscale` / ACECONV_UPSCALE). The converter starts **realesrgan-ncnn-vulkan** (<https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan>, MIT, Copyright (c) 2021 Xintao Wang; based on realsr-ncnn-vulkan, MIT, Copyright (c) 2019 nihui) as a separate process when it finds one; it is built on **ncnn** (Tencent, BSD-3-Clause, with glslang) and libwebp (Google, BSD-3-Clause). Paper: Wang, Xie, Dong, Shan, "Real-ESRGAN: Training Real-World Blind Super-Resolution with Pure Synthetic Data", ICCVW 2021. ACECM ships the exe and the models it uses, with their licences, in `tools/realesrgan`.

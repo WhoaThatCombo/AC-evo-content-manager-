@@ -39,7 +39,7 @@ pub fn defaults() -> Map<String, Value> {
         "listen": "0.0.0.0",
         "telemetry_port": 8091,
         "backend_port": 448,
-        // Convert page settings (convert.rs): ac1_root, out_dir, threads, memory_gb
+        // Convert page settings (convert.rs): ac1_root, out_dir, threads, memory_gb, upscale
         "convert": {},
         // the evoview tab's last Drive choices (evodrive.rs, 14d-evoview.js)
         "evoview": {},

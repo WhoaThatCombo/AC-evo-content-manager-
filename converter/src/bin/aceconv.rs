@@ -37,7 +37,8 @@ const USAGE: &str = "aceconv <command> ...
   kn5-decrypt <in.kn5> <out.kn5>            write the plain kn5 (CSP encryption removed)
   kn5-geocheck <kn5>...                     per file: normals agreement before/after decrypt, edge spread
   car <ac1 car dir> <out dir> [--id <id>] [--donor <zip>] [--refmats <dir>] [--content <content.kspkg>]
-                                            convert an AC1 car -> <out>\\<id>.kspkg + <id>.json
+      [--upscale <on | lanczos | off>]      convert an AC1 car -> <out>\\<id>.kspkg + <id>.json
+                                            (--upscale: as ACECONV_UPSCALE)
   car-frame <ac1 car dir>                   the car's EVO frame (datum, wheel centres, CoG) as json
   reset-car-settings <id> [--dry-run] [--dir <Saved Games\\ACE>]
                                             forget the game's saved cameras / mirrors of a car id
@@ -60,7 +61,9 @@ const USAGE: &str = "aceconv <command> ...
 Environment: ACECONV_GAME_CONTENT (content.kspkg), ACECONV_THREADS (default 2),
 ACECONV_BAKES (track lighting bakes: comma list of ao, probes, pigment, or none; unset = all),
 ACECONV_BANK_VORBIS (car sound samples: <quality 0.6..1> Vorbis, 0 PCM16; unset = as the AC1 bank),
-ACECONV_VEGETATION (track plants: comma list of trees, grass, or none; unset = both).";
+ACECONV_VEGETATION (track plants: comma list of trees, grass, or none; unset = both),
+ACECONV_UPSCALE (car colour maps below the stock texel density: on = Real-ESRGAN, lanczos, unset / off = none),
+ACECONV_UPSCALER (realesrgan-ncnn-vulkan.exe or its folder; default: realesrgan\\ beside this exe).";
 
 /// Below-normal work by default: the converter shares the PC with the game.
 fn low_priority() {
@@ -454,6 +457,9 @@ fn run() -> Result<()> {
                     "--donor" => o.donor_zip = PathBuf::from(v),
                     "--refmats" => o.refmats = PathBuf::from(v),
                     "--content" => o.content = Some(PathBuf::from(v)),
+                    // read by car::upscale (the converter's options are env
+                    // vars; this is the command line's way to set it)
+                    "--upscale" => std::env::set_var(aceconv::car::upscale::ENV, v),
                     x => bail!("unknown option {x}"),
                 }
                 i += 2;

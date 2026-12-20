@@ -220,7 +220,15 @@ async function convertPage() {
   const cbC = el('label', 'tiny', '<input type="checkbox" checked> Put it in the game');
   const cbS = el('label', 'tiny', '<input type="checkbox"> Also in my dedicated server');
   if (T) cbS.hidden = true;
-  opts.append(cbC, cbS);
+  // cars only: the converter's --upscale (bundled Real-ESRGAN); remembered
+  const cbU = el('label', 'tiny', '<input type="checkbox" checked> Upscale low-resolution textures');
+  cbU.title = 'Sharpens colour maps that are below the stock cars\' texel density (small liveries, decals, lamps, '
+    + 'cockpit atlases) with an AI upscaler on your graphics card (Vulkan; without one it falls back to a plain resize). '
+    + 'Adds roughly 5-20 seconds per car and makes the package up to about a quarter larger. Normal maps and masks are left as they are.';
+  cbU.querySelector('input').checked = st.upscale !== false;
+  cbU.querySelector('input').onchange = e => api('convert/settings', { upscale: e.target.checked });
+  if (T) cbU.hidden = true;
+  opts.append(cbC, cbS, cbU);
   // earlier conversions of the same source (the converter's legacy-id)
   const prevBox = el('div');
   const actions = el('div', 'row wrap');
@@ -565,7 +573,8 @@ async function convertPage() {
       ? await api('convert/track_start', { track: cvPick, id: idIn.value.trim(), install: cbC.querySelector('input').checked,
           source: tSource, replace: replaceIds, layouts: tSel && tSel.size < tAll.length ? [...tSel] : [] })
       : await api('convert/start', { car: cvPick, id: idIn.value.trim(), replace: replaceIds,
-          install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked });
+          install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
+          upscale: cbU.querySelector('input').checked });
     if (r.ok) poll(); else toast(r.error || 'could not start', true);
   };
   stop.onclick = () => api('convert/cancel', {});

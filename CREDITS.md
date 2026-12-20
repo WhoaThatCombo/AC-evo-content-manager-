@@ -14,6 +14,19 @@ included: everything is read from the user's own installation.
   sim, GPL-3.0-or-later, built from its own repository:
   <https://github.com/WhoaThatCombo/evoview>. Its credits are in that
   repository's `THIRD-PARTY-NOTICES.md`.
+- **Real-ESRGAN** (`tools/realesrgan/`): the optional texture upscale of the
+  Convert page ("Upscale low-resolution textures"), run by the converter as
+  a separate program. `realesrgan-ncnn-vulkan.exe` (Real-ESRGAN ncnn Vulkan,
+  <https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan>, MIT, © 2021 Xintao
+  Wang; based on realsr-ncnn-vulkan, MIT, © 2019 nihui; built on Tencent's
+  ncnn, BSD-3-Clause, with glslang and libwebp) and the
+  `realesr-animevideov3` model from Real-ESRGAN
+  (<https://github.com/xinntao/Real-ESRGAN>, BSD-3-Clause, © 2021 Xintao
+  Wang), unchanged; `vcomp140.dll` is Microsoft's OpenMP runtime from the
+  Visual C++ Redistributable. The licences ship beside them in
+  `tools/realesrgan/LICENSE.txt`. Paper: Wang, Xie, Dong, Shan, "Real-ESRGAN:
+  Training Real-World Blind Super-Resolution with Pure Synthetic Data", ICCVW
+  2021.
 
 ## Upscaler libraries (third-party binaries, not shipped)
 

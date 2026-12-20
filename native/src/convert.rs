@@ -90,6 +90,10 @@ fn defaults() -> Map<String, Value> {
     m.insert("threads".into(), json!(0));
     // 0 = automatic: what is free, less a safety margin
     m.insert("memory_gb".into(), json!(0));
+    // upscale low-resolution colour maps (the converter's --upscale, with
+    // the bundled Real-ESRGAN): on by default; the first conversion is
+    // slower and packages larger, later ones reuse the cache
+    m.insert("upscale".into(), json!(true));
     m
 }
 
@@ -105,7 +109,7 @@ pub(crate) fn settings() -> Map<String, Value> {
             }
             match v {
                 Value::String(t) if !t.trim().is_empty() => { m.insert(k.clone(), json!(t.trim())); }
-                Value::Number(_) => { m.insert(k.clone(), v.clone()); }
+                Value::Number(_) | Value::Bool(_) => { m.insert(k.clone(), v.clone()); }
                 _ => {}
             }
         }
@@ -114,7 +118,7 @@ pub(crate) fn settings() -> Map<String, Value> {
         apply(s, &["ac1_root", "out_dir"]);
     }
     if let Some(Value::Object(s)) = cfg.get("convert") {
-        apply(s, &["ac1_root", "out_dir", "extra_dirs", "threads", "memory_gb"]);
+        apply(s, &["ac1_root", "out_dir", "extra_dirs", "threads", "memory_gb", "upscale"]);
     }
     m
 }
@@ -200,6 +204,12 @@ pub(crate) fn command(conv: &Path, args: &[String]) -> Command {
     let t = threads().0.to_string();
     cmd.env("ACECONV_THREADS", &t);
     cmd.env("ACECONV_SHARE_THREADS", &t);
+    // the bundled Real-ESRGAN (tools\realesrgan; the converter also looks
+    // beside itself, which a run from the source tree is not)
+    let up = crate::bundle::tools_dir().join("realesrgan");
+    if up.is_dir() {
+        cmd.env("ACECONV_UPSCALER", up);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -460,7 +470,7 @@ pub fn info() -> Value {
     })
 }
 
-/// POST /api/convert/settings {ac1_root, out_dir, threads, memory_gb}
+/// POST /api/convert/settings {ac1_root, out_dir, threads, memory_gb, upscale}
 pub fn save_settings(body: &Value) -> Value {
     let mut cur = match config::load().get("convert") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
     for k in ["ac1_root", "out_dir", "extra_dirs"] {
@@ -473,6 +483,9 @@ pub fn save_settings(body: &Value) -> Value {
             let x = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())).unwrap_or(0).min(256);
             cur.insert(k.into(), json!(x));
         }
+    }
+    if let Some(v) = body.get("upscale").and_then(|v| v.as_bool()) {
+        cur.insert("upscale".into(), json!(v));
     }
     // The EVO game folder is ACECM's own `game_dir` setting (the same one
     // Settings edits); accept the folder or its content.kspkg / exe.
@@ -1051,6 +1064,8 @@ pub fn start(body: &Value) -> Value {
     let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let client = body.get("install_client").and_then(|v| v.as_bool()).unwrap_or(true);
     let server = body.get("install_server").and_then(|v| v.as_bool()).unwrap_or(false);
+    // the Convert page's tick box, else the saved choice
+    let upscale = body.get("upscale").and_then(|v| v.as_bool()).unwrap_or_else(|| settings().get("upscale").and_then(|v| v.as_bool()).unwrap_or(true));
     let replace: Vec<String> = body.get("replace").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string())
         .filter(|x| *x != id && !x.is_empty() && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).collect()).unwrap_or_default();
     if !valid_folder(&car) {
@@ -1085,7 +1100,8 @@ pub fn start(body: &Value) -> Value {
         *j = Job::running(car.clone(), id.clone());
     }
     let args = vec!["car".to_string(), ac1.to_string_lossy().into_owned(), out.to_string_lossy().into_owned(),
-        "--id".into(), id.clone(), "--content".into(), game_content().to_string_lossy().into_owned()];
+        "--id".into(), id.clone(), "--content".into(), game_content().to_string_lossy().into_owned(),
+        "--upscale".into(), if upscale { "on" } else { "off" }.into()];
     logs::info(format!("convert: {car} -> {id}"));
     std::thread::spawn(move || {
         let Some((code, secs, cancelled)) = run_converter(&conv, &args, &out) else { return };

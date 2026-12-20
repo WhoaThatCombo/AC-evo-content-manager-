@@ -4,3 +4,5 @@
 converter/data/*.tsv text eol=lf
 converter/stockstats/*.json text eol=lf
 converter/tools/*.tsv text eol=lf
+# third-party model files ship byte for byte as published
+tools/realesrgan/models/* -text

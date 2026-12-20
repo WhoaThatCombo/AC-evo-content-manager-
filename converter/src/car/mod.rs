@@ -32,6 +32,7 @@ pub mod materials;
 pub mod needles;
 pub mod physics;
 pub mod skins;
+pub mod upscale;
 pub mod usersettings;
 pub mod wheels;
 
@@ -440,6 +441,8 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let mut tex = materials::Tex::new(&k, &id);
     tex.default_skin = car.skins.first().cloned();
     let default_skin = car.skins.first().map(|s| (s.as_str(), car.skin_dir(s)));
+    // optional: low-resolution colour maps upscaled first (ACECONV_UPSCALE)
+    notes.extend(upscale::car(&mut tex, &car, &k, &insts, &plan, &hints));
     let author = body::Author { files: car.lods.iter().map(|l| l.file.clone()).collect(), hints: &hints, anim: Some(&anim) };
     // each livery's paint finish (CSP car-paint templates, AC1's paint, the skin names)
     let paint_mats: Vec<usize> = plan.sections.iter().filter(|s| s.kind == materials::Kind::Paint).map(|s| s.material).collect();

@@ -519,6 +519,9 @@ pub struct Tex<'a> {
     pub count: usize,
     pub bytes: usize,
     pub notes: Vec<String>,
+    /// colour maps the optional upscale pass made, by source hash
+    /// (`car::upscale`; empty unless ACECONV_UPSCALE is on)
+    pub upscaled: crate::car::upscale::Upscaled,
 }
 
 pub fn h64(b: &[u8]) -> u64 {
@@ -736,6 +739,7 @@ impl<'a> Tex<'a> {
         Tex {
             k, by_name, base: format!("content\\cars\\{id}"), done: HashMap::default(), used_names: HashSet::default(), means: HashMap::default(), means_under: HashMap::default(), cover: HashMap::default(),
             max_color: lim.min(4096), max_other: lim.min(2048), default_skin: None, count: 0, bytes: 0, notes: Vec::new(),
+            upscaled: Default::default(),
         }
     }
 
@@ -959,6 +963,7 @@ impl<'a> Tex<'a> {
             let c = shown(self, &p);
             return Some((p, c));
         }
+        let img = self.upscaled.get(h).unwrap_or(img);
         let img = texture::resize_to(&img, self.cap(true, skin.map(|s| s.0)), true);
         let det_img = if layered.is_some() { None } else { det.map(|d| d.0) };
         let (dmean, tiled) = match &det_img {
@@ -1048,6 +1053,7 @@ impl<'a> Tex<'a> {
         let src = ac1_name(name, from_skin, skin.map(|s| s.0));
         let out = match role {
             Role::Color => {
+                let img = self.upscaled.get(h).unwrap_or(img);
                 let img = texture::resize_to(&img, self.cap(true, skin.map(|s| s.0)), true);
                 let p = self.unique_path(files, &dir, &stem);
                 let fmt = colour_format(&img, false);
