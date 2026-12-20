@@ -41,6 +41,18 @@
 //!   bakes it (no AC1 shader has an AO slot; Kunos INT_OCC_* cabins);
 //! - coloured AC1 glass keeps its colour map on VehicleGlass
 //!   (`glass_colour`);
+//! - the stock finishing layers (`finish_layers`): stock car materials get
+//!   much of their finish from shared fine detail under
+//!   `content\cars\common_assets\textures` (leather grain, cloth weave,
+//!   carbon twill, flakes noise on plastics and metals, orange peel in the
+//!   paint's clear coat; the Scuff_* roughness-variation layer). Per
+//!   surface class (`surface_of`: paint / rim by kind, else the CSP library
+//!   template, the material name, its texture names) the class's most
+//!   common stock layer, at the stock median UV scale and strengths
+//!   (`recipe`), goes on the Green layer - only where AC1 has no detail map
+//!   of its own, which stays on Blue (`apply_detail`) - and the class's
+//!   scuff layer on Scuff_*. The textures are referenced by their game path,
+//!   never copied;
 //! - everything is clamped into the range stock car materials of the same
 //!   shader use (measured over the extracted stock cars: UberVehicleMaterial
 //!   Base_Roughness p10..p90 0.15..0.65, Base_Reflectance 0.5, VehicleGlass
@@ -1178,7 +1190,8 @@ impl<'a> Tex<'a> {
 /// layer's own value 1 leaves it as the base has it) except the colour,
 /// which takes the detail map; normals combine. Blue: the layer no paint
 /// channel drives (the converter's designs customise the primary channel
-/// only, which recolours Red).
+/// only, which recolours Red); Green carries the stock micro detail
+/// (`finish_layers`).
 pub fn apply_detail(s: &mut Msg, d: &DetailLayer) {
     // ACECONV_DETAIL_LAYER=Red: a dev switch for previews in viewers that
     // draw only the Red layer's map (Red is the primary paint channel; do
@@ -1230,6 +1243,298 @@ pub fn apply_detail(s: &mut Msg, d: &DetailLayer) {
             setp(s, "Splatmap_Tighten", &[0.0]);
             setp(s, "Splatmap_UseVertexInsteadOfTexture", &[0.0]);
             setp(s, "Splatmap_AddVertexColor", &[0.0]);
+        }
+    }
+}
+
+// ------------------------------------------------------ finishing layers --
+
+/// What a part is made of, for the stock finishing layers (`finish_layers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Surface {
+    Paint,
+    /// the rim's paint (VehicleRim EXT_RIM)
+    Rim,
+    Leather,
+    /// alcantara, suede, velvet
+    Alcantara,
+    /// seat cloth, headliner
+    Fabric,
+    Carpet,
+    Carbon,
+    Rubber,
+    Plastic,
+    /// painted / bare metal and chrome (stock chrome carries the same layer)
+    Metal,
+    Brushed,
+}
+
+/// The kn5 material property the CSP stage sets on the materials a CSP
+/// library template picks (`csp::apply`): the template's surface class
+/// (`Surface::code`), the most reliable class there is. Not an AC1 shader
+/// variable; nothing but `surface_of` reads it.
+pub const SURFACE_PROP: &str = "@surface";
+
+impl Surface {
+    const ALL: [Surface; 11] = [Surface::Paint, Surface::Rim, Surface::Leather, Surface::Alcantara, Surface::Fabric, Surface::Carpet, Surface::Carbon, Surface::Rubber, Surface::Plastic, Surface::Metal, Surface::Brushed];
+
+    pub fn code(self) -> u32 {
+        Surface::ALL.iter().position(|s| *s == self).unwrap_or(0) as u32 + 1
+    }
+
+    pub fn from_code(c: f32) -> Option<Surface> {
+        let i = c.round() as i64 - 1;
+        (0..Surface::ALL.len() as i64).contains(&i).then(|| Surface::ALL[i as usize])
+    }
+
+    /// The class of a CSP library material template (materials_interior.ini:
+    /// `Material_Leather_v2`, `Material_Carbon`, ...); None for the generic
+    /// ones (`Material_InteriorPBR*`), whose parents do not say either.
+    pub fn of_csp_template(name: &str) -> Option<Surface> {
+        let n = name.trim().to_ascii_lowercase();
+        let n = n.strip_prefix("material_")?;
+        const BY: [(&str, Surface); 10] = [
+            ("leather", Surface::Leather), ("dashboardleather", Surface::Leather), ("velvet", Surface::Alcantara),
+            ("fabric", Surface::Fabric), ("carpet", Surface::Carpet), ("carbon", Surface::Carbon),
+            ("plastic", Surface::Plastic), ("aluminium", Surface::Metal), ("metal", Surface::Metal), ("chrome", Surface::Metal),
+        ];
+        BY.iter().find(|(p, _)| n.starts_with(p)).map(|x| x.1)
+    }
+
+    /// The class a material name (or texture name) says, first match in
+    /// this order (a "carbon_leather" wheel is carbon, a "leather_dash"
+    /// leather).
+    pub fn of_name(s: &str) -> Option<Surface> {
+        let s = s.to_ascii_lowercase();
+        let rules: [(&str, Surface); 9] = [
+            (r"carbon|kevlar|(^|[^a-z])cf([^a-z]|$)", Surface::Carbon),
+            (r"alcantara|suede|velvet|velour|microfib", Surface::Alcantara),
+            (r"leather|pelle|leder|cuir|nappa", Surface::Leather),
+            (r"carpet|floor_?mat|moquette|tappet", Surface::Carpet),
+            (r"fabric|cloth|textil|upholst|headliner|tessuto|stoff|tissu", Surface::Fabric),
+            (r"rubber|gomma|gummi|gasket|weatherstrip|(^|[^a-z])seals?([^a-z]|$)", Surface::Rubber),
+            (r"brushed|spazzolat", Surface::Brushed),
+            (r"chrome|cromat|chrom|alumin|allumin|(^|[^a-z])alu([^a-z]|$)|steel|acciaio|titan|exhaust|scarico|(^|[^a-z])metal([^a-z]|$)|metallo", Surface::Metal),
+            (r"plastic|plastica|kunststoff|plastique", Surface::Plastic),
+        ];
+        rules.iter().find(|(p, _)| re(p).is_match(&s)).map(|x| x.1)
+    }
+}
+
+/// The surface class of one section's material: paint and the rim by kind;
+/// a generic part by the CSP template that picked it (`SURFACE_PROP`), else
+/// its material name, else its diffuse / detail texture names. None: no
+/// stock finishing layer (glass, lamps, mirrors, discs, rim blur, and
+/// parts nothing names).
+pub fn surface_of(m: &Material, kind: Kind, rim: Option<RimSlot>) -> Option<Surface> {
+    match kind {
+        Kind::Paint => Some(Surface::Paint),
+        Kind::Rim if rim == Some(RimSlot::Rim) => Some(Surface::Rim),
+        Kind::Generic if rim.is_none() => prop(m, SURFACE_PROP).and_then(Surface::from_code)
+            .or_else(|| Surface::of_name(&m.name))
+            .or_else(|| ["txDiffuse", "txDetail"].iter().filter_map(|t| m.texture(t)).find_map(Surface::of_name)),
+        _ => None,
+    }
+}
+
+/// One stock micro-detail layer: the shared textures and the values the
+/// stock materials of that class give them (medians over the extracted
+/// stock cars; see docs/FIDELITY_CHECKS.md row 84). "" = no such map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Micro {
+    pub uv: f32,
+    /// tangent-space normal combined into the base's (`*OverrideCombine_Normal`)
+    pub normal: (&'static str, f32),
+    /// AO multiplied in (`*OverrideMultiply_AmbientOcclusion`), strength
+    pub ao: (&'static str, f32),
+    /// roughness added (`*OverrideCombine_AdditiveRoughness`), amount
+    pub rough: (&'static str, f32),
+    /// clear-coat normal combined, strength and its own UV scale (0: the layer's)
+    pub coat: (&'static str, f32, f32),
+    /// anisotropy direction map replacing the base's, strength and UV rotation
+    pub aniso: (&'static str, f32, f32),
+}
+
+/// The stock scuff layer (`Scuff_*`, independent of the splat layers):
+/// a shared roughness-variation map at a UV scale, how much it moves the
+/// roughness, reflectance and clear-coat roughness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scuff {
+    pub map: &'static str,
+    pub uv: f32,
+    pub rough: f32,
+    pub refl: f32,
+    pub coat_rough: f32,
+}
+
+const NONE: (&str, f32) = ("", 0.0);
+
+/// The stock finishing layers of a surface class. Measured over the 5406
+/// extracted stock car materials (by material name class: the most common
+/// layer signature, its median UV scale and strengths; the scuff map the
+/// class's scuffed materials use most):
+/// - paint: orange_peel_NM as clear-coat normal (470 of the EXT_SKIN*
+///   layers, scale 0.02, own UV 30); scuff off (267 of 331 paints);
+/// - rim: orange_peel_NM clear-coat normal (327 of 378 rim layers, 0.1, own
+///   UV 10); scuff off (367 of 496);
+/// - leather: Detail_Leather_Fine NM / AO / R (88 layers; UV 35, normal 0.2,
+///   AO 0.2, roughness +0.2, clear-coat normal 0.12); scuff detail_noise_R
+///   UV 1 (294 of 319);
+/// - alcantara: T_Alcantara_Cloth_N + T_Alcantara_AO (52 of 58; UV 10,
+///   0.2, AO 0.4); fabric the same layer (177 of 314; AO 0.2); carpet
+///   T_Fabric_ArchLiner N / AO / R (58 of 71 carpets; UV 60, normal 3, AO
+///   0.6, roughness +0.4); all three scuff detail_noise_R UV 1;
+/// - carbon: T_CarbonFiber_Twill N + AN (118; UV 800, 0.25, anisotropy 0.4
+///   rotated 90); scuff T_Scuffed_R UV 15;
+/// - rubber: detail_rubber NM + AO (UV 150, 1.0, AO 0.4); T_Scuffed_R UV 20;
+/// - plastic: flakes_NM (420 of 653; UV 80, 0.4); T_Scuffed_R UV 18;
+/// - metal / chrome: flakes_NM (670 of 890; UV 100, 0.2); T_Scuffed_R UV 20;
+///   brushed: Brushed_mask_NM (UV 100, 0.25).
+pub fn recipe(s: Surface) -> (Option<Micro>, Option<Scuff>) {
+    let micro = |uv: f32| Micro { uv, normal: NONE, ao: NONE, rough: NONE, coat: ("", 0.0, 0.0), aniso: ("", 0.0, 0.0) };
+    let noise = |rough: f32, refl: f32, coat_rough: f32| Some(Scuff { map: "content\\cars\\common_assets\\textures\\noise\\detail_noise_R.texture", uv: 1.0, rough, refl, coat_rough });
+    let scuffed = |uv: f32, rough: f32, refl: f32, coat_rough: f32| Some(Scuff { map: "content\\cars\\common_assets\\textures\\scuff\\T_Scuffed_R.texture", uv, rough, refl, coat_rough });
+    const PEEL: &str = "content\\cars\\common_assets\\textures\\carpaint\\orange_peel_NM.texture";
+    const FLAKES: &str = "content\\cars\\common_assets\\textures\\carpaint\\flakes_NM.texture";
+    const CLOTH_N: &str = "content\\cars\\common_assets\\textures\\alcantara\\T_Alcantara_Cloth_N.texture";
+    const CLOTH_AO: &str = "content\\cars\\common_assets\\textures\\alcantara\\T_Alcantara_AO.texture";
+    match s {
+        Surface::Paint => (Some(Micro { coat: (PEEL, 0.02, 30.0), ..micro(50.0) }), None),
+        Surface::Rim => (Some(Micro { coat: (PEEL, 0.1, 10.0), ..micro(20.0) }), None),
+        Surface::Leather => (Some(Micro {
+            normal: ("content\\cars\\common_assets\\textures\\leather\\Detail_Leather_Fine_NM.texture", 0.2),
+            ao: ("content\\cars\\common_assets\\textures\\leather\\Detail_Leather_Fine_AO.texture", 0.2),
+            rough: ("content\\cars\\common_assets\\textures\\leather\\Detail_Leather_Fine_R.texture", 0.2),
+            coat: ("content\\cars\\common_assets\\textures\\leather\\Detail_Leather_Fine_NM.texture", 0.12, 0.0),
+            ..micro(35.0)
+        }), noise(0.1, 0.1, 0.2)),
+        Surface::Alcantara => (Some(Micro { normal: (CLOTH_N, 0.2), ao: (CLOTH_AO, 0.4), ..micro(10.0) }), noise(0.0, 0.1, 0.0)),
+        Surface::Fabric => (Some(Micro { normal: (CLOTH_N, 0.2), ao: (CLOTH_AO, 0.2), ..micro(10.0) }), noise(0.0, 0.1, 0.0)),
+        Surface::Carpet => (Some(Micro {
+            normal: ("content\\cars\\common_assets\\textures\\cloth\\T_Fabric_ArchLiner_N.texture", 3.0),
+            ao: ("content\\cars\\common_assets\\textures\\cloth\\T_Fabric_ArchLiner_AO.texture", 0.6),
+            rough: ("content\\cars\\common_assets\\textures\\cloth\\T_Fabric_ArchLiner_R.texture", 0.4),
+            ..micro(60.0)
+        }), noise(0.0, 0.1, 0.0)),
+        Surface::Carbon => (Some(Micro {
+            normal: ("content\\cars\\common_assets\\textures\\carbon\\T_CarbonFiber_Twill_N.texture", 0.25),
+            aniso: ("content\\cars\\common_assets\\textures\\carbon\\T_CarbonFiber_Twill_AN.texture", 0.4, 90.0),
+            ..micro(800.0)
+        }), scuffed(15.0, 0.15, 0.15, 0.35)),
+        Surface::Rubber => (Some(Micro {
+            normal: ("content\\cars\\common_assets\\textures\\plastic\\detail_rubber_NM.texture", 1.0),
+            ao: ("content\\cars\\common_assets\\textures\\plastic\\detail_rubber_AO.texture", 0.4),
+            ..micro(150.0)
+        }), scuffed(20.0, 0.1, 0.1, 0.15)),
+        Surface::Plastic => (Some(Micro { normal: (FLAKES, 0.4), ..micro(80.0) }), scuffed(18.0, 0.15, 0.07, 0.2)),
+        Surface::Metal => (Some(Micro { normal: (FLAKES, 0.2), ..micro(100.0) }), scuffed(20.0, 0.15, 0.12, 0.25)),
+        Surface::Brushed => (Some(Micro { normal: ("content\\cars\\common_assets\\textures\\metal\\Brushed_mask_NM.texture", 0.25), ..micro(100.0) }), scuffed(20.0, 0.15, 0.12, 0.25)),
+    }
+}
+
+/// Every game texture `recipe` references (for tests and the docs).
+pub fn recipe_textures() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for s in Surface::ALL {
+        let (m, sc) = recipe(s);
+        if let Some(m) = m {
+            v.extend([m.normal.0, m.ao.0, m.rough.0, m.coat.0, m.aniso.0]);
+        }
+        if let Some(sc) = sc {
+            v.push(sc.map);
+        }
+    }
+    v.retain(|p| !p.is_empty());
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// The layer the stock micro detail goes on: Green. Red is the paint
+/// channel (the designs' OEM colour lands there) and Blue carries the AC1
+/// detail map (`apply_detail`); Green is driven by no design (their
+/// secondary / tertiary channels are left empty) and stock uses it for the
+/// same purpose (T_Alcantara_Cloth_N on 482 materials, orange peel on 339
+/// EXT_SKIN* layers).
+const MICRO_LAYER: &str = "Green";
+
+/// Lay the stock finishing layers of `surf` on `s`, the way stock materials
+/// of that class carry them: the micro-detail layer (`Micro`) on Green
+/// when `layer_free` (no AC1 detail map / detail normal / splat map: those
+/// stay as AC1 has them), the scuff layer (`Scuff`) always. Only the
+/// parameters and slots the template's shader lists are set (`setp`).
+pub fn finish_layers(s: &mut Msg, surf: Surface, layer_free: bool) {
+    let (micro, scuff) = recipe(surf);
+    if let (Some(mi), true) = (micro, layer_free && has(s, &format!("{MICRO_LAYER}_Enable"))) {
+        let l = MICRO_LAYER;
+        let k = |n: &str| format!("{l}{n}");
+        setp(s, &k("_Enable"), &[1.0]);
+        // nothing replaced or multiplied but what the recipe names: the
+        // base's colour, roughness, metalness ... stay
+        const ATTRS: [&str; 13] = ["BaseColor", "Roughness", "Metalness", "Reflectance", "AmbientOcclusion", "ClearCoat", "ClearCoatRoughness", "MicroShadows", "LightWrap", "Anisotropy", "MicroFiber", "Height", "Emissive"];
+        for a in ATTRS {
+            setp(s, &k(&format!("OverrideReplace_{a}")), &[0.0]);
+            setp(s, &k(&format!("OverrideMultiply_{a}")), &[0.0]);
+        }
+        let on = |p: &str| !p.is_empty() as u8 as f32;
+        setp(s, &k("OverrideCombine_Normal"), &[on(mi.normal.0)]);
+        setp(s, &k("OverrideCombine_ClearCoatNormal"), &[on(mi.coat.0)]);
+        setp(s, &k("OverrideCombine_AdditiveRoughness"), &[on(mi.rough.0)]);
+        setp(s, &k("OverrideMultiply_AmbientOcclusion"), &[on(mi.ao.0)]);
+        setp(s, &k("OverrideReplace_Anisotropy"), &[on(mi.aniso.0)]);
+        for f in ["BaseColor", "Metalness", "Opacity", "ClearCoat", "ClearCoatRoughness", "Emissive", "DetailMask", "Height"] {
+            setp(s, &k(&format!("_Has{f}Map")), &[0.0]);
+        }
+        for (slot, flag, path) in [("_NormalMap", "_HasNormalMap", mi.normal.0), ("_AmbientOcclusionMap", "_HasAmbientOcclusionMap", mi.ao.0),
+            ("_RoughnessMap", "_HasRoughnessMap", mi.rough.0), ("_ClearCoatNormalMap", "_HasClearCoatNormalMap", mi.coat.0), ("_AnisotropyMap", "_HasAnisotropyMap", mi.aniso.0)] {
+            if has_slot(s, &k(slot)) {
+                set_slot(s, &k(slot), path);
+                setp(s, &k(flag), &[on(path)]);
+            } else {
+                setp(s, &k(flag), &[0.0]);
+            }
+        }
+        setp(s, &k("_NormalScale"), &[mi.normal.1]);
+        setp(s, &k("_AmbientOcclusion"), &[mi.ao.1]);
+        setp(s, &k("_Roughness"), &[mi.rough.1]);
+        setp(s, &k("_ClearCoatNormalScale"), &[mi.coat.1]);
+        setp(s, &k("_Anisotropy"), &[mi.aniso.1]);
+        setp(s, &k("_RotateUV"), &[(mi.aniso.2 != 0.0) as u8 as f32]);
+        setp(s, &k("_UVRotationAngle"), &[mi.aniso.2]);
+        setp(s, &k("_UVscale"), &[mi.uv, mi.uv]);
+        setp(s, &k("_UVoffset"), &[0.0, 0.0]);
+        setp(s, &k("_UVchannel"), &[0.0]);
+        for c in ["Normal", "Pbr", "Anisotropy", "ClearCoatRoughness", "ClearCoat", "Opacity"] {
+            setp(s, &k(&format!("_Custom{c}UV")), &[0.0]);
+        }
+        setp(s, &k("_CustomClearCoatNormalUV"), &[(mi.coat.2 > 0.0) as u8 as f32]);
+        setp(s, &k("_UVscaleClearCoatNormal"), &[mi.coat.2, mi.coat.2]);
+        // its weight: the constant splat's green (the layer is unseen
+        // without it; Red / Blue keep theirs)
+        let mut w = if crate::io::material::get_prop(s, "Splatmap_UseConstant", 1).is_some_and(|v| v[0] > 0.5) {
+            crate::io::material::get_prop(s, "Splatmap_Constant", 4).unwrap_or_else(|| vec![0.0; 4])
+        } else {
+            vec![0.0; 4]
+        };
+        w.resize(4, 0.0);
+        w[1] = 1.0;
+        setp(s, "Splatmap_UseConstant", &[1.0]);
+        setp(s, "Splatmap_Constant", &w);
+    }
+    if let (Some(sc), true) = (scuff, has(s, "Scuff_Enable") && has_slot(s, "Scuff_Map")) {
+        setp(s, "Scuff_Enable", &[1.0]);
+        set_slot(s, "Scuff_Map", sc.map);
+        setp(s, "Scuff_UVscale", &[sc.uv, sc.uv]);
+        setp(s, "Scuff_UVchannel", &[0.0]);
+        setp(s, "Scuff_RotateUV", &[0.0]);
+        setp(s, "Scuff_UseIntensityMap", &[0.0]);
+        setp(s, "Scuff_GlobalIntensity", &[1.0]);
+        setp(s, "Scuff_GlobalRoughnessIntensity", &[sc.rough]);
+        setp(s, "Scuff_GlobalReflectanceIntensity", &[sc.refl]);
+        setp(s, "Scuff_GlobalClearCoatRoughnessIntensity", &[sc.coat_rough]);
+        for l in ["Red", "Green", "Blue"] {
+            setp(s, &format!("Scuff_{l}RoughnessIntensity"), &[1.0]);
+            setp(s, &format!("Scuff_{l}ClearCoatRoughnessIntensity"), &[1.0]);
         }
     }
 }
@@ -1708,6 +2013,9 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
     let mut base = [tint, tint, tint, 1.0];
     let multimap = m.texture("txDetail").is_some() && uses_detail(m);
     let mut shown = None;
+    // an AC1 detail map / detail normal / splat on this material (it keeps
+    // its own micro detail: `finish_layers`)
+    let mut ac1_detail = false;
     match tex.image(diffuse, skin.map(|x| x.1)) {
         // a dark map that cuts out (ks_corvette_c7r's black window net,
         // ferrari_f40_todd's shadow gradient) keeps its own colour and its
@@ -1723,6 +2031,7 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
                 base = [1.0, 1.0, 1.0, 1.0];
             }
             if let Some(d) = tex.detail_layer(files, m, skin, inp.kind == Kind::Paint) {
+                ac1_detail |= d.map.is_some() || d.normal.is_some() || d.splat.is_some();
                 apply_detail(&mut s, &d);
             }
             if inp.kind == Kind::Paint {
@@ -1809,10 +2118,14 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
             // routes the swatch to Red as it is, and an enabled Red layer
             // would draw it wherever that splat's red is set (lotus_98t's
             // livery turned flat brown).
+            // Only Red's weight goes to zero: a constant-splat AC1 detail
+            // (Blue, `apply_detail`) keeps its own.
             if crate::io::material::get_slot(&s, "SpatMap").map_or(true, |p| p.is_empty()) {
+                let blue = crate::io::material::get_prop(&s, "Splatmap_UseConstant", 1).is_some_and(|v| v[0] > 0.5)
+                    && crate::io::material::get_prop(&s, "Splatmap_Constant", 4).is_some_and(|v| v.get(2).is_some_and(|b| *b > 0.5));
                 setp(&mut s, "Red_Enable", &[1.0]);
                 setp(&mut s, "Splatmap_UseConstant", &[1.0]);
-                setp(&mut s, "Splatmap_Constant", &[0.0, 0.0, 0.0, 0.0]);
+                setp(&mut s, "Splatmap_Constant", &[0.0, 0.0, if blue { 1.0 } else { 0.0 }, 0.0]);
             }
         }
         Kind::Disc => {
@@ -1859,6 +2172,11 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
     setp(&mut s, "Base_Roughness", &[rough]);
     setp(&mut s, "Base_Metalness", &[metal.clamp(0.0, 1.0)]);
     setp(&mut s, "Base_Reflectance", &[0.5]);
+    // the stock finishing layers of its class (micro normal, scuff)
+    if let Some(surf) = surface_of(m, inp.kind, rim) {
+        let splat = crate::io::material::get_slot(&s, "SpatMap").is_some_and(|p| !p.is_empty());
+        finish_layers(&mut s, surf, !ac1_detail && !splat);
+    }
     s
 }
 
@@ -2069,5 +2387,114 @@ mod tests {
         assert!(coloured_glass([0.43, 0.01, 0.0, 0.84]));
         assert!(!coloured_glass([0.76, 0.69, 0.65, 0.21]));
         assert!(!coloured_glass([0.0, 0.21, 0.09, 0.14]));
+    }
+
+    #[test]
+    fn surface_classes() {
+        let m = |n: &str| mat(n, "ksPerPixel");
+        let gen = |x: &Material| surface_of(x, Kind::Generic, None);
+        assert_eq!(gen(&m("INT_Leather_Seats")), Some(Surface::Leather));
+        assert_eq!(gen(&m("steering_alcantara")), Some(Surface::Alcantara));
+        assert_eq!(gen(&m("EXT_Carbon_leather")), Some(Surface::Carbon));
+        assert_eq!(gen(&m("INT_carpet")), Some(Surface::Carpet));
+        assert_eq!(gen(&m("seat_fabric")), Some(Surface::Fabric));
+        assert_eq!(gen(&m("door_rubber")), Some(Surface::Rubber));
+        assert_eq!(gen(&m("INT_ALU_brushed")), Some(Surface::Brushed));
+        assert_eq!(gen(&m("EXT_chrome")), Some(Surface::Metal));
+        assert_eq!(gen(&m("exhaust_tip")), Some(Surface::Metal));
+        assert_eq!(gen(&m("INT_plastic_black")), Some(Surface::Plastic));
+        // "metallic", "value", "cfg" are no class
+        assert_eq!(gen(&m("EXT_metallic_paint_trim")), None);
+        assert_eq!(gen(&m("INT_value_cfg")), None);
+        // the texture names when the name says nothing
+        let mut t = m("Material_12");
+        t.textures = vec![("txDiffuse".into(), "int_leather_d.dds".into())];
+        assert_eq!(gen(&t), Some(Surface::Leather));
+        // a CSP template's class wins over the name
+        let mut c = m("INT_leather_dash");
+        c.props.push((SURFACE_PROP.into(), crate::ac1::kn5::Prop { value: Surface::Carbon.code() as f32, v2: [0.0; 2], v3: [0.0; 3], v4: [0.0; 4] }));
+        assert_eq!(gen(&c), Some(Surface::Carbon));
+        assert_eq!(Surface::of_csp_template("Material_LeatherPoked_v2"), Some(Surface::Leather));
+        assert_eq!(Surface::of_csp_template("Material_Aluminium_v2"), Some(Surface::Metal));
+        assert_eq!(Surface::of_csp_template("Material_InteriorPBRDetail"), None);
+        for s in Surface::ALL {
+            assert_eq!(Surface::from_code(s.code() as f32), Some(s));
+        }
+        assert_eq!(Surface::from_code(0.0), None);
+        // by kind: paint, the rim (not its blur), never glass / mirrors
+        assert_eq!(surface_of(&m("x"), Kind::Paint, None), Some(Surface::Paint));
+        assert_eq!(surface_of(&m("x"), Kind::Rim, Some(RimSlot::Rim)), Some(Surface::Rim));
+        assert_eq!(surface_of(&m("x"), Kind::RimBlur, Some(RimSlot::BlurStatic)), None);
+        assert_eq!(surface_of(&m("leather"), Kind::Mirror, None), None);
+        assert_eq!(surface_of(&m("carbon"), Kind::Glass, None), None);
+    }
+
+    #[test]
+    fn recipes_reference_shared_game_textures_only() {
+        let all = recipe_textures();
+        assert!(all.len() >= 14);
+        for p in all {
+            assert!(p.starts_with("content\\cars\\common_assets\\textures\\") && p.ends_with(".texture"), "{p}");
+        }
+        // stock: no orange peel on the base normal, no scuff on paint
+        let (pm, ps) = recipe(Surface::Paint);
+        assert!(pm.is_some_and(|m| m.normal.0.is_empty() && m.coat.0.contains("orange_peel")) && ps.is_none());
+    }
+
+    /// A template listing the Green / Scuff / splat variables and slots.
+    fn layered() -> Msg {
+        let mut s = Msg::default();
+        for n in ["Green_Enable", "GreenOverrideCombine_Normal", "GreenOverrideCombine_ClearCoatNormal", "GreenOverrideCombine_AdditiveRoughness",
+            "GreenOverrideMultiply_AmbientOcclusion", "GreenOverrideReplace_BaseColor", "GreenOverrideReplace_Anisotropy", "Green_HasNormalMap",
+            "Green_HasAmbientOcclusionMap", "Green_HasRoughnessMap", "Green_HasClearCoatNormalMap", "Green_HasAnisotropyMap", "Green_NormalScale",
+            "Green_AmbientOcclusion", "Green_Roughness", "Green_ClearCoatNormalScale", "Green_CustomClearCoatNormalUV", "Green_UVscale",
+            "Green_UVscaleClearCoatNormal", "Splatmap_UseConstant", "Splatmap_Constant", "Scuff_Enable", "Scuff_UVscale",
+            "Scuff_GlobalRoughnessIntensity", "Scuff_GlobalIntensity"] {
+            set_prop(&mut s, n, &[0.0]);
+        }
+        for n in ["Green_NormalMap", "Green_AmbientOcclusionMap", "Green_RoughnessMap", "Green_ClearCoatNormalMap", "Green_AnisotropyMap", "Scuff_Map", "SpatMap"] {
+            set_slot(&mut s, n, "");
+        }
+        s
+    }
+
+    #[test]
+    fn finish_layers_as_stock() {
+        use crate::io::material::{get_prop, get_slot};
+        let g = |s: &Msg, n: &str| get_prop(s, n, 1).unwrap()[0];
+        // leather: the grain on Green (normal, AO, roughness, coat normal), the noise scuff
+        let mut s = layered();
+        set_prop(&mut s, "Splatmap_UseConstant", &[1.0]);
+        set_prop(&mut s, "Splatmap_Constant", &[0.0, 0.0, 1.0, 0.0]);
+        finish_layers(&mut s, Surface::Leather, true);
+        assert_eq!(g(&s, "Green_Enable"), 1.0);
+        assert!(get_slot(&s, "Green_NormalMap").unwrap().ends_with("Detail_Leather_Fine_NM.texture"));
+        assert!(get_slot(&s, "Green_RoughnessMap").unwrap().ends_with("Detail_Leather_Fine_R.texture"));
+        assert_eq!((g(&s, "GreenOverrideCombine_Normal"), g(&s, "GreenOverrideMultiply_AmbientOcclusion"), g(&s, "GreenOverrideCombine_AdditiveRoughness")), (1.0, 1.0, 1.0));
+        assert_eq!((g(&s, "GreenOverrideReplace_BaseColor"), g(&s, "GreenOverrideReplace_Anisotropy")), (0.0, 0.0));
+        assert_eq!(get_prop(&s, "Green_UVscale", 2).unwrap(), vec![35.0, 35.0]);
+        // the AC1 detail's Blue weight stays
+        assert_eq!(get_prop(&s, "Splatmap_Constant", 4).unwrap(), vec![0.0, 1.0, 1.0, 0.0]);
+        assert_eq!(g(&s, "Scuff_Enable"), 1.0);
+        assert!(get_slot(&s, "Scuff_Map").unwrap().ends_with("detail_noise_R.texture"));
+        // paint: orange peel only, as clear-coat normal on its own UV; no scuff
+        let mut p = layered();
+        finish_layers(&mut p, Surface::Paint, true);
+        assert_eq!((g(&p, "Green_HasNormalMap"), g(&p, "Green_HasClearCoatNormalMap"), g(&p, "GreenOverrideCombine_Normal")), (0.0, 1.0, 0.0));
+        assert_eq!((g(&p, "Green_CustomClearCoatNormalUV"), g(&p, "Green_ClearCoatNormalScale")), (1.0, 0.02));
+        assert_eq!(get_prop(&p, "Splatmap_Constant", 4).unwrap(), vec![0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(g(&p, "Splatmap_UseConstant"), 1.0);
+        assert_eq!(g(&p, "Scuff_Enable"), 0.0);
+        // an AC1 detail present: no micro layer, the scuff still
+        let mut d = layered();
+        finish_layers(&mut d, Surface::Carbon, false);
+        assert_eq!(g(&d, "Green_Enable"), 0.0);
+        assert!(get_slot(&d, "Green_NormalMap").is_none());
+        assert!(get_slot(&d, "Scuff_Map").unwrap().ends_with("T_Scuffed_R.texture"));
+        // a template without the layers is left alone
+        let mut bare = Msg::default();
+        set_prop(&mut bare, "Base_Roughness", &[0.4]);
+        finish_layers(&mut bare, Surface::Leather, true);
+        assert!(get_prop(&bare, "Green_Enable", 1).is_none() && get_slot(&bare, "Scuff_Map").is_none());
     }
 }

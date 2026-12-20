@@ -35,7 +35,7 @@ use std::path::Path;
 
 use crate::ac1::kn5::{Kn5, Material, Mesh, Node, NodeKind, Prop, Texture};
 use crate::car::fx::{self, CspSection};
-use crate::car::materials::Finish;
+use crate::car::materials::{self, Finish};
 use crate::det::HashMap;
 
 /// Apply the CSP config of the AC1 car folder `dir` (named `folder`) to
@@ -1070,6 +1070,17 @@ fn paint_family(name: &str, tpls: &HashMap<String, Template>, depth: usize) -> O
     t.parents.iter().find_map(|p| paint_family(p, tpls, depth + 1))
 }
 
+/// The surface class (`materials::Surface::of_csp_template`) of template
+/// `name` or the nearest template it extends that has one (a car's own
+/// `[TEMPLATE: X EXTENDS Material_Leather_v2]` is leather).
+fn surface_family(name: &str, tpls: &HashMap<String, Template>, depth: usize) -> Option<materials::Surface> {
+    if let Some(s) = materials::Surface::of_csp_template(name) {
+        return Some(s);
+    }
+    let t = tpls.get(name).filter(|_| depth < 16)?;
+    t.parents.iter().find_map(|p| surface_family(p, tpls, depth + 1))
+}
+
 /// The paint finish of an expanded car-paint section: from the library
 /// template it instances (materials_carpaint.ini: `_Solid` / `_Old` solid,
 /// `_Metallic` metallic, `_Pearl` and the colour-shift ones `_Chameleon` /
@@ -1354,6 +1365,7 @@ fn expand(secs: Vec<CspSection>, dir: Option<&Path>) -> (Vec<CspSection>, Vec<St
         }
         keys.extend(extra);
         let paint_tpl = paint_family(&tpl, &tpls, 0);
+        let surf = surface_family(&tpl, &tpls, 0);
         let scope = Scope::new(&keys, &g);
         let name = keys.iter().rev().find(|(k, _)| k == "@OUTPUT").and_then(|(_, v)| scope.value(v, 0).ok()).map(|v| Val::of(v).text().trim().to_uppercase())
             .or(named).unwrap_or(tpl);
@@ -1367,6 +1379,12 @@ fn expand(secs: Vec<CspSection>, dir: Option<&Path>) -> (Vec<CspSection>, Vec<St
         let (mut sec, fam) = translate(sec, dir);
         if let Some(f) = finish {
             sec.keys.push((PAINT_FINISH.into(), f.as_str().into()));
+        }
+        // the template's surface class for the stock finishing layers
+        // (`materials::surface_of`); CSP's own detail normals
+        // (common/pbr_*.dds) are packed inside CSP and never load
+        if let Some(sf) = surf {
+            sec.keys.push(("PROP_ACECONV_SURFACE".into(), format!("{}, {}", materials::SURFACE_PROP, sf.code())));
         }
         match fams.iter_mut().find(|(f, _)| *f == fam) {
             Some(x) => x.1 += 1,
