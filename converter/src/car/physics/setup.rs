@@ -10,10 +10,13 @@
 //!   stock `.carsetuplimits` (`ENVELOPE`, measured with examples/setupenv.rs).
 //! - Ride height: the setup's `front/rear_target_height` (mm) is the ride
 //!   height at the car.ini pickup points (PICKUP_FRONT/REAR_HEIGHT below
-//!   the CoG) of the drawn AC1 model; the collar positions (mm) are the
-//!   CarData collars. Stock setups are solved from the targets: their
-//!   collars differ from CarData's (mx5_na 106 / 98 mm against 122 / 107).
-//!   AC1 ROD_LENGTH_xx ranges become a target-height range.
+//!   the CoG) over the tyres' contacts at AC1's rest (suspension.rs: the
+//!   game's setup screen measures them there and solves collars for them;
+//!   spawning uses the stored collars), per axle; the collar positions (mm)
+//!   are the CarData collars that give that rest. Stock setups are solved
+//!   from the targets: their collars differ from CarData's (mx5_na 106 / 98
+//!   mm against 122 / 107). AC1 ROD_LENGTH_xx ranges become a target-height
+//!   range.
 //! - AC1 setup.ini units (each proven on the fleet the way ROD_LENGTH was:
 //!   the physics ini default x the unit lies in MIN .. MAX):
 //!   SPRING_RATE kN/m (204 of 211 items; EVO wheel_rate N/m), ROD_LENGTH

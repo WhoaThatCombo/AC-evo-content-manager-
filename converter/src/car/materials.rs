@@ -277,8 +277,13 @@ pub fn kind_of(m: &Material, node: &str, under_wheel: bool, blur: bool, cockpit:
         if cockpit && !window {
             return Kind::GaugeGlass;
         }
-        // a clear lens over a lamp (stock EXT_LIGHTS_GLASS*), not a window
-        if !cockpit && !window && re(r"(light|lamp|lght|indicator|blinker|brake|head|tail|fog|reverse|lens|signal|turn|beam|fanal|faro|luce|feu|clign|bulb|reflector)").is_match(&both) {
+        // a clear lens over a lamp (stock EXT_LIGHTS_GLASS*), not a window;
+        // when the mesh's own name says glass and nothing lamp-like, the
+        // mesh decides: ks_porsche_991_turbo_s shares EXT_Glass_light_EXT
+        // between its bumper lamp lenses and GEO_Rear_Glass, the rear window
+        let lampy = re(r"(light|lamp|lght|indicator|blinker|brake|head|tail|fog|reverse|lens|signal|turn|beam|fanal|faro|luce|feu|clign|bulb|reflector)");
+        let node_window = re(r"(glass|vetro|cristal)").is_match(&node_l) && !lampy.is_match(&node_l) && re(r"(rear|back|side|front_glass|^geo_glass|quarter)").is_match(&node_l);
+        if !cockpit && !window && !node_window && lampy.is_match(&both) {
             return Kind::LampGlass;
         }
         return Kind::Glass;
@@ -1974,6 +1979,11 @@ mod tests {
         let mut lens = mat("EXT_headlight_glass", "ksCarPaintSimple");
         lens.blend_mode = 1;
         assert_eq!(kind_of(&lens, "lights", false, false, false, &h), Kind::LampGlass);
+        // a window sharing a lamp-lens material keeps being a window
+        let mut shared = mat("EXT_Glass_light_EXT", "ksPerPixelNM");
+        shared.blend_mode = 1;
+        assert_eq!(kind_of(&shared, "GEO_Rear_Glass", false, false, false, &h), Kind::Glass);
+        assert_eq!(kind_of(&shared, "GEO_Front_Bumper_Glass", false, false, false, &h), Kind::LampGlass);
         // not the rim blur on that shader, nor decals printed on glass
         let mut blur = mat("EXT_Rim_blur__rim_blur_D", "ksCarPaintSimple");
         blur.blend_mode = 1;

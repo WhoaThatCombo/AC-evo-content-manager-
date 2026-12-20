@@ -17,24 +17,38 @@
 //!   / 50000 -> 300 / 500), so Force = BUMP_STOP_RATE x 0.01 with the stock
 //!   Reference 0.01 and Gamma 1.5. Damping (6) is written only when the
 //!   template car's stop has it, at the stock median (`BUMP_DAMPING_*`).
-//! - Ride height (OURS): with a collar position c the coilover rests at
-//!   x = sag - c (compression from the design position), sag the static
-//!   wheel load over the wheel rate. Over the stock fleet the body's offset
-//!   from its design pose follows sag - c within about +-3 cm. The converted
-//!   car must rest where the AC1 model is drawn: wheel centre at
-//!   `wheel_centres.y - cog.y` from the CoG, minus the tyre's static
-//!   deflection, so x = that - BASEY - deflection and c = sag - x. The setup
-//!   additionally carries the ride height at the pickup points as the target
-//!   (setup.rs), which is what the game's setup solves collars from.
-//! - Travel (OURS): bump / droop room at rest = AC1's (BUMPSTOP_UP - x_ac1,
-//!   BUMPSTOP_DN + x_ac1, x_ac1 = sag - ROD_LENGTH), capped at 0.09 / 0.05 m (stock p90 / p50),
-//!   at least |x| + 1.5 cm so
-//!   the rest pose is inside the stops whether the game measures the
-//!   ranges from rest or from the design position.
+//! - Ride height: the converted car rests where AC1's physics rests it,
+//!   not where the AC1 model is drawn. EVO's coilover pushes
+//!   (kp c + k) c with c = travel + collar, the travel measured from the
+//!   design position (a strut's along the strut), as AC1's with c = travel
+//!   + ROD_LENGTH. align.rs solves AC1's rest (hub height y over design:
+//!   springs, packers, bump stops, heave springs, fuel in the load) for DWB
+//!   / STRUT on the hard points and AXLE / ML with the spring on the hub
+//!   height; the collar is the one that holds the same load at that travel
+//!   (`collar_for`: sag - y on a wishbone). Other TYPEs (CSP's COSMIC) and a
+//!   rest that does not solve keep the drawn pose (wheel centre at
+//!   `wheel_centres.y - cog.y` from the CoG less the tyre's deflection).
+//!   Why not the drawn pose: neither game draws its body at the model's
+//!   pose. AC1 draws body and wheels where the physics puts them; the stock
+//!   EVO cars rest below their own drawn pose (setup target heights vs the
+//!   WHEEL_xx binds touching the ground: 132 of 150 stock axles lower,
+//!   median -25 mm, mx5_na -39 / -43 mm; examples/ridetwins.rs), and the
+//!   game spawns on the stored collars. AC1 models are often drawn at droop:
+//!   ks_mazda_miata's AC1 rest is 30 / 35 mm lower than its model (the same
+//!   size as Kunos' own mx5_na), ks_lamborghini_countach's front 33 mm,
+//!   ks_ferrari_f2004's front 26 mm.
+//!   The body mesh stays on the CoG (`bodyMeshOffset` = GRAPHICS_OFFSET), so
+//!   it sits over the wheels as AC1 shows it.
+//! - Travel (OURS): bump / droop room at rest = AC1's (BUMPSTOP_UP - y,
+//!   BUMPSTOP_DN + y), capped at 0.09 / 0.05 m (stock p90 / p50), at least
+//!   |x| + 1.5 cm (x the coilover's rest travel) so the rest pose is inside
+//!   the stops whether the game measures the ranges from rest or from the
+//!   design position.
 //! - Alignment (align.rs): AC1's camber / toe at its own rest become the
 //!   setup's targets; the basic data's static camber / toe_out_linear (and
-//!   the setup's) are what gives them at the converted car's rest, with
-//!   EVO's toe sign. The front's top point z is also the setup's caster.
+//!   the setup's) are what gives them at the converted car's rest (the same
+//!   rest now, so AC1's STATIC_CAMBER / TOE_OUT carry over), with EVO's toe
+//!   sign. The front's top point z is also the setup's caster.
 
 use anyhow::Result;
 
@@ -86,6 +100,22 @@ fn ac1_springs(si: &Ini, sec: &str, a: &Axle, heave_ok: bool) -> Ac1Springs {
         bump_dn: -n(sec, "BUMPSTOP_DN"),
         heave,
     }
+}
+
+/// The collar (m) at which EVO's coilover holds the spring force `f` (N,
+/// along its own travel measure) at travel `t`: its spring pushes
+/// (kp c + k) c with c = t + collar (as AC1's with c = t + ROD_LENGTH).
+pub fn collar_for(k: f64, kp: f64, f: f64, t: f64) -> f64 {
+    let c = if kp > 0.0 { (-k + (k * k + 4.0 * kp * f).sqrt()) / (2.0 * kp) } else { f / k.max(1.0) };
+    c - t
+}
+
+/// The ride height (mm) of a pickup point (`pickup` m below the CoG) over
+/// the tyres' contacts with the hub `y` m above its design height
+/// (`base_y` from the CoG) and the tyre (radius) squashed `tdef` m: what
+/// the game measures for the setup's target heights.
+pub fn ride_mm(radius: f64, tdef: f64, base_y: f64, y: f64, pickup: f64) -> f64 {
+    (radius - tdef - (base_y + y) + pickup) * 1000.0
 }
 
 /// The front's top point z the setup's caster carries: the double
@@ -158,7 +188,6 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         let k = ax.spring;
         let load = m * G * share[a] / 2.0;
         let sag = (load - ax.hub_mass * G).max(load * 0.5) / k;
-        let x_ac1 = sag - ax.rod_length;
         let by = ax.base_y;
         base_y[a] = by;
         track[a] = ax.track;
@@ -167,10 +196,29 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         let wy: Vec<f64> = cs.iter().filter_map(|k| c.frame.wheel_centres.get(*k)).map(|p| p[1]).collect();
         let w_vis = if wy.is_empty() { by } else { wy.iter().sum::<f64>() / wy.len() as f64 } - cog[1];
         let tdef = load / c.d.tyre_rate[a].max(1e5);
-        let x = w_vis - by - tdef;
-        let collar = sag - x;
-        let up = (ax.bump_stop_up - x_ac1).clamp(0.01, BUMP_MAX).max(x.abs() + 0.015);
-        let dn = (ax.bump_stop_down + x_ac1).clamp(0.01, DROOP_MAX).max(x.abs() + 0.015);
+        let radius = Some(c.d.tyre_radius[a]).filter(|r| *r > 0.05).unwrap_or(c.frame.tyres[a].radius);
+        // AC1's rest (hub height over design): its springs, packers, stops
+        // and heave spring against the static load (AC1 runs DWB / STRUT on
+        // these points, AXLE / ML with the spring on the hub height; other
+        // TYPEs, e.g. CSP's COSMIC, rest on their own model: the drawn pose)
+        let ac1_kin = matches!(ax.kind.as_str(), "DWB" | "STRUT");
+        let kin = Kin::new(&ax.geometry, ax.rim_offset).filter(|_| ac1_kin);
+        let springs = ac1_springs(&si, sec, ax, all_dwb);
+        let rack = -ax.toe_out;
+        let solved = match (&kin, ax.kind.as_str()) {
+            (Some(kn), _) => align::ac1_rest(Some(kn), &springs, sag * k, rack),
+            (None, "AXLE" | "ML") => align::ac1_rest(None, &springs, sag * k, rack),
+            _ => None,
+        };
+        let drawn = w_vis - by - tdef;
+        let y = solved.unwrap_or(drawn);
+        // the coilover's own travel (a strut's along the strut) and the
+        // collar that carries the load there: (kp c + k) c = load / ratio
+        let (t, mr) = align::spring_at(kin.as_ref(), y, rack, &mut [0.0; 6]).filter(|v| v.1 > 0.2).unwrap_or((y, 1.0));
+        let collar = collar_for(k, ax.progressive.unwrap_or(0.0), sag * k / mr, t);
+        let x = t;
+        let up = (ax.bump_stop_up - y).clamp(0.01, BUMP_MAX).max(x.abs() + 0.015);
+        let dn = (ax.bump_stop_down + y).clamp(0.01, DROOP_MAX).max(x.abs() + 0.015);
         c.d.spring[a] = k;
         c.d.sag[a] = sag;
         c.d.rest_x[a] = x;
@@ -178,7 +226,15 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         c.d.bump_up[a] = up;
         c.d.bump_dn[a] = dn;
         let pickup = ci.num("RIDE", if a == 0 { "PICKUP_FRONT_HEIGHT" } else { "PICKUP_REAR_HEIGHT" }).unwrap_or(-0.3);
-        c.d.target_height_mm[a] = ((cog[1] + pickup) * 1000.0).round();
+        let ride = |y: f64| ride_mm(radius, tdef, by, y, pickup);
+        c.d.target_height_mm[a] = ride(y).round();
+        match solved {
+            Some(_) => c.note(format!(
+                "physics: {sec} ride height at rest: AC1's {:.0} mm at the pickups ({:+.1} mm travel); the drawn model's {:.0} mm ({:+.1} mm)",
+                ride(y), y * 1000.0, ride(drawn), drawn * 1000.0
+            )),
+            None => c.note(format!("physics: {sec} {} rest not solved: ride height {:.0} mm at the pickups as the model is drawn", ax.kind, ride(drawn))),
+        }
         // CoiloverData
         let mut co = c.cd.sub(2).and_then(|x| x.sub(if a == 0 { 8 } else { 9 })).unwrap_or_default();
         f(&mut co, 1, k);
@@ -217,14 +273,9 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         co.remove(8);
         co.fields.sort_by_key(|x| x.num);
         coil.push(co);
-        // alignment: AC1's at its rest, carried to ours
-        // (AC1 runs DWB / STRUT on these points; other TYPEs, e.g. CSP's
-        // COSMIC, rest on their own model)
-        let ac1_kin = matches!(ax.kind.as_str(), "DWB" | "STRUT");
-        let al = Kin::new(&ax.geometry, ax.rim_offset).filter(|_| ac1_kin).and_then(|kin| {
-            let y_ac1 = align::ac1_rest(&kin, &ac1_springs(&si, sec, ax, all_dwb), sag * k, -ax.toe_out).unwrap_or(x_ac1);
-            align::carry(&kin, ax.static_camber_deg, ax.toe_out, y_ac1, x)
-        });
+        // alignment: AC1's at its rest, carried to ours (the same rest
+        // unless AC1's did not solve: AC1's linear one, sag - ROD_LENGTH)
+        let al = kin.as_ref().and_then(|kn| align::carry(kn, ax.static_camber_deg, ax.toe_out, solved.unwrap_or(sag - ax.rod_length), y));
         c.d.align[a] = al;
         match al {
             Some(l) => c.note(format!(
@@ -267,4 +318,75 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     sp.remove(60);
     sp.remove(61);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AC1 ks_mazda_miata (suspensions.ini, car.ini, tyres.ini): AC1's own
+    /// rest is 6.3 mm into droop at the front (sag 129 mm < ROD_LENGTH
+    /// 135 mm) and 0.6 mm into bump at the rear, the pickups 144 / 148 mm
+    /// over the contacts with the converted car's tyres; the drawn model
+    /// (35.7 / 34.8 mm into droop) had them 30 / 35 mm higher. The collars
+    /// then reproduce that rest in EVO's coilover.
+    #[test]
+    fn miata_rest_ride() {
+        let front = Geometry::DoubleWishbone([
+            [0.39155, 0.08791, 0.09822], [0.40073, 0.06834, -0.11636], [0.43256, -0.09858, -0.01857], [0.43256, -0.09858, -0.35385],
+            [0.12921, 0.12008, -0.01286], [0.08764, -0.09195, 0.00361], [0.43253, -0.083015, 0.11588], [0.07407, -0.07123, 0.10616],
+        ]);
+        let rear = Geometry::DoubleWishbone([
+            [0.364486, 0.113219, 0.122937], [0.364486, 0.113219, -0.049422], [0.499486, -0.068281, 0.160305], [0.499486, -0.068281, -0.160159],
+            [0.151872, 0.120070, 0.036855], [0.136869, -0.099061, 0.0], [0.499486, -0.068281, -0.160159], [0.136869, -0.098061, -0.160159],
+        ]);
+        // 1080 kg + 24 l, CG_LOCATION 0.515, HUB_MASS 29.5 / 28
+        let m = 1080.0 + 24.0 * crate::car::physics::KG_PER_LITRE;
+        // (geometry, share, hub mass, k, ROD_LENGTH, BUMPSTOP_UP / DN, TOE_OUT, PICKUP, rest mm, ride mm)
+        for (g, share, hub, k, rod, up, dn, toe, pickup, y_mm, ride) in [
+            (front, 0.515, 29.5, 19300.0, 0.135, 0.06, 0.105, -0.00009, -0.30, -6.3, 144.0),
+            (rear, 0.485, 28.0, 17900.0, 0.130, 0.07, 0.165, 0.00007, -0.29, 0.6, 148.0),
+        ] {
+            let load = m * G * share / 2.0;
+            let sag = (load - hub * G).max(load * 0.5) / k;
+            let s = Ac1Springs { k, rod, packer_range: 0.28, bump_rate: 35000.0, bump_up: up, bump_dn: -dn, ..Default::default() };
+            let kin = Kin::new(&g, 0.045).unwrap();
+            let y = align::ac1_rest(Some(&kin), &s, sag * k, -toe).unwrap();
+            assert!((y * 1000.0 - y_mm).abs() < 0.1, "rest {} for {y_mm}", y * 1000.0);
+            // the converted car's tyre: radius 0.2888, the template's 254200 N/m
+            let r = ride_mm(0.2888, load / 254200.0, -0.16, y, pickup);
+            assert!((r - ride).abs() < 1.0, "ride {r} for {ride}");
+            // a wishbone's spring is the hub height: EVO's coilover holds
+            // the load at the same travel with the collar sag - y
+            let (t, mr) = align::spring_at(Some(&kin), y, -toe, &mut [0.0; 6]).unwrap();
+            assert_eq!((t, mr), (y, 1.0));
+            let c = collar_for(k, 0.0, sag * k, t);
+            assert!((c - (sag - y)).abs() < 1e-12 && (k * (t + c) - sag * k).abs() < 1e-6);
+        }
+    }
+
+    /// AC1 ks_toyota_ae86's front strut at its rest (44.3 mm, align.rs):
+    /// the coilover travel is the strut's shortening, and the collar holds
+    /// the load through the strut's motion ratio; with a progressive rate
+    /// the quadratic is solved, not the linear sag.
+    #[test]
+    fn ae86_strut_collar() {
+        let g = Geometry::Strut([
+            [0.177, 0.5262, -0.018], [0.135, -0.1238, 0.01125], [0.440, -0.0688, 0.425], [0.440, -0.0688, 0.0],
+            [0.135, -0.1238, 0.01125], [0.440, -0.0688, -0.100], [0.135, -0.1238, -0.100],
+        ]);
+        let kin = Kin::new(&g, 0.098).unwrap();
+        let s = Ac1Springs { k: 18000.0, rod: 0.08, packer_range: 0.18, bump_rate: 30000.0, bump_up: 0.1, bump_dn: -0.045, ..Default::default() };
+        let load = 2194.27;
+        let y = align::ac1_rest(Some(&kin), &s, load, -0.0001).unwrap();
+        let (t, mr) = align::spring_at(Some(&kin), y, -0.0001, &mut [0.0; 6]).unwrap();
+        assert!(t < y && mr > 0.9 && mr < 1.0, "t {t} mr {mr}");
+        // AC1's own collar is ROD_LENGTH: the same balance
+        let c = collar_for(18000.0, 0.0, load / mr, t);
+        assert!((c - 0.08).abs() < 1e-6, "{c}");
+        // progressive: (kp c + k) c = f at c = t + collar
+        let c = collar_for(18000.0, 50000.0, load / mr, t);
+        let cc = t + c;
+        assert!(((50000.0 * cc + 18000.0) * cc - load / mr).abs() < 1e-6);
+    }
 }

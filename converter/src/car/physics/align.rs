@@ -292,28 +292,34 @@ impl Ac1Springs {
     }
 }
 
+/// The spring's travel (its own measure, m) and motion ratio dt / dy with
+/// the hub `y` above design: a strut's shortening along the strut, else
+/// the hub height itself (ratio 1; also with no linkage, an AC1 [AXLE] or
+/// multi-link whose spring sits on the hub height).
+pub fn spring_at(kin: Option<&Kin>, y: f64, rack: f64, u: &mut [f64; 6]) -> Option<(f64, f64)> {
+    let Some(kin) = kin.filter(|k| k.slider.is_some()) else { return Some((y, 1.0)) };
+    let h = 1e-4;
+    let mut t = [0.0; 3];
+    for (k, dy) in [-h, 0.0, h].into_iter().enumerate() {
+        let mut v = *u;
+        let p = kin.pose(y + dy, rack, &mut v)?;
+        t[k] = kin.spring_travel(&p, y + dy);
+        if dy == 0.0 {
+            *u = v;
+        }
+    }
+    Some((t[1], (t[2] - t[0]) / (2.0 * h)))
+}
+
 /// AC1's rest: the hub height over design (m) where the springs carry
 /// `load` (N, the corner's static spring load): the nearest such height to
 /// the design point; None when none within 0.2 m (that the linkage reaches)
-/// does.
-pub fn ac1_rest(kin: &Kin, s: &Ac1Springs, load: f64, rack: f64) -> Option<f64> {
+/// does. Without a linkage the spring is on the hub height.
+pub fn ac1_rest(kin: Option<&Kin>, s: &Ac1Springs, load: f64, rack: f64) -> Option<f64> {
     // the springs' force less the load at hub height y (u: the pose guess)
     let excess = |y: f64, u: &mut [f64; 6]| -> Option<f64> {
-        if kin.slider.is_none() {
-            // a wishbone's spring is the hub height itself
-            return Some(s.force(y, y, 1.0) - load);
-        }
-        let h = 1e-4;
-        let mut t = [0.0; 3];
-        for (k, dy) in [-h, 0.0, h].into_iter().enumerate() {
-            let mut v = *u;
-            let p = kin.pose(y + dy, rack, &mut v)?;
-            t[k] = kin.spring_travel(&p, y + dy);
-            if dy == 0.0 {
-                *u = v;
-            }
-        }
-        Some(s.force(y, t[1], (t[2] - t[0]) / (2.0 * h)) - load)
+        let (t, mr) = spring_at(kin, y, rack, u)?;
+        Some(s.force(y, t, mr) - load)
     };
     // walk from the design point toward the load in 5 mm steps to the first
     // sign change (far out a strut's arm can fold over and the force turn
@@ -490,7 +496,7 @@ mod tests {
         // k 18000, ROD_LENGTH 0.08, PACKER_RANGE 0.18, BUMP_STOP_RATE 30000, BUMPSTOP_UP / DN 0.1 / 0.045
         let s = Ac1Springs { k: 18000.0, rod: 0.08, packer_range: 0.18, bump_rate: 30000.0, bump_up: 0.1, bump_dn: -0.045, ..Default::default() };
         // the spring load: (995 kg + 30 l of fuel) x 0.53 / 2 less the 46 kg hub
-        let y = ac1_rest(&k, &s, 2194.27, -0.0001).unwrap();
+        let y = ac1_rest(Some(&k), &s, 2194.27, -0.0001).unwrap();
         assert!(close(y, 0.0443, 0.0005), "{y}");
         let p = k.pose(y, -0.0001, &mut [0.0; 6]).unwrap();
         let t = k.spring_travel(&p, y);
