@@ -9,7 +9,7 @@ use crate::ac1::car::Car;
 use crate::ac1::ini::{self, Ini};
 use crate::ac1::tyre::Ac1Tyre;
 use crate::car::frame::Frame;
-use crate::car::physics::{ac1_v3, G, KG_PER_LITRE};
+use crate::car::physics::{ac1_v3, G};
 
 /// AC1 rims are one inch over nominal (tyres.ini: "use 1 inch more than
 /// nominal"); EVO stores the nominal rim (14" = 0.1778).
@@ -153,7 +153,7 @@ pub fn read(car: &Car, frame: &Frame) -> SourceCar {
     let max_fuel = ci.num("FUEL", "MAX_FUEL").filter(|v| *v > 0.0).unwrap_or(fuel.max(50.0));
     let cg_front = s.num("BASIC", "CG_LOCATION").filter(|v| *v > 0.05 && *v < 0.95).unwrap_or(0.5);
     let wheelbase = s.num("BASIC", "WHEELBASE").or(frame.wheelbase()).unwrap_or(2.5);
-    let fuel_kg = fuel.min(max_fuel) * KG_PER_LITRE;
+    let fuel_kg = fuel.min(max_fuel) * crate::car::physics::chassis::kg_per_litre(ci);
     let ms = mass + fuel_kg;
     let fz = [ms * G * cg_front / 2.0, ms * G * (1.0 - cg_front) / 2.0];
     let t = car.ini("tyres.ini");

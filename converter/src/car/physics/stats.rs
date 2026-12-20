@@ -21,7 +21,7 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
     d.mass = rf(&gen, 1).unwrap_or(1200.0);
     d.fuel = rf(&gen, 5).unwrap_or(30.0);
     d.max_fuel = rf(&gen, 6).unwrap_or(d.fuel);
-    d.mass_static = d.mass + d.fuel * KG_PER_LITRE;
+    d.mass_static = d.mass + d.fuel * rf(&gen, 8).filter(|v| *v > 0.0).unwrap_or(KG_PER_LITRE);
     let s = cd.sub(2).unwrap_or_default();
     d.wheelbase = rf(&s, 2).unwrap_or(2.5);
     d.cg_front = rf(&s, 3).unwrap_or(0.5);

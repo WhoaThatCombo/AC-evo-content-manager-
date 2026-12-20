@@ -8,6 +8,29 @@
 //! (mx5_na: (0, -0.5, -0.08) against AC1 (0, -0.47, -0.075)), i.e. the
 //! mesh origin relative to the physics CoG. Controls are car.ini [CONTROLS].
 //!
+//! Mass and inertia. Both games build the body the same way (AC1
+//! `Car::initCarData` / `Car::updateBodyMass`, rustyAC chassis.rs; the
+//! game's body init, "LOCAL INERTIA", and its once-a-second body update
+//! 0x14223b220 in the 2026-09-07 build): ODE `dMassSetBoxTotal(body mass,
+//! box x, y, z)` with body mass = total mass - the four suspensions'
+//! masses + ballast (the game's 0x14221f460), and the fuel a separate
+//! 0.5 m box of fuel x kg/l fixed at the tank position. So `totalMass` is
+//! TOTALMASS (driver in, fuel out), `body_box_sizes` is [BASIC] INERTIA and
+//! `tankPosition` is [FUELTANK] POSITION, all unchanged: the same box with
+//! the same body mass is the same tensor. The box was clamped to the stock
+//! range (71 cars, x 1.5 .. 2.06, y 0.55 .. 1.46, z 3.0 .. 5.0): 83 of the
+//! 397 fleet cars moved, the Maserati 250F's roll inertia +76 %, the
+//! traffic sedans' yaw -47 %. The game reads the box for nothing else, and
+//! the twins carry it unchanged (f2004 1.8 / 0.55 / 3.6) or re-tuned with
+//! no common scale (mx5_na x 1.66 -> 1.8, y 1.13 -> 0.8; 288 gto yaw +36 %,
+//! ae86 -27 %), so AC1's box goes as it is and only a note marks one
+//! outside the stock range. [EXPLICIT_INERTIA] INERTIA (no fleet car; AC1
+//! reads no box then, and CSP sets the tensor diagonal) becomes the box
+//! with that tensor at the game's body mass. A missing [FUELTANK] POSITION
+//! is the CoG, as AC1 reads it (0, 0, 0). Fuel weighs [FUEL_EXT]
+//! KG_PER_LITER when the car has one (r18 0.832, alpine a424 0.78), else
+//! the stock 0.755 (every twin; AC1's own default is 0.74).
+//!
 //! Brakes. Both games put the pedal's torque the same way: each front
 //! wheel gets total x front share, each rear wheel total x (1 - share),
 //! and the handbrake torque goes to each rear wheel, the wheel taking the
@@ -61,13 +84,47 @@ use anyhow::Result;
 
 use super::pbx::{self, at, f};
 use super::{ac1_v3, Ctx, KG_PER_LITRE};
+use crate::ac1::ini::Ini;
 use crate::io::pb::{Msg, Val};
 
-/// Stock ranges (71 cars) the converter clamps to; outside them a note says so.
-const BOX_X: (f64, f64) = (1.5, 2.06);
-const BOX_Y: (f64, f64) = (0.55, 1.46);
-const BOX_Z: (f64, f64) = (3.0, 5.0);
+/// The stock body boxes (71 cars), x / y / z: a box outside them is kept
+/// (module docs) and noted.
+pub const BOX_STOCK: [(f64, f64); 3] = [(1.5, 2.06), (0.55, 1.46), (3.0, 5.0)];
+/// The converter's box when the car has no usable one.
+const BOX_DEFAULT: [f64; 3] = [1.8, 1.2, 4.2];
+/// Stock range the converter clamps to; outside it a note says so.
 const FF_MULT: (f64, f64) = (0.7, 5.5);
+
+/// Fuel density (kg/l): car.ini [FUEL_EXT] KG_PER_LITER, else the stock
+/// 0.755 (module docs).
+pub fn kg_per_litre(ci: &Ini) -> f64 {
+    ci.num("FUEL_EXT", "KG_PER_LITER").filter(|v| *v > 0.3 && *v < 1.5).unwrap_or(KG_PER_LITRE)
+}
+
+/// The box of an inertia tensor (diagonal, kg m^2) at a body mass: ODE's
+/// Ixx = m/12 (y^2 + z^2) etc. solved for the sides. None when the tensor
+/// is no box's (a side would be imaginary).
+pub fn explicit_box(i: [f64; 3], body_mass: f64) -> Option<[f64; 3]> {
+    let sq = |a: f64, b: f64, c: f64| 6.0 * (a + b - c) / body_mass;
+    let s = [sq(i[1], i[2], i[0]), sq(i[0], i[2], i[1]), sq(i[0], i[1], i[2])];
+    (body_mass > 0.0 && s.iter().all(|v| v.is_finite() && *v > 0.0)).then(|| s.map(f64::sqrt))
+}
+
+/// `body_box_sizes` from car.ini: [EXPLICIT_INERTIA] INERTIA as a box at
+/// `body_mass` (AC1 then reads no [BASIC] INERTIA), else [BASIC] INERTIA
+/// unchanged. The string says where it came from (None: the default).
+pub fn body_box(ci: &Ini, body_mass: f64) -> ([f64; 3], Option<&'static str>) {
+    if ci.has("EXPLICIT_INERTIA") {
+        if let Some(b) = ac1_v3(ci, "EXPLICIT_INERTIA", "INERTIA").and_then(|i| explicit_box(i, body_mass)) {
+            return (b, Some("[EXPLICIT_INERTIA]"));
+        }
+        return (BOX_DEFAULT, None);
+    }
+    match ac1_v3(ci, "BASIC", "INERTIA").filter(|b| b.iter().all(|v| v.is_finite() && *v > 0.0)) {
+        Some(b) => (b, Some("INERTIA")),
+        None => (BOX_DEFAULT, None),
+    }
+}
 
 pub fn clamp_note(c: &mut Ctx, what: &str, v: f64, r: (f64, f64)) -> f64 {
     let o = v.clamp(r.0, r.1);
@@ -84,22 +141,34 @@ pub fn general(c: &mut Ctx) -> Result<()> {
     let max_fuel = ci.num("FUEL", "MAX_FUEL").filter(|v| *v > 0.0).unwrap_or(fuel.max(50.0));
     let cg = c.ini("suspensions.ini").num("BASIC", "CG_LOCATION").filter(|v| *v > 0.05 && *v < 0.95).unwrap_or(0.5);
     let wb = c.ini("suspensions.ini").num("BASIC", "WHEELBASE").or(c.frame.wheelbase()).unwrap_or(2.5);
+    let kgl = kg_per_litre(&ci);
     c.d.mass = mass;
     c.d.fuel = fuel.min(max_fuel);
     c.d.max_fuel = max_fuel;
-    c.d.mass_static = mass + c.d.fuel * KG_PER_LITRE;
+    c.d.mass_static = mass + c.d.fuel * kgl;
     c.d.cg_front = cg;
     c.d.wheelbase = wb;
-    let inertia = ac1_v3(&ci, "BASIC", "INERTIA").unwrap_or([1.8, 1.2, 4.2]);
-    let bx = [clamp_note(c, "body box x (car.ini INERTIA)", inertia[0], BOX_X), clamp_note(c, "body box y", inertia[1], BOX_Y), clamp_note(c, "body box z", inertia[2], BOX_Z)];
-    let tank = ac1_v3(&ci, "FUELTANK", "POSITION").unwrap_or([0.0, -0.1, -1.0]);
+    // the body mass: the total less the four suspensions (AC1: each hub, a
+    // live axle half its mass per side)
+    let hubs: f64 = c.src.axles.iter().map(|a| if matches!(a.geometry, crate::source::Geometry::Axle { .. }) { a.hub_mass } else { 2.0 * a.hub_mass }).sum();
+    let (bx, from) = body_box(&ci, mass - hubs);
+    match from {
+        None => c.note(format!("physics: no usable car.ini INERTIA; body box {:.2} x {:.2} x {:.2} m", bx[0], bx[1], bx[2])),
+        Some(src) => {
+            let out: Vec<String> = (0..3).filter(|k| bx[*k] < BOX_STOCK[*k].0 || bx[*k] > BOX_STOCK[*k].1).map(|k| format!("{} {:.3}", ["x", "y", "z"][k], bx[k])).collect();
+            if !out.is_empty() {
+                c.note(format!("physics: body box ({src}) {} outside the stock range; kept as AC1 has it", out.join(", ")));
+            }
+        }
+    }
+    let tank = ac1_v3(&ci, "FUELTANK", "POSITION").unwrap_or([0.0; 3]);
     let cog = c.frame.cog;
     let g = at(&mut c.cd, &[1])?;
     f(g, 1, mass);
     pbx::set_v3(g, 4, tank);
     f(g, 5, c.d.fuel);
     f(g, 6, max_fuel);
-    f(g, 8, KG_PER_LITRE);
+    f(g, 8, kgl);
     pbx::set_v3(g, 9, bx);
     f(g, 10, ci.num("RIDE", "PICKUP_FRONT_HEIGHT").unwrap_or(-0.3));
     f(g, 11, ci.num("RIDE", "PICKUP_REAR_HEIGHT").unwrap_or(-0.3));
@@ -394,6 +463,51 @@ mod tests {
         assert!(m.str(12).is_some_and(|p| p.ends_with("temps_front_perf.curve")));
         assert_eq!(ROAD_DISC.iter().find(|x| x.0 == 1).map(|x| x.1), Some(1.3));
         assert!(disc_record(None).str(12).is_none());
+    }
+
+    #[test]
+    fn body_box_is_ac1s() {
+        // ks_mazda_miata: INERTIA 1.66,1.13,3.52, carried as it is (the game
+        // builds the same box tensor at the same body mass)
+        let miata = parse("[BASIC]\nTOTALMASS=1080\nINERTIA=1.66,1.13,3.52\n[FUEL]\nFUEL=24\nMAX_FUEL=48\n[FUELTANK]\nPOSITION=0,0.08,-1.00\n");
+        assert_eq!(body_box(&miata, 1080.0 - 2.0 * (29.5 + 28.0)), ([1.66, 1.13, 3.52], Some("INERTIA")));
+        assert_eq!(kg_per_litre(&miata), KG_PER_LITRE);
+        // ks_maserati_250f_12cyl 1.0,0.8,3.85 and ks_abarth_595ss
+        // 1.0,1.3,2.8 were clamped to x 1.5 (roll +76 % / +46 %),
+        // nohesi_traffic_toyota_camry 2.4,1.8,7.0 to 2.06,1.46,5.0 (yaw -47 %)
+        for b in [[1.0, 0.8, 3.85], [1.0, 1.3, 2.8], [2.4, 1.8, 7.0]] {
+            let ci = parse(&format!("[BASIC]\nINERTIA={},{},{}\n", b[0], b[1], b[2]));
+            assert_eq!(body_box(&ci, 900.0).0, b);
+        }
+        // the stock range is still what the note reads
+        assert!(1.0 < BOX_STOCK[0].0 && 7.0 > BOX_STOCK[2].1);
+        // no usable box: the default
+        assert_eq!(body_box(&parse("[BASIC]\nINERTIA=0,0,0\n"), 900.0).1, None);
+    }
+
+    #[test]
+    fn explicit_inertia_becomes_its_box() {
+        // the miata's box at its body mass (1080 - 2 x (29.5 + 28) = 965 kg)
+        // as AC1 [EXPLICIT_INERTIA] (CSP: the tensor diagonal) comes back as
+        // the same box; [BASIC] INERTIA is then not read
+        let (m, b) = (965.0, [1.66f64, 1.13, 3.52]);
+        let i = [m / 12.0 * (b[1] * b[1] + b[2] * b[2]), m / 12.0 * (b[0] * b[0] + b[2] * b[2]), m / 12.0 * (b[0] * b[0] + b[1] * b[1])];
+        let ci = parse(&format!("[BASIC]\nINERTIA=1.8,1.2,4.2\n[EXPLICIT_INERTIA]\nINERTIA={},{},{}\n", i[0], i[1], i[2]));
+        let (got, from) = body_box(&ci, m);
+        assert_eq!(from, Some("[EXPLICIT_INERTIA]"));
+        for k in 0..3 {
+            assert!((got[k] - b[k]).abs() < 1e-9, "{got:?}");
+        }
+        // a tensor no box has (Izz > Ixx + Iyy)
+        assert!(explicit_box([100.0, 100.0, 300.0], m).is_none());
+    }
+
+    #[test]
+    fn fuel_density_from_fuel_ext() {
+        // ks_audi_r18_etron_quattro (diesel) and yzd_alpine_a424
+        assert_eq!(kg_per_litre(&parse("[FUEL_EXT]\nKG_PER_LITER=0.832\n")), 0.832);
+        assert_eq!(kg_per_litre(&parse("[FUEL]\nFUEL=30\n[FUEL_EXT]\nKG_PER_LITER=0.78\n")), 0.78);
+        assert_eq!(kg_per_litre(&parse("[FUEL]\nFUEL=30\n")), 0.755);
     }
 
     #[test]
