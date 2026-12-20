@@ -441,7 +441,11 @@ pub fn convert(o: &Opts) -> Result<Report> {
     tex.default_skin = car.skins.first().cloned();
     let default_skin = car.skins.first().map(|s| (s.as_str(), car.skin_dir(s)));
     let author = body::Author { files: car.lods.iter().map(|l| l.file.clone()).collect(), hints: &hints, anim: Some(&anim) };
-    let written = body::write(&mut files, &id, &stem, &k, &insts, &frame, &plan, &mut tex, &templates, game.as_ref(), default_skin.clone(), &author)?;
+    // each livery's paint finish (CSP car-paint templates, AC1's paint, the skin names)
+    let paint_mats: Vec<usize> = plan.sections.iter().filter(|s| s.kind == materials::Kind::Paint).map(|s| s.material).collect();
+    let finishes = skins::Finishes::decide(&car, &k, &paint_mats, &tex);
+    notes.extend(finishes.notes.iter().cloned());
+    let written = body::write(&mut files, &id, &stem, &k, &insts, &frame, &plan, &mut tex, &templates, game.as_ref(), default_skin.clone(), &author, &finishes)?;
     notes.extend(written.notes.iter().cloned());
     let wheels = wheels::write(&mut files, &id, &stem, &k, &insts, &plan.wheel_parts, &frame, &hints, &mut tex, &templates, default_skin.clone(), game.as_ref())?;
     notes.extend(wheels.notes.iter().cloned());
@@ -459,7 +463,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
         materials::copy_wear(&mut pt, ours.as_ref());
         pt
     });
-    let sk = skins::write(&mut files, &ident, &car, &k, &secs, &mut tex, &templates, paint_tmpl)?;
+    let sk = skins::write(&mut files, &ident, &car, &k, &secs, &mut tex, &templates, paint_tmpl, &finishes)?;
     notes.extend(sk.notes);
     notes.extend(identity::apply(&mut files, &ident, &car)?);
     let class = identity::apply_class(&mut files, &ident, &car)?;

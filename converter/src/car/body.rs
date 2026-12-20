@@ -869,7 +869,7 @@ pub struct Written {
 
 /// Build both meshes and their materials into `files`.
 #[allow(clippy::too_many_arguments)]
-pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f: &Frame, p: &Plan, tex: &mut Tex, t: &Templates, game: Option<&crate::validate::Game>, default_skin: Option<(&str, std::path::PathBuf)>, author: &Author) -> Result<Written> {
+pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f: &Frame, p: &Plan, tex: &mut Tex, t: &Templates, game: Option<&crate::validate::Game>, default_skin: Option<(&str, std::path::PathBuf)>, author: &Author, fin: &crate::car::skins::Finishes) -> Result<Written> {
     let base = format!("content\\cars\\{id}");
     let mut notes = Vec::new();
     let mut out = Vec::new();
@@ -900,7 +900,8 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
             }
         } else {
             let skin = default_skin.clone();
-            let inp = MatIn { kind: s.kind, m, interior: s.interior, metallic: default_skin.as_ref().map(|(n, _)| crate::car::skins::is_metallic(n)).unwrap_or(false), skin };
+            let d = fin.of(default_skin.as_ref().map(|(n, _)| *n), s.material);
+            let inp = MatIn { kind: s.kind, m, interior: s.interior, finish: d.finish, metallic: d.metallic, skin };
             let mm = if s.kind == Kind::Glass && s.name == "INT_WINDSHIELD" {
                 materials::glass_on(tex, &t.windshield_int, m, inp.skin.as_ref().map(|(n, p)| (*n, p.as_path())))
             } else {

@@ -35,6 +35,28 @@ pub struct Source {
     pub names: HashMap<Guid, String>,
     /// every (path, event) GUIDs.txt gives for the bank's events (one event can carry two names)
     pub paths: Vec<(String, Guid)>,
+    /// how the events were named, when not by GUIDs.txt
+    pub notes: Vec<String>,
+}
+
+/// Names for a bank whose events no GUIDs.txt lists (No Hesi's traffic cars ship one bank,
+/// built in another project, under each car's own GUIDs.txt): every AC1 car event plays through
+/// its own group bus in common.bank (`bus:/grp_<leaf>`; those ids are the same in every
+/// project), so an event that is the only one on its group bus gets `event:/cars/<car>/<leaf>`.
+/// Events sharing a group bus (gear_int and gear_grind both use grp_gear_int) stay unnamed.
+fn route_names(bk: &Bank, guids: &[(Guid, String)], car: &str) -> Vec<(String, Guid)> {
+    let leaf_of = |g: &Guid| guids.iter().find(|(k, _)| k == g).and_then(|(_, p)| p.strip_prefix("bus:/grp_")).map(str::to_string)
+        .or_else(|| AC1_BUSES.iter().find(|b| !b.0.is_empty() && Guid::parse(b.1) == Some(*g)).map(|b| b.0.to_string()));
+    let mut by_bus: BTreeMap<Guid, Vec<Guid>> = BTreeMap::new();
+    for e in bk.events.values() {
+        if let Some(b) = bk.buses.get(&e.mixer_input) {
+            by_bus.entry(b.output).or_default().push(e.id);
+        }
+    }
+    let mut out: Vec<(String, Guid)> = by_bus.iter().filter(|(_, evs)| evs.len() == 1)
+        .filter_map(|(b, evs)| leaf_of(b).filter(|l| !l.contains('/')).map(|l| (format!("event:/cars/{car}/{l}"), evs[0]))).collect();
+    out.sort();
+    out
 }
 
 /// `<car>\sfx\<car>.bank` (else the largest bank in sfx) and its GUIDs.txt (the car's own,
@@ -65,6 +87,7 @@ pub fn open_source(car_dir: &Path) -> Result<Source> {
         }
     }
     let mut last = anyhow!("no bank");
+    let mut routed: Option<(PathBuf, Ac1Bank)> = None;
     for bank in cands {
         let data = std::fs::read(&bank).with_context(|| format!("{}", bank.display()))?;
         let ac1 = match ac1bank::read(&data).with_context(|| format!("{}", bank.display())) {
@@ -84,12 +107,24 @@ pub fn open_source(car_dir: &Path) -> Result<Source> {
             }
         }
         if names.is_empty() {
-            last = anyhow!("{}: no GUIDs.txt names its events", bank.display());
+            // a bank that GUIDs.txt cannot name: the first one the group buses name, should no
+            // other bank match GUIDs.txt
+            if !route_names(&ac1.bank, &guids, &folder).is_empty() {
+                routed.get_or_insert((bank, ac1));
+            } else {
+                last = anyhow!("{}: no GUIDs.txt names its events", bank.display());
+            }
             continue;
         }
-        return Ok(Source { ac1, bank_path: bank, names, paths });
+        return Ok(Source { ac1, bank_path: bank, names, paths, notes: Vec::new() });
     }
-    Err(last)
+    let Some((bank, ac1)) = routed else { return Err(last) };
+    let paths = route_names(&ac1.bank, &guids, &folder);
+    let notes = vec![format!("sound: GUIDs.txt names none of {}'s events (the bank was built in another project) - events named by the AC1 group bus they play through: {}",
+        bank.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
+        paths.iter().map(|p| p.0.rsplit('/').next().unwrap_or("")).collect::<Vec<_>>().join(", "))];
+    let names = paths.iter().map(|(p, g)| (*g, p.clone())).collect();
+    Ok(Source { ac1, bank_path: bank, names, paths, notes })
 }
 
 /// The bank's own parameters as generator definitions.
@@ -115,7 +150,8 @@ pub fn dump(car_dir: &Path, content: &Path, out: &Path) -> Result<Vec<String>> {
         bank_name: "ac1_dump".into() };
     let o = mkfmod::generate_foreign(&src, &gp, &f, game_dir_of(content).as_deref())?;
     mkfmod::write(&o, out, "ac1_dump")?;
-    let mut notes = s.ac1.bank.notes.clone();
+    let mut notes = s.notes.clone();
+    notes.extend(s.ac1.bank.notes.iter().cloned());
     notes.extend(o.notes);
     Ok(notes)
 }
@@ -851,7 +887,7 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
 
 fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Role, f32>, lim_trim: &HashMap<Role, f32>, q: Option<f32>) -> Result<Built> {
     let a = &src_bank.ac1;
-    let mut notes: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = src_bank.notes.clone();
     // AC1 events by leaf name
     let mut by_leaf: HashMap<String, Guid> = HashMap::default();
     for (p, g) in &src_bank.paths {
@@ -1687,6 +1723,37 @@ pub fn limiter_rpm(car_dir: &Path) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snd_chunk_size_is_not_trusted() {
+        // nohesi_bmw_m8_f92: SND's size stops short of the FSB5, whose data must not read as chunks
+        let mut b = Vec::new();
+        b.extend_from_slice(b"SNDH\x04\x00\x00\x00abcd");
+        b.extend_from_slice(b"SND \x04\x00\x00\x00\x00\x00\x00\x00FSB5\xff\xff\xff\x7fdata");
+        let t = br::tree(&b).unwrap();
+        assert_eq!(t.len(), 2);
+        assert!(matches!(&t[1], br::Node::Chunk(i, _) if i == b"SND "));
+    }
+
+    #[test]
+    fn events_named_by_their_group_bus() {
+        let bus = |id: Guid, output: Guid| br::Bus { list: *b"IBSS", id, output, out_mode: 3, flags: 0, in_mode: 3, pre: vec![], post: vec![], volume: 0.0,
+            pitch: 0.0, vcas: vec![], max_inst: 0, steal: 0, props: vec![] };
+        let ev = |id: Guid, mixer_input: Guid| br::Event { id, snab: Guid::ZERO, timeline: Guid::ZERO, mixer_input, master_bus: Guid::ZERO, max_voices: 0,
+            priority: 0, steal_flag: 0, sched: 0, pinst: vec![], user_props: vec![], doppler: 0.0, steal: 0, flags: 0, buses: vec![], min_dist: 0.0,
+            max_dist: 0.0, props: vec![] };
+        let gid = |n: u8| Guid([n; 16]);
+        let ext = g(AC1_BUSES[0].1);
+        let gear = g("{f09ce222-1e68-42a9-9e16-fcb45004fcb3}");
+        let mut bk = Bank::default();
+        // engine_ext alone on grp_engine_ext; two events on grp_gear_int (gear_int, gear_grind)
+        for (e, i, out) in [(1, 11, ext), (2, 12, gear), (3, 13, gear)] {
+            bk.buses.insert(gid(i), bus(gid(i), out));
+            bk.events.insert(gid(e), ev(gid(e), gid(i)));
+        }
+        let txt = vec![(gear, "bus:/grp_gear_int".to_string())];
+        assert_eq!(route_names(&bk, &txt, "car"), vec![("event:/cars/car/engine_ext".to_string(), gid(1))]);
+    }
 
     #[test]
     fn levels_snap_to_a_grid() {

@@ -637,6 +637,71 @@ pub fn paint_metal(c: [f32; 3], name: &str) -> f32 {
     if white || c[0].max(c[1]).max(c[2]) >= 0.7 { 0.5 } else { 0.85 }
 }
 
+/// A car paint finish (ours: the families of the stock paints and of CSP's
+/// car-paint templates).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Finish {
+    Solid,
+    Metallic,
+    Pearl,
+    Matte,
+    /// chrome / liquid-metal wraps (CSP `Material_CarPaint_Chrome` / `_Metal`)
+    Chrome,
+}
+
+impl Finish {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Finish::Solid => "solid",
+            Finish::Metallic => "metallic",
+            Finish::Pearl => "pearl",
+            Finish::Matte => "matte",
+            Finish::Chrome => "chrome",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Finish> {
+        [Finish::Solid, Finish::Metallic, Finish::Pearl, Finish::Matte, Finish::Chrome].into_iter().find(|f| f.as_str() == s)
+    }
+}
+
+/// The stock parameters of a paint finish: the `.oemmultilayercolor`
+/// fields (Customization.proto: 4 metallic, 5 roughness, 6 clear coat, 7
+/// clear-coat roughness, 8 normal intensity = the paint layer's flakes_NM
+/// strength, the metal flake) and the same values on a livery material's
+/// Base layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FinishParams {
+    pub metal: f32,
+    pub rough: f32,
+    pub clear_coat: f32,
+    pub clear_coat_rough: f32,
+    pub flake: f32,
+}
+
+/// The stock values of `f` (medians over the 763 stock car paints, by
+/// name): solid (225 with no metallic field: Mazda Classic Red, Abarth Gara
+/// White) metalness 0, roughness 0.3, clear coat 0.6, clear-coat roughness
+/// 0, no flake; metallic / mica (190) 0.85 (`paint_metal`: whites 0.5),
+/// 0.45, 0.7, 0, flake 0.4; pearl (30) 0.6, 0.4, 0.7, 0, 0.3; matte / satin /
+/// frozen (39): the clear coat rough (0.3) and thinner - a solid matte
+/// (BMW Cup Black Matte, Lotus Matte Black) 0.2, 0.4, 0.4, 0.3, 0.1, a
+/// metallic one (`metallic`: BMW Frozen, Abarth Grigio Opaco) 0.85, 0.5,
+/// 0.5, 0.3, 0.2; chrome (the stock polished / chrome-plated trims, 9)
+/// 0.98, 0.15, 0.8, 0.1, 0.05. `c`: the colour (linear), `name`: the skin's
+/// names (`paint_metal`).
+pub fn finish_params(f: Finish, metallic: bool, c: [f32; 3], name: &str) -> FinishParams {
+    let p = |metal, rough, clear_coat, clear_coat_rough, flake| FinishParams { metal, rough, clear_coat, clear_coat_rough, flake };
+    match f {
+        Finish::Solid => p(0.0, 0.3, 0.6, 0.0, 0.0),
+        Finish::Metallic => p(paint_metal(c, name), 0.45, 0.7, 0.0, 0.4),
+        Finish::Pearl => p(0.6, 0.4, 0.7, 0.0, 0.3),
+        Finish::Matte if metallic => p(paint_metal(c, name), 0.5, 0.5, 0.3, 0.2),
+        Finish::Matte => p(0.2, 0.4, 0.4, 0.3, 0.1),
+        Finish::Chrome => p(0.98, 0.15, 0.8, 0.1, 0.05),
+    }
+}
+
 pub fn paint_tone(v: f32) -> f32 {
     0.85 * v.max(0.0).powf(0.75)
 }
@@ -1261,7 +1326,9 @@ pub struct MatIn<'m> {
     pub interior: bool,
     /// the skin (name, folder) whose textures replace the kn5's
     pub skin: Option<(&'m str, PathBuf)>,
-    /// paint: metallic finish (from the skin name)
+    /// paint: the livery's finish (`car::skins::Finishes`)
+    pub finish: Finish,
+    /// paint: a matte finish over a metallic paint (frozen / satin metallic)
     pub metallic: bool,
 }
 
@@ -1521,7 +1588,7 @@ fn glass_colour(files: &mut Files, tex: &mut Tex, g: &mut Msg, diffuse: &str, sk
 /// base layer carrying the AC1 rim's colour, normal and roughness maps.
 pub fn build_rim(files: &mut Files, tex: &mut Tex, t: &Templates, m: &Material, skin: Option<(&str, PathBuf)>, slot: RimSlot) -> Msg {
     let kind = if matches!(slot, RimSlot::Rim | RimSlot::Decal) { Kind::Rim } else { Kind::RimBlur };
-    let inp = MatIn { kind, m, interior: false, skin, metallic: false };
+    let inp = MatIn { kind, m, interior: false, skin, finish: Finish::Solid, metallic: false };
     let sk = inp.skin.as_ref().map(|(n, p)| (*n, p.as_path()));
     let diffuse = m.texture("txDiffuse").unwrap_or("").to_string();
     let mut s = generic(files, tex, &t.rim[&slot], &inp, &diffuse, sk, Some(slot));
@@ -1717,16 +1784,20 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
     let mut metal = p.metal;
     match inp.kind {
         Kind::Paint => {
-            // the stock paint finish (median of the stock .oemmultilayercolor
-            // paints, e.g. the Mazda set: solid metalness 0, roughness 0.3,
-            // clear coat 0.5..0.6, clear-coat roughness 0; metallic / mica
-            // 0.85..0.9, 0.45, 0.7, 0); the AC1 maps' roughness is dropped
-            // on paint (stock paint carries none)
-            let (mm, rr, cc) = if inp.metallic { (paint_metal(shown.unwrap_or([0.3; 3]), inp.skin.as_ref().map_or("", |x| x.0)), 0.45, 0.7) } else { (0.0, 0.3, 0.55) };
-            metal = mm;
-            rough = rr;
-            setp(&mut s, "Base_ClearCoat", &[cc]);
-            setp(&mut s, "Base_ClearCoatRoughness", &[0.0]);
+            // the stock paint finish (`finish_params`: medians of the stock
+            // .oemmultilayercolor paints, e.g. the Mazda set: solid
+            // metalness 0, roughness 0.3, clear coat 0.5..0.6, clear-coat
+            // roughness 0; metallic / mica 0.85..0.9, 0.45, 0.7, 0) on the
+            // Base layer, where stock printed liveries carry it (ks_porsche_935
+            // designs: 0, 0.3, 0.6, 0); the AC1 maps' roughness is dropped
+            // on paint (stock paint carries none). The flake (stock: the
+            // paint layer's flakes_NM) stays with the OEM colour: no stock
+            // livery puts it on the Base layer
+            let fp = finish_params(inp.finish, inp.metallic, shown.unwrap_or([0.3; 3]), inp.skin.as_ref().map_or("", |x| x.0));
+            metal = fp.metal;
+            rough = fp.rough;
+            setp(&mut s, "Base_ClearCoat", &[fp.clear_coat]);
+            setp(&mut s, "Base_ClearCoatRoughness", &[fp.clear_coat_rough]);
             // the livery is printed in the base map, colour and all. The
             // visual preset's OEM colour (the menu swatch) lands on the
             // first channel: with no splat that is the Base layer, whose

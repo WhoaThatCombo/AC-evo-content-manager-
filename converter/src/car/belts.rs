@@ -64,7 +64,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
                 None => {
                     let n = mats.len() + 1;
                     let name = if n == 1 { "INT_BELT".to_string() } else { format!("INT_BELT_{n}") };
-                    let inp = MatIn { kind: Kind::Generic, m, interior: true, skin: default_skin.clone(), metallic: false };
+                    let inp = MatIn { kind: Kind::Generic, m, interior: true, skin: default_skin.clone(), finish: materials::Finish::Solid, metallic: false };
                     let mm = materials::build(files, tex, t, &inp);
                     let p = format!("{base}\\materials\\{name}.material");
                     files.put(&p, mm.encode());

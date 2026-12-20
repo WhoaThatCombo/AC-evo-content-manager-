@@ -139,12 +139,17 @@ pub(crate) fn tree(b: &[u8]) -> Result<Vec<Node>> {
     while p + 8 <= b.len() {
         let id: [u8; 4] = b[p..p + 4].try_into().unwrap();
         let n = u32::from_le_bytes(b[p + 4..p + 8].try_into().unwrap()) as usize;
+        // `SND ` is the last chunk (padding + the FSB5, which SNDH locates), and its size is not
+        // to be trusted: a 1.08 bank with a 161 MB FSB5 (nohesi_bmw_m8_f92) gives 46 MB, and the
+        // FSB5's sample data then reads as chunks. Nothing follows it.
+        if &id == b"SND " {
+            out.push(Node::Chunk(id, Vec::new()));
+            break;
+        }
         let body = b.get(p + 8..p + 8 + n).ok_or_else(|| anyhow!("RIFF chunk {} overruns", String::from_utf8_lossy(&id)))?;
         if &id == b"LIST" {
             let t: [u8; 4] = body[..4].try_into().unwrap();
             out.push(Node::List(t, tree(&body[4..])?));
-        } else if &id == b"SND " {
-            out.push(Node::Chunk(id, Vec::new()));
         } else {
             out.push(Node::Chunk(id, body.to_vec()));
         }

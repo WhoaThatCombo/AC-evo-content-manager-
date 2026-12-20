@@ -35,6 +35,7 @@ use std::path::Path;
 
 use crate::ac1::kn5::{Kn5, Material, Mesh, Node, NodeKind, Prop, Texture};
 use crate::car::fx::{self, CspSection};
+use crate::car::materials::Finish;
 use crate::det::HashMap;
 
 /// Apply the CSP config of the AC1 car folder `dir` (named `folder`) to
@@ -1054,6 +1055,114 @@ fn chain(name: &str, tpls: &HashMap<String, Template>, depth: usize, out: &mut V
     out.extend(t.keys.iter().cloned());
 }
 
+/// The key `expand` adds to a car-paint template section: the paint finish
+/// it gives (`paint_finish`).
+const PAINT_FINISH: &str = "@PAINT_FINISH";
+
+/// The car-paint template of CSP's library (`Material_CarPaint*`) that
+/// template `name` is or extends (a car's own `[TEMPLATE: X EXTENDS
+/// Material_CarPaint_Metallic]` counts as that).
+fn paint_family(name: &str, tpls: &HashMap<String, Template>, depth: usize) -> Option<String> {
+    if name.to_ascii_lowercase().starts_with("material_carpaint") {
+        return Some(name.to_string());
+    }
+    let t = tpls.get(name).filter(|_| depth < 16)?;
+    t.parents.iter().find_map(|p| paint_family(p, tpls, depth + 1))
+}
+
+/// The paint finish of an expanded car-paint section: from the library
+/// template it instances (materials_carpaint.ini: `_Solid` / `_Old` solid,
+/// `_Metallic` metallic, `_Pearl` and the colour-shift ones `_Chameleon` /
+/// `_ChromaFlair` / `_Rainbow` pearl - EVO has no colour flip, a pearl is
+/// the nearest stock finish -, `_Matte` matte, `_Chrome` / `_Metal` /
+/// `_RainbowChrome` chrome); a sun highlight switched off (`SpecularSun =
+/// 0, ...`, what `_Matte` sets) is matte whatever the template. The plain
+/// `Material_CarPaint` by what its parameters turn on (pearl specular,
+/// metallic reflections at a metal's fresnel, coloured specular); with none
+/// of them it says nothing.
+fn paint_finish(tpl: &str, keys: &[(String, String)]) -> Option<Finish> {
+    let prop = |name: &str| -> Option<f32> {
+        keys.iter().rev().find(|(k, v)| k.to_ascii_uppercase().starts_with("PROP_") && v.split(',').next().is_some_and(|n| n.trim() == name))
+            .and_then(|(_, v)| fx::nums(v.split_once(',').map_or("", |x| x.1)).first().copied())
+    };
+    if prop("sunSpecular") == Some(0.0) {
+        return Some(Finish::Matte);
+    }
+    let fam = tpl.to_ascii_lowercase();
+    Some(match fam.strip_prefix("material_carpaint").unwrap_or("") {
+        "_solid" | "_old" => Finish::Solid,
+        "_metallic" => Finish::Metallic,
+        "_pearl" | "_chameleon" | "_chromaflair" | "_rainbow" => Finish::Pearl,
+        "_matte" => Finish::Matte,
+        "_chrome" | "_metal" | "_rainbowchrome" => Finish::Chrome,
+        _ => {
+            if prop("extPearlSpecular").is_some_and(|v| v > 0.0) {
+                Finish::Pearl
+            } else if prop("extColoredReflections").is_some_and(|v| v > 0.0) && prop("fresnelC").is_some_and(|v| v >= 0.5) {
+                Finish::Chrome
+            } else if prop("extColoredSpecular").is_some_and(|v| v != 0.0) {
+                Finish::Metallic
+            } else {
+                return None;
+            }
+        }
+    })
+}
+
+/// A paint finish a CSP config gives: the materials (`MATERIALS`, names)
+/// and meshes (`MESHES`, node names) it picks, the skins it is limited to
+/// (`SKINS`; empty: every skin), the skin whose own
+/// `skins\<skin>\ext_config.ini` it comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintRule {
+    pub materials: Vec<String>,
+    pub meshes: Vec<String>,
+    pub skins: Vec<String>,
+    pub skin_file: Option<String>,
+    pub finish: Finish,
+}
+
+impl PaintRule {
+    /// Whether the rule paints material `material` (drawn by meshes
+    /// `meshes`) in skin folder `skin`.
+    pub fn applies(&self, skin: &str, material: &str, meshes: &[&str]) -> bool {
+        self.skin_file.as_deref().map_or(true, |s| s.eq_ignore_ascii_case(skin))
+            && (self.skins.is_empty() || self.skins.iter().any(|p| glob(p, skin)))
+            && (self.materials.iter().any(|p| glob(p, material)) || self.meshes.iter().any(|p| meshes.iter().any(|m| glob(p, m))))
+    }
+}
+
+fn rules_of(secs: &[CspSection], skin_file: Option<&str>) -> Vec<PaintRule> {
+    secs.iter().filter(|s| active(s)).filter_map(|s| {
+        let finish = Finish::parse(last(s, PAINT_FINISH)?)?;
+        Some(PaintRule { materials: patterns(last(s, "MATERIALS")), meshes: patterns(last(s, "MESHES")), skins: patterns(last(s, "SKINS")), skin_file: skin_file.map(str::to_string), finish })
+    }).collect()
+}
+
+/// The paint finishes the CSP configs of AC1 car folder `dir` (named
+/// `folder`) give, in the order CSP applies them (a later rule wins): the
+/// car's config, then each skin's own `skins\<skin>\ext_config.ini` (CSP
+/// reads it after the car's, with the car's variables: `CarPaintMaterial`).
+/// `ACECONV_NO_CSP=1`: none.
+pub fn paint_rules(dir: &Path, folder: &str, skins: &[String]) -> Vec<PaintRule> {
+    if std::env::var_os("ACECONV_NO_CSP").is_some_and(|v| v == "1") {
+        return Vec::new();
+    }
+    let lib = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).map(|r| r.join("extension").join("config").join("cars"));
+    let car_path = fx::csp_config_at(dir, folder).map(|x| x.0);
+    let car_raw = || car_path.as_ref().map(|p| load_config(p, lib.as_deref())).unwrap_or_default();
+    let car_out = expand(car_raw(), car_path.as_ref().and_then(|p| p.parent())).0;
+    let mut rules = rules_of(&car_out, None);
+    for skin in skins {
+        let Some(p) = crate::ac1::car::find_ci(&dir.join("skins").join(skin), "ext_config.ini") else { continue };
+        let mut raw = car_raw();
+        raw.extend(load_config(&p, lib.as_deref()));
+        let out = expand(raw, p.parent()).0;
+        rules.extend(rules_of(out.get(car_out.len()..).unwrap_or(&[]), Some(skin)));
+    }
+    rules
+}
+
 /// The fresnelC that `materials::metalness` (smoothstep 0.15 .. 0.5 of the
 /// capped fresnelC) reads back as metalness `m`; a dielectric's 0.04 at 0.
 fn fresnel_for_metalness(m: f32) -> f32 {
@@ -1244,6 +1353,7 @@ fn expand(secs: Vec<CspSection>, dir: Option<&Path>) -> (Vec<CspSection>, Vec<St
             }
         }
         keys.extend(extra);
+        let paint_tpl = paint_family(&tpl, &tpls, 0);
         let scope = Scope::new(&keys, &g);
         let name = keys.iter().rev().find(|(k, _)| k == "@OUTPUT").and_then(|(_, v)| scope.value(v, 0).ok()).map(|v| Val::of(v).text().trim().to_uppercase())
             .or(named).unwrap_or(tpl);
@@ -1253,7 +1363,11 @@ fn expand(secs: Vec<CspSection>, dir: Option<&Path>) -> (Vec<CspSection>, Vec<St
         if !active(&sec) || !sec.name.starts_with("SHADER_REPLACEMENT") || (last(&sec, "MATERIALS").is_none() && last(&sec, "MESHES").is_none()) {
             continue;
         }
-        let (sec, fam) = translate(sec, dir);
+        let finish = paint_tpl.as_deref().and_then(|t| paint_finish(t, &sec.keys));
+        let (mut sec, fam) = translate(sec, dir);
+        if let Some(f) = finish {
+            sec.keys.push((PAINT_FINISH.into(), f.as_str().into()));
+        }
         match fams.iter_mut().find(|(f, _)| *f == fam) {
             Some(x) => x.1 += 1,
             None => fams.push((fam, 1)),
@@ -1452,6 +1566,52 @@ mod tests {
         assert!(v("$Missing").is_err() && v("${Missing:?}").is_err() && v("$D").is_err());
         assert_eq!(v("$D2").unwrap(), "7");
         assert_eq!(join_lines("A = $\" 1\n  + 2 \" ; c\nB = 3 // c\n"), "A = $\" 1 + 2 \"\nB = 3\n");
+    }
+
+    /// The finish each car-paint section gives (ks_audi_r8_plus's config
+    /// from CSP's loaded\ folder and bdc_streetspec_350z_v4's, trimmed; the
+    /// library's `_Matte` / `_Chameleon` / `_Chrome` templates, trimmed, in
+    /// the car text).
+    #[test]
+    fn paint_finishes_from_templates() {
+        let (secs, _) = expanded(
+            "[INCLUDE: common/materials_carpaint.ini]\nCarPaintMaterial=EXT_Car_Paint\n\
+             [TEMPLATE: Material_CarPaint_Matte EXTENDS Material_CarPaint]\nSpecularSun = 0, 1\nPROP_0_SUNSPECULAR = sunSpecular, ${SpecularSun:1}\n\
+             [TEMPLATE: Material_CarPaint_Chameleon EXTENDS Material_CarPaint_Metallic]\nChameleonExponent = 1.2\n\
+             [TEMPLATE: Material_CarPaint_Chrome EXTENDS Material_CarPaint]\nFresnelC = 0.4\n\
+             [TEMPLATE: Wrap EXTENDS Material_CarPaint_Chrome]\n\
+             [Material_CarPaint_Metallic]\n\
+             [Material_CarPaint_Metallic]\nSkins=?metallic?,?Metallic?,?pearl?\nFlakesK=0.2\n\
+             [Material_CarPaint_Matte]\nSkins=?matte?\n\
+             [Material_CarPaint_Solid]\nSkins=00_brilliant_red_t,Brilliant_Red\n\
+             [Material_CarPaint_Chameleon]\nSkins=10_sepang_blue_pearl\n\
+             [Material_CarPaint]\nSkins = x\n\
+             [Material_CarPaint]\nSkins = y\nPROP_1 = extPearlSpecular, 1\n\
+             [Material_CarPaint_Metallic]\nSkins = z\nSpecularSun = 0, 1\nPROP_1 = sunSpecular, 0\n\
+             [Wrap]\nMaterials = Roof\n\
+             [Material_CarPaint_Mettalic]\nSkins = typo\n",
+        );
+        let rules = rules_of(&secs, None);
+        let got: Vec<(&str, String)> = rules.iter().map(|r| (r.finish.as_str(), r.skins.join(" "))).collect();
+        // the plain Material_CarPaint with nothing turned on says nothing;
+        // the misspelt section is no template (CSP ignores it too)
+        assert_eq!(got, [("metallic", "".into()), ("metallic", "?metallic? ?Metallic? ?pearl?".into()), ("matte", "?matte?".into()),
+            ("solid", "00_brilliant_red_t Brilliant_Red".into()), ("pearl", "10_sepang_blue_pearl".into()), ("pearl", "y".into()),
+            ("matte", "z".into()), ("chrome", "".into())]);
+        let pick = |skin: &str, mat: &str| rules.iter().rev().find(|r| r.applies(skin, mat, &[])).map(|r| r.finish);
+        assert_eq!(pick("01_sepang_blue_matte_t", "EXT_Car_Paint"), Some(Finish::Matte));
+        assert_eq!(pick("Brilliant_Red", "ext_car_paint"), Some(Finish::Solid));
+        assert_eq!(pick("10_sepang_blue_pearl", "EXT_Car_Paint"), Some(Finish::Pearl));
+        assert_eq!(pick("03_daytona_gray_pearl", "EXT_Car_Paint"), Some(Finish::Metallic));
+        assert_eq!(pick("04_estoril_blue_crystal", "EXT_Car_Paint"), Some(Finish::Metallic));
+        assert_eq!(pick("any", "Roof"), Some(Finish::Chrome));
+        assert_eq!(pick("any", "EXT_Glass"), None);
+        // a skin's own config: only for that skin
+        let own = PaintRule { materials: vec!["ext_carpaint".into()], meshes: vec![], skins: vec![], skin_file: Some("03_Sparkling".into()), finish: Finish::Pearl };
+        assert!(own.applies("03_sparkling", "EXT_CARPAINT", &[]) && !own.applies("04_Super_Black", "ext_carpaint", &[]));
+        // MESHES picks by node name
+        let m = PaintRule { materials: vec![], meshes: vec!["BODY_?".into()], skins: vec![], skin_file: None, finish: Finish::Solid };
+        assert!(m.applies("a", "x", &["body_main"]) && !m.applies("a", "x", &["hood"]));
     }
 
     #[test]

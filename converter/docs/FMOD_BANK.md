@@ -244,6 +244,12 @@ items (sample indices, 7.1 platform and one exclusive-at-max region aside), and 
 Reader: `src/sound/ac1bank.rs` (into the 2.03 model of `bankread`). Worked out from AC1's own banks and their behaviour in
 AC1's fmodstudio64.dll (1.08.12), which `tools/fmodrender.py --rt ac1` renders offline. Same container and list names as
 2.03 (no PRTS, SSFX, CMDS, SLNS, LWVS, HASH, PLAT); items differ:
+* `SND `'s size is not trusted: the 169 MB nohesi_bmw_m8_f92 bank gives 46 MB for a 161 MB FSB5 (SNDH is right). The
+  reader stops at `SND ` and finds the FSB5 through SNDH.
+* Event names come from GUIDs.txt. No Hesi's traffic cars ship one bank (built in another project) under each car's own
+  GUIDs.txt, which names none of its events; the reader then names each event by the group bus its mixer input feeds
+  (`bus:/grp_<leaf>`, the same ids in every AC1 project), skipping buses fed by more than one event (gear_int and
+  gear_grind share grp_gear_int).
 * BUS: u8 flags, u32 input speaker mode, [pre], [post], {f32 volume, f32 pitch}, u32 max instances, u32 stealing (no VCA list).
   The pitch (semitones) is the event master's (Studio EventMixerMaster.pitch, PROP index 1 for its automation and
   modulators); 0 on every game bank, +0.6 on both M3 G80 engine masters (rendered: 0.62 st flat without it, 0.00 with).
