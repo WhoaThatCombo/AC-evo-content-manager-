@@ -225,7 +225,7 @@ fn csp_gauges(secs: &[crate::car::fx::CspSection], notes: &mut Vec<String>) -> H
             }
             l.push((x1, y1.clamp(0.0, 1.0)));
         }
-        l.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        l.sort_by(|a, b| a.0.total_cmp(&b.0));
         let rate = num("TIME").filter(|t| *t > 0.0).map_or(1.0, |t| 1.0 / t).clamp(0.25, 8.0);
         let (speed, rpm, name) = if input == "SPEED" { (l, Vec::new(), "AC1 speed gauge") } else { (Vec::new(), l, "AC1 rpm gauge") };
         out.insert(stem, WingDrive { name: name.into(), speed, drs: None, setup: None, rate, brake: Vec::new(), greatest: false, rpm });
@@ -422,7 +422,7 @@ fn wing_animations(data: &BTreeMap<String, String>, notes: &mut Vec<String>) -> 
         for c in ctrl.iter().filter(|c| c.0 == "SPEED_KMH") {
             xs.extend(c.2.iter().map(|p| p.0.clamp(0.0, 400.0)));
         }
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs.sort_by(|a, b| a.total_cmp(b));
         xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
         let speed: Vec<(f64, f64)> = xs.iter().map(|&s| (s, pos(chain(s)))).collect();
         if has_brake {
@@ -481,7 +481,7 @@ fn centre_on_rest(h: &mut Hub, keyed: &mut [(String, Vec<M4>)]) -> usize {
     let n = h.delta.len();
     let i0 = (0..n).min_by(|&a, &b| {
         let l = |d: &[f64; 3]| d.iter().map(|x| x * x).sum::<f64>();
-        l(&h.delta[a]).partial_cmp(&l(&h.delta[b])).unwrap()
+        l(&h.delta[a]).total_cmp(&l(&h.delta[b]))
     }).unwrap_or(0);
     let (before, after) = (i0, n - 1 - i0);
     let k = before.max(after).min(100);

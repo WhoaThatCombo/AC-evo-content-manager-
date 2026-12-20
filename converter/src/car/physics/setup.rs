@@ -256,8 +256,10 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let al = d.align;
     let camber = |a: usize| al[a].map_or(ac1_camber(a), |l| l.camber);
     let static_camber = |a: usize| al[a].map_or(ac1_camber(a), |l| l.static_camber);
-    let toe = |a: usize| al[a].map_or(toe_deg(ac1_toe_out(a), arm[a]), |l| l.toe);
-    let toe_lin = |a: usize| al[a].map_or(ac1_toe_out(a), |l| l.toe_out_linear);
+    // an unsolved axle: AC1's TOE_OUT in EVO's sign (toe-out on every
+    // axle; AC1's is toe-in with the arm behind the axis)
+    let toe = |a: usize| al[a].map_or(ac1_toe_deg(ac1_toe_out(a), arm[a]), |l| l.toe);
+    let toe_lin = |a: usize| al[a].map_or(ac1_toe_out(a) * arm[a].signum(), |l| l.toe_out_linear);
     let bump_rate = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "BUMP_STOP_RATE").unwrap_or(50000.0) * 0.01;
     // AC1 DEFAULT_TURBO_ADJUSTMENT is a fraction (Lotus 98T 0.6, 935 0.9, 962C 0.8);
     // the game's turbo_boost_lv is percent (the level is lv / 100, which

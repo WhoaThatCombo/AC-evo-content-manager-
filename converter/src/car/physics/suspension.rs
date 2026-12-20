@@ -252,7 +252,8 @@ fn geometry(c: &mut Ctx, a: &Axle, al: Option<Alignment>, sec: &str) -> Msg {
     let mut basic = Msg::default();
     let is_axle = matches!(a.geometry, Geometry::Axle { .. });
     f(&mut basic, 3, if is_axle { (a.hub_mass * 0.3).max(20.0) } else { a.hub_mass });
-    f(&mut basic, 4, al.map_or(a.toe_out, |x| x.toe_out_linear));
+    // unsolved: AC1's TOE_OUT in EVO's sign (see setup::ac1_toe_deg)
+    f(&mut basic, 4, al.map_or_else(|| a.toe_out * super::setup::steer_arm(&a.geometry).map_or(1.0, f64::signum), |x| x.toe_out_linear));
     f(&mut basic, 5, al.map_or(a.static_camber_deg, |x| x.static_camber));
     f(&mut basic, 6, a.rim_offset);
     g.set(1, Val::Msg(basic));

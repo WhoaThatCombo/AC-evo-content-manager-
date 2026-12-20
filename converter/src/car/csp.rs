@@ -244,7 +244,7 @@ fn mat_edit(s: &CspSection, dir: Option<&Path>, textures: &mut Vec<Texture<'_>>)
     // material rules take as glass by name): the rules know those; another
     // CSP shader (smDigitalScreen, smCarPaint, nePBR...) keeps the kn5 one
     // and still takes the section's props and textures
-    let known = |v: &str| (v.len() > 2 && v[..2].eq_ignore_ascii_case("ks")) || v.to_ascii_lowercase().starts_with("smglass");
+    let known = |v: &str| (v.len() > 2 && v.as_bytes()[..2].eq_ignore_ascii_case(b"ks")) || v.to_ascii_lowercase().starts_with("smglass");
     if let Some(v) = last(s, "SHADER").map(|v| v.trim().trim_matches('"')).filter(|v| known(v) && !v.contains('$')) {
         e.shader = Some(v.to_string());
     }

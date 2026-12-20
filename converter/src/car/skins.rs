@@ -247,11 +247,38 @@ fn signature(m: &crate::ac1::kn5::Material, skin: &Skin, tex: &Tex, cache: &mut 
     }).collect()
 }
 
+/// The kn5 nodes AC1 draws, with their world matrices: inactive subtrees
+/// and hidden / non-renderable meshes left out (a mesh CSP's MESH_ADJUSTMENT
+/// hides, an alternative body kit) - they must not pick the main paint or
+/// its colour.
+fn shown<'s, 'a>(k: &'s Kn5<'a>) -> Vec<(&'s crate::ac1::kn5::Node<'a>, [f32; 16])> {
+    fn go<'s, 'a>(n: &'s crate::ac1::kn5::Node<'a>, parent: [f32; 16], out: &mut Vec<(&'s crate::ac1::kn5::Node<'a>, [f32; 16])>) {
+        if !n.active {
+            return;
+        }
+        let world = match &n.kind {
+            crate::ac1::kn5::NodeKind::Transform(m) => crate::ac1::kn5::mul(m, &parent),
+            _ => parent,
+        };
+        if let crate::ac1::kn5::NodeKind::Mesh(m) = &n.kind {
+            if !(m.visible && m.renderable) {
+                return;
+            }
+        }
+        out.push((n, world));
+        for c in &n.children {
+            go(c, world, out);
+        }
+    }
+    let mut out = Vec::new();
+    go(&k.root, crate::ac1::kn5::IDENTITY, &mut out);
+    out
+}
+
 /// A material's surface (mesh-local triangle area): picks the main paint
 /// section.
 fn surface(k: &Kn5, mat: usize) -> f64 {
-    let mut nodes = Vec::new();
-    k.root.walk(crate::ac1::kn5::IDENTITY, &mut nodes);
+    let nodes = shown(k);
     let mut a = 0f64;
     for (n, _) in nodes {
         let crate::ac1::kn5::NodeKind::Mesh(mesh) = &n.kind else { continue };
@@ -287,8 +314,7 @@ fn main_paint(k: &Kn5, mat: usize) -> (bool, f64) {
 /// 60000 in all), leaving out the faces turned to the ground (an F1 car's
 /// black floor is a third of its paint surface).
 fn surface_samples(k: &Kn5, mat: usize) -> Vec<([f32; 2], f32)> {
-    let mut nodes = Vec::new();
-    k.root.walk(crate::ac1::kn5::IDENTITY, &mut nodes);
+    let nodes = shown(k);
     let mut tris: Vec<([[f32; 2]; 3], f32)> = Vec::new();
     for (n, wm) in nodes {
         let crate::ac1::kn5::NodeKind::Mesh(mesh) = &n.kind else { continue };
@@ -544,7 +570,11 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
             // its own material too (ks_audi_r8_plus: the matte skins)
             let differs = match (skin, default) {
                 (Some(sk), Some(d)) if li > 0 => signature(m, sk, tex, &mut sig_cache) != signature(m, d, tex, &mut sig_cache)
-                    || (s.kind == Kind::Paint && fin.of(Some(&sk.folder), s.material) != fin.of(Some(&d.folder), s.material)),
+                    || (s.kind == Kind::Paint && {
+                        // the finish, not how it was decided
+                        let (a, b) = (fin.of(Some(&sk.folder), s.material), fin.of(Some(&d.folder), s.material));
+                        (a.finish, a.metallic) != (b.finish, b.metallic)
+                    }),
                 _ => false,
             };
             if li == 0 || !differs {
