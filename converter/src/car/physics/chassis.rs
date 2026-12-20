@@ -40,6 +40,22 @@
 //! 0.02, r8 v10 0.11 / 0.10); AC1's CURVE tables run tightest first
 //! (r8_lms_2016 0.08 .. 0.16), so the levels are sorted, and the setup
 //! starts at the level of AC1's SLIP_RATIO_LIMIT.
+//!
+//! TC: AC1 cuts the engine outright while the driven wheels' largest slip
+//! ratio is above SLIP_RATIO_LIMIT, from MIN_SPEED_KMH at RATE_HZ
+//! (TractionControl::step); its CURVE table (index -> limit) runs tightest
+//! first and the car starts at the entry equal to SLIP_RATIO_LIMIT. The
+//! game cuts the throttle progressively up to the allowed slip
+//! (`maxSlipRatio` straight on, `minSlipRatio` at the level's reference
+//! slip angle). The F2004 twin (AC1 traction_control.lut 0.04 .. 0.16,
+//! limit 0.08, 80 Hz, 40 km/h) has 80 Hz, 40 km/h, ten levels loosest first
+//! (0.13 .. 0.03) and starts at level 5, whose `minSlipRatio` is AC1's 0.08
+//! (max 0.12); every stock multi-level list runs loosest first. So the AC1
+//! levels are sorted loosest first like ABS's, `minSlipRatio` is the AC1
+//! level, and the setup starts at the level of SLIP_RATIO_LIMIT (it started
+//! at 1: the tightest AC1 level once the list was sorted, the loosest
+//! before). `maxSlipRatio` stays level + 0.05 (the twin's ladder was
+//! re-tuned: +0.04 at its default level, +0.07 .. +0.17 elsewhere).
 
 use anyhow::Result;
 
@@ -232,10 +248,10 @@ pub fn disc_temps(bi: &crate::ac1::ini::Ini, lut: impl Fn(&str) -> Vec<(f64, f64
 /// 0.125, ae86 0.065 / 0.13.
 pub const ABS_MIN_SHARE: f64 = 0.5;
 
-/// AC1 ABS levels in the game's order (loosest first) and the 1-based
-/// level of AC1's SLIP_RATIO_LIMIT (the nearest one: AC1 starts at the
-/// table entry equal to it).
-pub fn abs_order(levels: &[f64], limit: f64) -> (Vec<f64>, usize) {
+/// AC1 ABS / TC levels in the game's order (loosest first) and the
+/// 1-based level of AC1's SLIP_RATIO_LIMIT (the nearest one: AC1 starts at
+/// the table entry equal to it).
+pub fn level_order(levels: &[f64], limit: f64) -> (Vec<f64>, usize) {
     let mut l = levels.to_vec();
     l.sort_by(|a, b| b.total_cmp(a));
     l.dedup();
@@ -261,11 +277,13 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
     c.d.has_tc = on("TRACTION_CONTROL", "PRESENT");
     c.d.tc_on = c.d.has_tc && on("TRACTION_CONTROL", "ACTIVE");
     let abs_limit = ei.num("ABS", "SLIP_RATIO_LIMIT").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.12);
-    let (abs_levels, abs_at) = abs_order(&levels(c, "ABS", &ei), abs_limit);
+    let (abs_levels, abs_at) = level_order(&levels(c, "ABS", &ei), abs_limit);
     c.d.abs_levels = abs_levels.len();
     c.d.abs_default = if c.d.abs_on { abs_at } else { 0 };
-    let tc_levels = levels(c, "TRACTION_CONTROL", &ei);
+    let tc_limit = ei.num("TRACTION_CONTROL", "SLIP_RATIO_LIMIT").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.12);
+    let (tc_levels, tc_at) = level_order(&levels(c, "TRACTION_CONTROL", &ei), tc_limit);
     c.d.tc_levels = if c.d.has_tc { tc_levels.len() } else { 0 };
+    c.d.tc_default = if c.d.tc_on { tc_at } else { 0 };
     let e = at(&mut c.cd, &[7])?;
     // ABS (f2): stock cars keep the block as the game's assist even when
     // the real car has none; the setup decides whether it is available
@@ -334,7 +352,7 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
     }
     // ESP (f4): an empty block, like stock road cars without stability control
     e.set(4, Val::Msg(Msg::default()));
-    c.note(format!("physics: electronics ABS {} level(s) {}{}{} TC {}{}", c.d.abs_levels, abs_levels.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join("/"), if c.d.has_abs { "" } else { " (assist only)" }, if c.d.abs_on { format!(", on at {}", c.d.abs_default) } else { String::new() }, if c.d.has_tc { format!("{} levels", c.d.tc_levels) } else { "no".into() }, if c.d.tc_on { ", on" } else { "" }));
+    c.note(format!("physics: electronics ABS {} level(s) {}{}{} TC {}{}", c.d.abs_levels, abs_levels.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join("/"), if c.d.has_abs { "" } else { " (assist only)" }, if c.d.abs_on { format!(", on at {}", c.d.abs_default) } else { String::new() }, if c.d.has_tc { format!("{} level(s) {}", c.d.tc_levels, tc_levels.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join("/")) } else { "no".into() }, if c.d.tc_on { format!(", on at {}", c.d.tc_default) } else { String::new() }));
     Ok(())
 }
 
@@ -381,14 +399,31 @@ mod tests {
     #[test]
     fn abs_levels_loosest_first() {
         // ks_audi_r8_lms_2016 abs_control.lut (0.08 .. 0.16), SLIP_RATIO_LIMIT 0.12
-        let (l, at) = abs_order(&[0.08, 0.09, 0.10, 0.105, 0.11, 0.115, 0.12, 0.125, 0.14, 0.16], 0.12);
+        let (l, at) = level_order(&[0.08, 0.09, 0.10, 0.105, 0.11, 0.115, 0.12, 0.125, 0.14, 0.16], 0.12);
         assert_eq!(l.first(), Some(&0.16));
         assert_eq!(l.last(), Some(&0.08));
         assert_eq!((l.len(), at), (10, 4));
         assert_eq!(l[at - 1], 0.12);
         // one level (ks_toyota_supra_mkiv 0.125): min / max as the stock twin's
-        let (l, at) = abs_order(&[0.125], 0.125);
+        let (l, at) = level_order(&[0.125], 0.125);
         assert_eq!((l.len(), at), (1, 1));
         assert!((l[0] * ABS_MIN_SHARE - 0.0625).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tc_levels_loosest_first() {
+        // ks_ferrari_f2004 traction_control.lut (index -> slip ratio, tightest
+        // first), SLIP_RATIO_LIMIT 0.08: AC1 starts at the 0.08 entry; the
+        // stock twin runs its ten levels loosest first and starts at the one
+        // whose minSlipRatio is 0.08
+        let lut = [0.04, 0.05, 0.06, 0.08, 0.09, 0.10, 0.11, 0.12, 0.14, 0.16];
+        let (l, at) = level_order(&lut, 0.08);
+        assert_eq!(l, vec![0.16, 0.14, 0.12, 0.11, 0.10, 0.09, 0.08, 0.06, 0.05, 0.04]);
+        assert_eq!(at, 7);
+        assert_eq!(l[at - 1], 0.08);
+        // ks_toyota_supra_mkiv: no CURVE, one level at SLIP_RATIO_LIMIT 0.08
+        assert_eq!(level_order(&[0.08], 0.08), (vec![0.08], 1));
+        // a limit between two entries starts at the nearer one
+        assert_eq!(level_order(&lut, 0.135).1, 2);
     }
 }

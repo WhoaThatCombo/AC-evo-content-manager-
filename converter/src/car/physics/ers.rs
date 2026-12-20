@@ -32,7 +32,10 @@
 //! - HAS_BUTTON_OVERRIDE, DEFAULT_CONTROLLER, BRAKE_REAR_CORRECTION (same
 //!   name in EVO), [FRONT_MOTORS] TORQUE_CURVE (wheel rpm on both sides,
 //!   918) / FRONT_TORQUE_VECTORING_BIAS, [COCKPIT_CONTROLS] RECOVERY /
-//!   DELIVERY_PROFILE / MGU_H_MODE map one to one;
+//!   DELIVERY_PROFILE / MGU_H_MODE map one to one; without the section AC1
+//!   leaves all three on (ERS::ERS's defaults, read only when the section
+//!   is there): the SF15-T has none and the SF-25 carries cockpitControls
+//!   {1, 1, 1} with hasCockpitControls 1;
 //! - controllers: `ctrl_ers_<n>.ini` -> powerControllersRear,
 //!   `ctrl_ers_front_<n>.ini` -> powerControllersFront, stage for stage
 //!   (`ctrl.rs`); [HEADER] NAME is the map name. AC1's SLIPRATIO_MAX / AVG
@@ -177,7 +180,7 @@ fn read(c: &mut Ctx) -> Option<Src> {
                 None => break,
             }
         }
-        let on = |key: &str| t.num("COCKPIT_CONTROLS", key).unwrap_or(0.0) > 0.0;
+        let cockpit = cockpit_controls(&t);
         return Some(Src {
             torque,
             coast,
@@ -189,7 +192,7 @@ fn read(c: &mut Ctx) -> Option<Src> {
             rear_correction: t.num(k, "BRAKE_REAR_CORRECTION").unwrap_or(0.0),
             heat_perc: t.num("HEAT", "TORQUE_PERC").unwrap_or(0.0),
             front,
-            cockpit: [on("DELIVERY_PROFILE"), on("MGU_H_MODE"), on("RECOVERY")],
+            cockpit,
             rear,
             front_ctrl,
         });
@@ -227,6 +230,15 @@ fn read(c: &mut Ctx) -> Option<Src> {
         rear,
         front_ctrl: Vec::new(),
     })
+}
+
+/// ers.ini [COCKPIT_CONTROLS] DELIVERY_PROFILE, MGU_H_MODE, RECOVERY (the
+/// order of cockpitControls 1..3); all on without the section, as AC1.
+fn cockpit_controls(t: &Ini) -> [bool; 3] {
+    if !t.has("COCKPIT_CONTROLS") {
+        return [true; 3];
+    }
+    ["DELIVERY_PROFILE", "MGU_H_MODE", "RECOVERY"].map(|k| t.num("COCKPIT_CONTROLS", k).unwrap_or(0.0) != 0.0)
 }
 
 pub fn write(c: &mut Ctx) -> Result<()> {
@@ -331,6 +343,18 @@ pub fn write(c: &mut Ctx) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cockpit_controls_follow_ac1() {
+        use crate::ac1::ini::parse;
+        // ks_ferrari_sf15t: no [COCKPIT_CONTROLS] -> AC1 allows all three
+        // (stock SF-25, its data: cockpitControls 1 / 1 / 1)
+        let sf15t = parse("[KINETIC]\nCHARGE_K=0.00018\nDISCHARGE_TIME=33330\n[HEAT]\nCHARGE_K=0.002\nTORQUE_PERC=25\n");
+        assert_eq!(super::cockpit_controls(&sf15t), [true; 3]);
+        // ks_porsche_919_hybrid_2016: RECOVERY=0 DELIVERY_PROFILE=1 MGU_H_MODE=0
+        let p919 = parse("[KINETIC]\nCHARGE_K=0.00019\n[COCKPIT_CONTROLS]\nRECOVERY=0\nDELIVERY_PROFILE=1\nMGU_H_MODE=0\n");
+        assert_eq!(super::cockpit_controls(&p919), [true, false, false]);
+    }
+
     #[test]
     fn peak_power_of_a_flat_curve() {
         // 200 N m up to 5730 rpm: 120 kW (the SF-25's MGU-K)

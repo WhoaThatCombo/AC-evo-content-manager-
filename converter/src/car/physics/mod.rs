@@ -131,6 +131,8 @@ pub struct Derived {
     pub has_tc: bool,
     pub tc_on: bool,
     pub tc_levels: usize,
+    /// the setup's TC level (1-based, loosest first; 0 = off)
+    pub tc_default: usize,
     pub turbo: bool,
     pub turbo_adjustable: bool,
     pub engine_maps: usize,

@@ -311,10 +311,10 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         set.push(4, mv(al));
     }
     let mut el = Msg::default();
+    // TC / ABS: AC1's starting levels (chassis.rs orders the levels loosest first)
     if d.has_tc {
-        el.push(1, fv(if d.tc_on { 1.0 } else { 0.0 }));
+        el.push(1, fv(d.tc_default as f64));
     }
-    // ABS: AC1's starting level (chassis.rs orders the levels loosest first)
     el.push(3, fv(d.abs_default as f64));
     if d.turbo_adjustable {
         el.push(7, fv(turbo_default));
@@ -434,7 +434,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         li.push(4, mv(al));
     }
     let mut el = Msg::default();
-    el.push(1, mv(lim("tc", if d.tc_on { 1.0 } else { 0.0 }, d.has_tc.then_some((0.0, d.tc_levels as f64, 1.0)))));
+    el.push(1, mv(lim("tc", d.tc_default as f64, d.has_tc.then_some((0.0, d.tc_levels as f64, 1.0)))));
     el.push(2, mv(lim("tc", 0.0, None)));
     el.push(3, mv(lim("abs", d.abs_default as f64, d.has_abs.then_some((0.0, d.abs_levels.max(1) as f64, 1.0)))));
     el.push(4, mv(lim("engine_map", 0.0, None)));
