@@ -34,8 +34,9 @@
 //! The upscaler is the converter's own (`car::sr`): small networks trained
 //! on AC1 car maps, one per kind - graphic (liveries, decals, logos),
 //! photographic (AO-baked cabins, leather, rims, lamps), normal maps
-//! (renormalised) and masks (each channel on its own) - run in-process on
-//! the CPU, deterministic to the byte on any machine and thread count. RGB
+//! (renormalised) and masks (each channel on its own) - run in-process in
+//! integer arithmetic on the GPU or the CPU (ACECONV_SR_DEVICE), the same
+//! bytes on either, on any machine and thread count. RGB
 //! goes through the network, the alpha through Lanczos. The results are
 //! cached by content (SHA-256 of the pixels, the network's weights, kind
 //! and scale) under ACECONV_TEXCACHE\upscale, else beside the generated
@@ -491,6 +492,9 @@ pub fn run(tex: &mut Tex, jobs: &[Job], skins: &[(String, PathBuf)], m: Mode) ->
         return notes;
     }
     prune(&cache);
+    if m == Mode::Model {
+        sr::warm_up();
+    }
     // the sources: decoded once each (find a skin that resolves to it)
     let source = |j: &Job| -> Option<Image> {
         let mut dirs: Vec<Option<&Path>> = vec![None];
@@ -572,6 +576,9 @@ pub fn run(tex: &mut Tex, jobs: &[Job], skins: &[(String, PathBuf)], m: Mode) ->
     }
     notes.push(format!("upscale: {} map(s) ({}) in {:.1} s: {}", tex.upscaled.len(),
         by.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", "), t0.elapsed().as_secs_f64(), how.join(", ")));
+    // which device ran the networks (ACECONV_SR_DEVICE; the GPU falls back
+    // to the CPU when it cannot)
+    notes.extend(sr::take_note());
     notes
 }
 

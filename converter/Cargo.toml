@@ -31,6 +31,13 @@ lewton = { version = "0.10.2", default-features = false }
 liblzma = { version = "0.4.8", features = ["static"] }
 zstd = { version = "0.13", default-features = false }
 vorbis_rs = { version = "0.5.6", default-features = false }
+# the texture upscaler's GPU path (car::sr_gpu): compute shaders on DX12 / Vulkan
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "vulkan", "wgsl"], optional = true }
+pollster = { version = "0.4", optional = true }
+
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:pollster"]
 
 [[bin]]
 name = "aceconv"

@@ -28,8 +28,9 @@
 | flate2 | MIT / Apache-2.0 | zlib (dynamic-track tiles) |
 | zip | MIT | donor archive |
 | md-5 | MIT / Apache-2.0 | content digests |
+| wgpu, naga (gfx-rs), pollster | MIT / Apache-2.0 | the texture upscaler's GPU path (DX12 / Vulkan compute) |
 | memmap2, memchr, rayon, regex, serde, serde_json, indexmap, rustc-hash, anyhow, libloading | MIT / Apache-2.0 / Unlicense / ISC | general |
 
 ## Texture upscaler
 
-The optional texture upscale (`car::upscale`, `--upscale` / ACECONV_UPSCALE) runs the converter's own networks (`car::sr`, weights in `src/car/sr_weights.bin`), trained for this project on AC1 car maps with `tools/sr_train.py`; no outside program or model is used.
+The optional texture upscale (`car::upscale`, `--upscale` / ACECONV_UPSCALE) runs the converter's own networks (`car::sr`, integer weights in `src/car/sr_weights.bin`), trained and quantised for this project on AC1 car maps with `tools/sr_train.py`, on the CPU or as the converter's own compute shaders on the GPU (`car::sr_gpu`); no outside program or model is used.

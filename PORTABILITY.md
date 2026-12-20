@@ -77,7 +77,7 @@ open** until the exe exits. Do not use `CREATE_NO_WINDOW`.
 | Helper script | `config.tool_script` / `tool_cmd` (bundle first for owned tools) |
 | Stock car/track list | `config.catalog_path` — server folder, else bundled `tools/*.json` |
 | evoview | `tools/evoview.exe` inside the bundle; Settings `viewer_exe` only as override |
-| Texture upscaler (Convert) | Built into the converter (CPU); nothing bundled |
+| Texture upscaler (Convert) | Built into the converter: GPU (DX12/Vulkan) with CPU fallback, same output either way; nothing bundled |
 | Live telemetry UI | `acecm/web/live.html` packed with the other web files |
 | Close the game | JS quit, then `WM_CLOSE`, then `taskkill /IM AssettoCorsaEVO.exe /T /F`. A dead inspector is not “game closed” |
 | Protobufs / TLS | Extract / generate on **that** machine. Never ship keys or `.desc` from here |

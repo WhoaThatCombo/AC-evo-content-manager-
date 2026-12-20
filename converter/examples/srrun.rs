@@ -2,7 +2,8 @@
 //!
 //! cargo run --release --example srrun -- <graphic|photo|normal|mask> <2|4> <in dir> <out dir>
 //!
-//! Grey PNGs (masks) come back grey. Prints the time per image.
+//! Grey PNGs (masks) come back grey. Prints the time per image and the
+//! device that ran them (ACECONV_SR_DEVICE=auto|cpu|gpu).
 
 use aceconv::car::sr::{upscale, Kind};
 
@@ -37,6 +38,6 @@ fn main() -> anyhow::Result<()> {
         }
         println!("{}\t{}x{}\t{:.3}", p.file_name().unwrap().to_string_lossy(), img.w, img.h, dt);
     }
-    eprintln!("total {:.1} s", t0.elapsed().as_secs_f64());
+    eprintln!("total {:.1} s; {}", t0.elapsed().as_secs_f64(), aceconv::car::sr::take_note().unwrap_or_default());
     Ok(())
 }

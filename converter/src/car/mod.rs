@@ -33,6 +33,8 @@ pub mod needles;
 pub mod physics;
 pub mod skins;
 pub mod sr;
+#[cfg(feature = "gpu")]
+pub mod sr_gpu;
 pub mod upscale;
 pub mod usersettings;
 pub mod wheels;
