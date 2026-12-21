@@ -362,6 +362,7 @@ async function convertPage() {
       l.style.cssText = 'display:block;margin:4px 0';
       obody.append(l);
       const i = l.querySelector('input');
+      i.style.cssText = 'width:auto;display:inline-block;vertical-align:middle;margin:0 6px 0 0';
       i.onchange = paintDel;
       return i;
     });
