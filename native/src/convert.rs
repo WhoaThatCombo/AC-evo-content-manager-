@@ -508,6 +508,34 @@ pub(crate) fn valid_id(kind: &str, id: &str) -> bool {
     }
 }
 
+/// The refusal when `id` belongs to another conversion than `key`'s, or to a
+/// mod ACECM did not convert: going on would replace it. The page asks and
+/// sends the request again with `overwrite`.
+pub(crate) fn taken(kind: &str, key: &str, id: &str, body: &Value) -> Option<Value> {
+    if body["overwrite"] == true {
+        return None;
+    }
+    let out = out_dir();
+    let there = !in_game(kind, id).is_empty()
+        || if kind == "tracks" { out.join(id).join("ui").join("track_decl.json").is_file() } else { out.join(format!("{id}.kspkg")).is_file() };
+    if !there {
+        return None;
+    }
+    // whoever converted under it last has it
+    let h = history();
+    let owner = h.iter().filter(|(k, e)| k.starts_with("track:") == (kind == "tracks") && e["id"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(id)))
+        .max_by_key(|(_, e)| e["at"].as_u64().unwrap_or(0)).map(|(k, _)| k.as_str());
+    if owner == Some(key) {
+        return None;
+    }
+    let what = if kind == "tracks" { "track" } else { "car" };
+    let whose = match owner {
+        Some(o) => format!("the converted {what} \"{}\"", o.trim_start_matches("track:")),
+        None => format!("a {what} mod ACECM has no record of converting"),
+    };
+    Some(json!({"ok": false, "confirm": "overwrite", "error": format!("The id {id} is already used by {whose}")}))
+}
+
 /// Is `id` one of the game's own cars / tracks? A conversion under it would
 /// shadow (a track: take the rows of) the stock one.
 pub(crate) fn is_stock(kind: &str, id: &str) -> bool {
@@ -1294,6 +1322,9 @@ pub fn start(body: &Value) -> Value {
     if is_stock("cars", &id) {
         return json!({"ok": false, "error": format!("{id} is one of the game's own cars - pick another id")});
     }
+    if let Some(r) = taken("cars", &car, &id, body) {
+        return r;
+    }
     let st = settings();
     let ac1 = source_item("cars", &car).unwrap_or_else(|| Path::new(&s(&st, "ac1_root")).join("content").join("cars").join(&car));
     let Some(conv) = converter() else {
@@ -1316,6 +1347,9 @@ pub fn start(body: &Value) -> Value {
         let mut j = JOB.lock().unwrap();
         if j.state == "running" {
             return json!({"ok": false, "error": format!("already converting {}", j.car)});
+        }
+        if crate::convertclean::CLEANING.load(std::sync::atomic::Ordering::SeqCst) {
+            return json!({"ok": false, "error": "old files are being deleted - try again in a moment"});
         }
         *j = Job::running(car.clone(), id.clone());
     }

@@ -553,7 +553,7 @@ fn clear_partial(out: &Path, id: &str) {
     }
 }
 
-fn tracks_dir() -> PathBuf {
+pub(crate) fn tracks_dir() -> PathBuf {
     PathBuf::from(mods::client_mods_dir()).join("content").join("tracks")
 }
 
@@ -580,6 +580,9 @@ pub fn start(body: &Value) -> Value {
     }
     if is_stock("tracks", &id) {
         return json!({"ok": false, "error": format!("{id} is one of the game's own tracks - pick another id")});
+    }
+    if let Some(r) = crate::convert::taken("tracks", &format!("track:{track}"), &id, body) {
+        return r;
     }
     if install && procs::game_running() {
         return json!({"ok": false, "error": "Close the game first: installing a track changes content.kspkg, which the game keeps open."});
@@ -609,6 +612,9 @@ pub fn start(body: &Value) -> Value {
         let mut j = JOB.lock().unwrap();
         if j.state == "running" {
             return json!({"ok": false, "error": format!("already converting {}", j.car)});
+        }
+        if crate::convertclean::CLEANING.load(std::sync::atomic::Ordering::SeqCst) {
+            return json!({"ok": false, "error": "old files are being deleted - try again in a moment"});
         }
         *j = Job::running(format!("track:{track}"), id.clone());
     }

@@ -291,7 +291,7 @@ async function convertPage() {
   const fields = [
     ['ac1_root', 'Assetto Corsa folder', 'Where Assetto Corsa (the first game) is installed', have.ac1_root],
     ['extra_dirs', 'Extra mod folders', 'Folders with AC1 mods that are not installed in Assetto Corsa (downloads, unzipped packs). Separate several with ;', true],
-    ['out_dir', 'Work folder', 'Where converted cars and tracks are built (several hundred MB each). The converter also keeps what it builds once from your EVO install here, and its cache of upscaled textures, up to 8 GB (_aceconv); replaced conversions are kept in _replaced. Both can be deleted.', have.out_dir],
+    ['out_dir', 'Work folder', 'Where converted cars and tracks are built (several hundred MB each). The converter also keeps what it builds once from your EVO install here, and its cache of upscaled textures, up to 8 GB (_aceconv); replaced conversions are kept in _replaced (see Old files below).', have.out_dir],
     ['threads', 'Threads', '0 = automatic: half of your cores, fewer when memory is short', true],
     ['memory_gb', 'Memory limit (GB)', '0 = automatic: what is free, less 2 GB for everything else', true],
   ];
@@ -339,6 +339,53 @@ async function convertPage() {
     + ' · server: ' + esc(info.server_mods || '?')));
   sc.append(sg, srow);
   root.append(sc);
+
+  // ---- old files: sizes first, deleted only when asked
+  const oc = el('details', 'card');
+  oc.innerHTML = '<summary style="cursor:pointer"><b style="font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim)">Old files</b>'
+    + ' <span class="tiny dim">what conversions leave on your disk</span></summary>';
+  const obody = el('div');
+  obody.style.marginTop = '10px';
+  oc.append(obody);
+  const osize = b => b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 1048576 ? Math.round(b / 1048576) + ' MB' : Math.ceil(b / 1024) + ' KB';
+  async function oldFiles() {
+    obody.innerHTML = '<span class="tiny dim">Measuring…</span>';
+    const r = await apiLong('convert/leftovers');
+    obody.innerHTML = '';
+    if (!r.ok) { obody.append(el('div', 'tiny', esc(r.error || 'could not measure'))); return; }
+    const gs = r.groups.filter(g => g.count);
+    if (!gs.length) { obody.append(el('div', 'tiny dim', 'Nothing to clean up.')); return; }
+    const del = el('button', 'sm');
+    const boxes = gs.map(g => {
+      const l = el('label', 'tiny', '<input type="checkbox"' + (g.safe ? ' checked' : '') + '> ' + esc(g.label) + ' <b>' + osize(g.bytes) + '</b> ('
+        + g.count + ') <span class="dim">' + esc(g.note) + '</span>');
+      l.style.cssText = 'display:block;margin:4px 0';
+      obody.append(l);
+      const i = l.querySelector('input');
+      i.onchange = paintDel;
+      return i;
+    });
+    const picked = () => gs.filter((g, i) => boxes[i].checked);
+    function paintDel() {
+      const p = picked();
+      del.disabled = !p.length;
+      del.textContent = p.length ? 'Delete ' + osize(p.reduce((a, g) => a + g.bytes, 0)) : 'Delete';
+    }
+    paintDel();
+    del.onclick = async () => {
+      const p = picked();
+      if (!await ask('Delete these for good?\n\n' + p.map(g => '• ' + g.label + ' (' + osize(g.bytes) + '). ' + g.note).join('\n')
+        + '\n\nThis can\'t be undone. Mods in the game are not touched.', 'Delete')) return;
+      del.disabled = true;
+      const d = await apiLong('convert/cleanup', { what: p.map(g => g.key) });
+      toast(d.ok ? 'Freed ' + osize(d.freed) : (d.freed ? 'Freed ' + osize(d.freed) + ', but: ' : '') + (d.error || 'could not delete'), !d.ok);
+      if (p.some(g => g.key === 'sources' || g.key === 'uninstalled') && document.getElementById('cv-root')) convertPage(); else oldFiles();
+    };
+    del.style.marginTop = '8px';
+    obody.append(del);
+  }
+  oc.ontoggle = () => { if (oc.open) oldFiles(); };
+  root.append(oc);
 
   // ---- the grid
   const all = cars.cars || [];
@@ -574,12 +621,17 @@ async function convertPage() {
   // ---- actions
   go_.onclick = async () => {
     if (!cvPick) { toast('Pick a ' + noun + ' first', true); return; }
-    const r = T
-      ? await api('convert/track_start', { track: cvPick, id: idIn.value.trim(), install: cbC.querySelector('input').checked,
+    const send = overwrite => T
+      ? api('convert/track_start', { overwrite, track: cvPick, id: idIn.value.trim(), install: cbC.querySelector('input').checked,
           source: tSource, replace: replaceIds, layouts: tSel && tSel.size < tAll.length ? [...tSel] : [] })
-      : await api('convert/start', { car: cvPick, id: idIn.value.trim(), replace: replaceIds,
+      : api('convert/start', { overwrite, car: cvPick, id: idIn.value.trim(), replace: replaceIds,
           install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
           upscale: cbU.querySelector('input').checked });
+    let r = await send(false);
+    if (r.confirm === 'overwrite') {
+      if (!await ask(r.error + '.\n\nConverting replaces it. To keep both, cancel and type another id under Advanced.', 'Replace it')) return;
+      r = await send(true);
+    }
     if (r.ok) { wasRunning = true; poll(); } else toast(r.error || 'could not start', true);
   };
   stop.onclick = () => api('convert/cancel', {});

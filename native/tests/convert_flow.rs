@@ -100,7 +100,7 @@ fn main() {
     }
     // started by the last check below: convert, and be killed meanwhile
     if std::env::var_os("FLOW_ORPHAN").is_some() {
-        println!("{}", convert::start(&json!({"car": "my càr & co", "id": ID})));
+        println!("{}", convert::start(&json!({"car": "my càr & co", "id": ID, "overwrite": true})));
         std::thread::sleep(Duration::from_secs(60));
         return;
     }
@@ -249,6 +249,52 @@ fn main() {
     assert_eq!(last(car)["installed"].as_array().unwrap().len(), 1);
     std::fs::remove_file(&kspkg).unwrap();
     assert_eq!(last(car)["installed"], json!([]));
+
+    // an id another conversion or another mod has: asked first, then replaced
+    let car2 = ac1.join("content").join("cars").join("second");
+    std::fs::create_dir_all(&car2).unwrap();
+    std::fs::write(car2.join("data.acd"), b"x").unwrap();
+    std::fs::write(car2.join("car.kn5"), b"x").unwrap();
+    let r = convert::start(&json!({"car": "second", "id": ID}));
+    assert_eq!((r["ok"].as_bool(), r["confirm"].as_str()), (Some(false), Some("overwrite")), "{r}");
+    assert!(r["error"].as_str().unwrap().contains(car), "{r}");
+    assert_eq!(convert::start(&json!({"car": "second", "id": ID, "overwrite": true}))["ok"], true);
+    assert_eq!(wait()["state"], "done");
+    // it is "second"'s now, so it asks the other way round
+    assert_eq!(convert::start(&json!({"car": "second", "id": ID}))["ok"], true);
+    wait();
+    assert_eq!(convert::start(&json!({"car": car, "id": ID}))["confirm"], "overwrite");
+    std::fs::write(client.join("ks_somebody_elses.kspkg"), b"x").unwrap();
+    assert_eq!(convert::start(&json!({"car": car, "id": "ks_somebody_elses"}))["confirm"], "overwrite");
+    let r = converttrack::start(&json!({"track": "trk", "id": "test_trk", "install": false}));
+    assert_eq!(r["ok"], true, "its own track: {r}");
+    wait();
+
+    // old files: measured, and only what was picked and is ours goes
+    use acecm::convertclean;
+    let bytes = |k: &str| convertclean::leftovers()["groups"].as_array().unwrap().iter().find(|g| g["key"] == k).unwrap()["count"].as_u64().unwrap();
+    std::fs::write(out.join("ks_not_from_acecm.kspkg"), b"x").unwrap();
+    std::fs::create_dir_all(out.join("_replaced").join("my notes")).unwrap();
+    assert_eq!((bytes("packages"), bytes("replaced"), bytes("uninstalled"), bytes("sources")), (1, 1, 1, 2));
+    assert_eq!(convertclean::cleanup(&json!({"what": []}))["ok"], false);
+    let r = convertclean::cleanup(&json!({"what": ["packages", "replaced"]}));
+    assert!(r["ok"] == true && r["freed"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!((bytes("packages"), bytes("replaced"), bytes("uninstalled"), bytes("sources")), (0, 0, 1, 2));
+    assert!(kspkg.is_file() && out.join("ks_not_from_acecm.kspkg").is_file() && out.join("_replaced").join("my notes").is_dir());
+    convertclean::cleanup(&json!({"what": ["uninstalled", "sources"]}));
+    assert_eq!((bytes("uninstalled"), bytes("sources")), (0, 0));
+    assert!(cdir.is_dir() && !out.join("test_trk").exists());
+    // a work folder that is the mods folder: its packages are the installed ones
+    convert::save_settings(&json!({"out_dir": client}));
+    assert_eq!(bytes("packages"), 0);
+    convert::save_settings(&json!({"out_dir": out}));
+    // not during a conversion
+    let _ = std::fs::remove_file(out.join("started"));
+    std::env::set_var("FAKE", "slow");
+    assert_eq!(convert::start(&json!({"car": "second", "id": ID}))["ok"], true);
+    assert_eq!(convertclean::cleanup(&json!({"what": ["replaced"]}))["ok"], false);
+    convert::cancel();
+    wait();
 
     // a converter does not outlive us (its job object closes with the process)
     {

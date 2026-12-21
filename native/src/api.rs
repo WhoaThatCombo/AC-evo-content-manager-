@@ -427,7 +427,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/patches" | "/api/patches/inspect"
             | "/api/state" | "/api/install" | "/api/overview" | "/api/update/check" | "/api/update/status"
             | "/api/convert" | "/api/convert/cars" | "/api/convert/status" | "/api/convert/tracks"
-            | "/api/convert/track_info" | "/api/convert/earlier"
+            | "/api/convert/track_info" | "/api/convert/earlier" | "/api/convert/leftovers"
             | "/api/evoview/catalog" | "/api/evoview/caps" | "/api/evoview/setups" | "/api/evoview/state"
             | "/api/evoview/controls" | "/api/evoview/replays" | "/api/evoview/places" | "/api/evoview/host_state"
             | "/api/evoview/discover"),
@@ -454,7 +454,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/patches/save" | "/api/patches/apply" | "/api/patches/restore" | "/api/patches/delete" | "/api/hook/plan"
             | "/api/install/run" | "/api/install/remove" | "/api/update/apply" | "/api/app/restart"
             | "/api/app/show" | "/api/server_shortcut"
-            | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/uninstall"
+            | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/uninstall" | "/api/convert/cleanup"
             | "/api/convert/track_start" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
             | "/api/evoview/profile" | "/api/evoview/launch" | "/api/evoview/stop" | "/api/evoview/bind"
             | "/api/evoview/ffb" | "/api/evoview/wheel_setup" | "/api/evoview/host" | "/api/evoview/host_stop"
@@ -569,6 +569,8 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (true, "/api/convert/import") => { let id = bs("id"); json_resp(200, &blocking(move || crate::convert::import_dropped(&id)).await) }
         (true, "/api/convert/settings") => { let b = body.clone(); json_resp(200, &blocking(move || crate::convert::save_settings(&b)).await) }
         (true, "/api/convert/start") => { let b = body.clone(); json_resp(200, &blocking(move || crate::convert::start(&b)).await) }
+        (false, "/api/convert/leftovers") => json_resp(200, &blocking(crate::convertclean::leftovers).await),
+        (true, "/api/convert/cleanup") => { let b = body.clone(); json_resp(200, &blocking(move || crate::convertclean::cleanup(&b)).await) }
         (true, "/api/convert/cancel") => json_resp(200, &blocking(crate::convert::cancel).await),
         (false, "/api/convert/earlier") => {
             let (k, f) = (q_get(&query, "kind").unwrap_or_default(), q_get(&query, "folder").unwrap_or_default());
