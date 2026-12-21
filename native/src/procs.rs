@@ -329,6 +329,34 @@ pub fn kill(pid: u32) -> bool {
     !alive(pid)
 }
 
+/// Tie a helper process to this one: it ends when ACECM does, however that
+/// happens (a quit, an update, a crash). A converter left behind ran on for
+/// minutes with nobody to take its result, and its locked exe kept an
+/// update from replacing it.
+#[cfg(windows)]
+pub fn tie_to_us(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::*;
+    // one job object for the process, its handle never closed: Windows
+    // closes it when we end, and that ends everything in it
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    unsafe {
+        let job = *JOB.get_or_init(|| {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let mut i: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(h, JobObjectExtendedLimitInformation, &i as *const _ as *const _, std::mem::size_of_val(&i) as u32);
+            h as usize
+        });
+        if job != 0 {
+            AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn tie_to_us(_child: &std::process::Child) {}
+
 /// Is the game itself running? (backend._game_running)
 pub fn game_running() -> bool {
     !pids_named(&["AssettoCorsaEVO"]).is_empty()

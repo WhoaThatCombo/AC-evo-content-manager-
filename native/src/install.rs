@@ -123,6 +123,20 @@ pub fn after_content_change() {
     registry::forget_public_sizes();
 }
 
+/// Car mods / tracks were converted, replaced or removed (convert.rs,
+/// converttrack.rs): the names in `gone` leave the shares, and every cached
+/// list is read again.
+pub(crate) fn mods_changed(gone_cars: &[String], gone_tracks: &[String]) {
+    for c in gone_cars {
+        unshare_name(Some(c), None);
+    }
+    for t in gone_tracks {
+        unshare_name(None, Some(t));
+    }
+    refresh_lobby();
+    after_content_change();
+}
+
 // ------------------------------------------------------------------ cars --
 /// Perform the copy fix_hint describes.
 pub fn apply_fix(name: &str) -> Value {
@@ -1232,6 +1246,17 @@ pub fn drop_part_open(did: &str, filename: &str) -> Result<(PathBuf, std::fs::Fi
     Ok((dest, f))
 }
 
+/// Uploads nobody finished (the window closed half-way; up to 8 GB each):
+/// gone after a day. Called at startup.
+pub fn drop_sweep() {
+    for e in std::fs::read_dir(drop_root()).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86400);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 pub const DROP_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 
 pub fn drop_cleanup(did: &str) {
@@ -1291,6 +1316,18 @@ pub fn remove_track(folder: &str) -> Value {
     let Ok(dest) = under(&contentsync::tracks_dir(), &[&folder]) else { return json!({"ok": false, "error": "bad track folder"}) };
     if !dest.is_dir() {
         return json!({"ok": false, "error": "that track is not installed"});
+    }
+    // a converted track goes the way it came: its exact rows, and the
+    // pictures it put outside its folder
+    if crate::converttrack::converted_here(&folder).is_some() {
+        let mut r = crate::converttrack::uninstall(&json!({"id": folder}));
+        if r["ok"] == true {
+            r["folder"] = json!(folder);
+            r["unregistered"] = json!(true);
+        } else if crate::procs::game_running() {
+            r["needs_close"] = json!(true);
+        }
+        return r;
     }
     let pkg = crate::trackdeploy::client_kspkg();
     let unreg = match &pkg {

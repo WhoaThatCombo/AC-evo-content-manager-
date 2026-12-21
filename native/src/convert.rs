@@ -33,19 +33,47 @@ pub(crate) struct Job {
     pub(crate) lines: Vec<String>,
     pub(crate) started: Option<Instant>,
     pub(crate) secs: f64,
-    pub(crate) pid: u32,
     pub(crate) result: Value,
     pub(crate) cancel: bool,
+    /// files are going into the game: too late to stop
+    pub(crate) installing: bool,
 }
 
 pub(crate) static JOB: LazyLock<Mutex<Job>> = LazyLock::new(|| Mutex::new(Job {
-    state: "idle", car: String::new(), id: String::new(), lines: Vec::new(), started: None, secs: 0.0, pid: 0, result: Value::Null, cancel: false,
+    state: "idle", car: String::new(), id: String::new(), lines: Vec::new(), started: None, secs: 0.0, result: Value::Null, cancel: false, installing: false,
 }));
+
+/// The converter process of the running job, held so Stop ends exactly that
+/// process (a bare pid may belong to someone else once it has exited).
+static CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 
 impl Job {
     pub(crate) fn running(what: String, id: String) -> Job {
-        Job { state: "running", car: what, id, lines: Vec::new(), started: Some(Instant::now()), secs: 0.0, pid: 0, result: Value::Null, cancel: false }
+        Job { state: "running", car: what, id, lines: Vec::new(), started: Some(Instant::now()), secs: 0.0, result: Value::Null, cancel: false, installing: false }
     }
+}
+
+/// Lives as long as a job's thread: a panic there ends the job as an error
+/// instead of leaving it "running" (and every later one refused) for ever.
+pub(crate) struct JobEnd;
+
+impl Drop for JobEnd {
+    fn drop(&mut self) {
+        let mut j = JOB.lock().unwrap_or_else(|e| e.into_inner());
+        if j.state == "running" {
+            j.state = "error";
+            j.result = json!({"ok": false, "error": "the conversion stopped unexpectedly - see ACECM's log"});
+        }
+    }
+}
+
+/// From here on the job installs: false when Stop was pressed before.
+pub(crate) fn begin_install() -> bool {
+    let mut j = JOB.lock().unwrap();
+    if !j.cancel {
+        j.installing = true;
+    }
+    !j.cancel
 }
 
 fn exe_dir() -> PathBuf {
@@ -72,6 +100,15 @@ pub fn converter() -> Option<PathBuf> {
 pub const CONVERTER_REV: &str = env!("ACECM_CONVERTER_REV");
 
 fn default_ac1_root() -> String {
+    // Steam knows which library it is in (asked until it is found)
+    static FOUND: Mutex<String> = Mutex::new(String::new());
+    let mut f = FOUND.lock().unwrap();
+    if f.is_empty() {
+        *f = crate::detect::steam_app_dir("244210");
+    }
+    if !f.is_empty() {
+        return f.clone();
+    }
     let c = [
         PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\assettocorsa"),
         PathBuf::from(r"D:\SteamLibrary\steamapps\common\assettocorsa"),
@@ -90,9 +127,9 @@ fn defaults() -> Map<String, Value> {
     m.insert("threads".into(), json!(0));
     // 0 = automatic: what is free, less a safety margin
     m.insert("memory_gb".into(), json!(0));
-    // upscale low-resolution colour maps (the converter's --upscale, with
-    // the bundled Real-ESRGAN): on by default; the first conversion is
-    // slower and packages larger, later ones reuse the cache
+    // upscale low-resolution maps (the converter's --upscale, its own
+    // upscaler): on by default; the first conversion is a little slower and
+    // packages larger, later ones reuse the cache
     m.insert("upscale".into(), json!(true));
     m
 }
@@ -223,7 +260,7 @@ pub(crate) fn game_content() -> PathBuf {
 /// A short converter command's stdout lines (ids, earlier conversions).
 pub(crate) fn query(args: &[String]) -> Result<Vec<String>, String> {
     let conv = converter().ok_or("the converter is missing from this build")?;
-    let o = command(&conv, args).stdout(Stdio::piped()).stderr(Stdio::piped()).output().map_err(|e| format!("could not run the converter: {e}"))?;
+    let o = output(&mut command(&conv, args)).map_err(|e| format!("could not run the converter: {e}"))?;
     if !o.status.success() {
         let e = String::from_utf8_lossy(&o.stderr);
         return Err(e.lines().last().unwrap_or("the converter failed").to_string());
@@ -231,15 +268,118 @@ pub(crate) fn query(args: &[String]) -> Result<Vec<String>, String> {
     Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim_end().to_string()).collect())
 }
 
+/// Command::output() for a converter process that must not outlive ACECM.
+pub(crate) fn output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    procs::tie_to_us(&child);
+    child.wait_with_output()
+}
+
+/// Each line of `r`. ⚠ Not lines(): that ends at the first byte that is not
+/// UTF-8 (a graphics driver's message), and the closed pipe then kills the
+/// converter at its next print.
+fn each_line(r: impl std::io::Read, f: impl Fn(String)) {
+    let mut r = BufReader::new(r);
+    let mut b = Vec::new();
+    while matches!(r.read_until(b'\n', &mut b), Ok(n) if n > 0) {
+        f(String::from_utf8_lossy(&b).trim_end().to_string());
+        b.clear();
+    }
+}
+
+/// Run one converter process of the job: `on(is_stderr, line)` hears its
+/// output, Stop ends it. Ok = its exit code.
+fn run_child(cmd: &mut Command, on: &(dyn Fn(bool, String) + Sync)) -> std::io::Result<i32> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    procs::tie_to_us(&child);
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    *CHILD.lock().unwrap() = Some(child);
+    // Stop pressed before there was a process to end
+    if JOB.lock().unwrap().cancel {
+        kill_child();
+    }
+    std::thread::scope(|s| {
+        s.spawn(|| { if let Some(e) = err { each_line(e, |l| on(true, l)) } });
+        if let Some(o) = out { each_line(o, |l| on(false, l)) }
+    });
+    loop {
+        let done = CHILD.lock().unwrap().as_mut().map(|c| c.try_wait());
+        match done {
+            Some(Ok(None)) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            r => {
+                *CHILD.lock().unwrap() = None;
+                return match r { Some(Ok(Some(s))) => Ok(s.code().unwrap_or(-1)), Some(Err(e)) => Err(e), _ => Ok(-1) };
+            }
+        }
+    }
+}
+
+fn kill_child() {
+    if let Some(c) = CHILD.lock().unwrap().as_mut() {
+        let _ = c.kill();
+    }
+}
+
+/// Why a conversion failed, from its output: the converter's own error (the
+/// disk is full, a file it cannot read), else the exit code.
+pub(crate) fn why_failed(code: i32, lines: &[String]) -> String {
+    if let Some(e) = lines.iter().rev().find_map(|l| l.strip_prefix("! error: ")) {
+        return e.to_string();
+    }
+    match lines.iter().rposition(|l| l.starts_with("! ") && l.contains("panicked at")) {
+        Some(i) => format!("the converter crashed: {}", lines.get(i + 1).and_then(|l| l.strip_prefix("! ")).unwrap_or("no message")),
+        None => format!("converter exited with code {code}"),
+    }
+}
+
+/// What a stopped or crashed run left in the work folder: half-written
+/// packages, half-generated donor / template folders (whose process is
+/// gone) and day-old .acemod rebuilds. Call with no conversion running.
+fn sweep_work(out: &Path) {
+    let list = |d: &Path| std::fs::read_dir(d).map(|r| r.flatten().collect::<Vec<_>>()).unwrap_or_default();
+    for e in list(out) {
+        if e.file_name().to_string_lossy().ends_with(".kspkg.part") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    for e in list(&out.join("_aceconv")) {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let pid = ["donor.tmp-", "fmod_template.tmp-"].iter().find_map(|p| n.strip_prefix(p)).and_then(|p| p.parse::<u32>().ok());
+        if pid.is_some_and(|p| !procs::alive(p)) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    for e in list(&out.join("_acemod_install")) {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86400);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// The work folder, ready for a conversion of up to `need` bytes.
+pub(crate) fn prepare_work(out: &Path, need: u64) -> Result<(), String> {
+    if !out.is_absolute() {
+        return Err(format!("the work folder \"{}\" is not a full path - set it under Setup", out.display()));
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("work folder {}: {e}", out.display()))?;
+    match crate::install::room_for(out, need) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Run a conversion, streaming its output into the job. None when it could
 /// not start (the job says why). (exit code, seconds, cancelled)
 pub(crate) fn run_converter(conv: &Path, args: &[String], cwd: &Path) -> Option<(i32, f64, bool)> {
     let t0 = Instant::now();
+    sweep_work(cwd);
     let (t, why) = threads();
     JOB.lock().unwrap().lines.push(format!("ACECM: converter {} with {t} thread(s) - {why}", if CONVERTER_REV.is_empty() { "(local build)" } else { CONVERTER_REV }));
     let mut cmd = command(conv, args);
-    cmd.current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
+    cmd.current_dir(cwd);
+    let push = |err: bool, l: String| JOB.lock().unwrap().lines.push(if err { format!("! {l}") } else { l });
+    let code = match run_child(&mut cmd, &push) {
         Ok(c) => c,
         Err(e) => {
             let mut j = JOB.lock().unwrap();
@@ -248,50 +388,37 @@ pub(crate) fn run_converter(conv: &Path, args: &[String], cwd: &Path) -> Option<
             return None;
         }
     };
-    procs::invalidate_snapshot();
-    JOB.lock().unwrap().pid = child.id();
-    let err = child.stderr.take().map(|e| std::thread::spawn(move || {
-        for l in BufReader::new(e).lines().map_while(Result::ok) {
-            JOB.lock().unwrap().lines.push(format!("! {l}"));
-        }
-    }));
-    if let Some(o) = child.stdout.take() {
-        for l in BufReader::new(o).lines().map_while(Result::ok) {
-            JOB.lock().unwrap().lines.push(l);
-        }
+    let cancelled = JOB.lock().unwrap().cancel;
+    if code != 0 {
+        sweep_work(cwd);
     }
-    if let Some(h) = err {
-        let _ = h.join();
-    }
-    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-    Some((code, t0.elapsed().as_secs_f64(), JOB.lock().unwrap().cancel))
+    Some((code, t0.elapsed().as_secs_f64(), cancelled))
 }
 
 /// Run `aceconv check-car` / `check-track`: the summary {ok, errors,
 /// warnings, lines}. The lines also go to the job's output.
 pub(crate) fn check(conv: &Path, args: &[String]) -> Value {
-    let out = command(conv, args).stdout(Stdio::piped()).stderr(Stdio::piped()).output();
-    let (ok, lines) = match out {
-        Ok(o) => {
-            let mut l: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.to_string()).collect();
-            l.extend(String::from_utf8_lossy(&o.stderr).lines().map(|x| format!("! {x}")));
-            (o.status.success(), l)
+    JOB.lock().unwrap().lines.push(format!("ACECM: checking the result ({})", args.first().map(|s| s.as_str()).unwrap_or("")));
+    let (so, se) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+    let code = run_child(&mut command(conv, args), &|err, l| if err { se.lock().unwrap().push(format!("! {l}")) } else { so.lock().unwrap().push(l) });
+    let (ok, lines) = match code {
+        Ok(c) => {
+            let mut l = so.into_inner().unwrap();
+            l.extend(se.into_inner().unwrap());
+            (c == 0, l)
         }
         Err(e) => (false, vec![format!("could not run the validator: {e}")]),
     };
     // "<what>: N files, R references, E errors, W warnings"
     let count = |word: &str| -> Option<u64> {
         let first = lines.first()?;
-        let i = first.find(&format!(" {word}"))?;
+        // the last one: <what> is a path and may hold the word itself
+        let i = first.rfind(&format!(" {word}"))?;
         first[..i].rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
     };
     let errors = count("errors").unwrap_or(if ok { 0 } else { 1 });
     let warnings = count("warnings").unwrap_or(0);
-    {
-        let mut j = JOB.lock().unwrap();
-        j.lines.push(format!("ACECM: checking the result ({})", args.first().map(|s| s.as_str()).unwrap_or("")));
-        j.lines.extend(lines.iter().map(|l| format!("  check: {l}")));
-    }
+    JOB.lock().unwrap().lines.extend(lines.iter().map(|l| format!("  check: {l}")));
     json!({"ok": ok, "errors": errors, "warnings": warnings, "lines": lines})
 }
 
@@ -310,7 +437,51 @@ pub(crate) fn history() -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-pub(crate) fn save_history(h: &Map<String, Value>) {
+/// Change the history: one read-edit-write at a time (a finishing job and
+/// an uninstall used to drop each other's change).
+pub(crate) fn edit_history(f: impl FnOnce(&mut Map<String, Value>)) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = history();
+    f(&mut h);
+    save_history(&h);
+}
+
+/// Remember how a conversion went. ⚠ After a failure, an earlier conversion
+/// still in the game keeps its id: the page's Remove button goes by it.
+pub(crate) fn record(kind: &str, key: String, mut entry: Value) {
+    edit_history(|h| {
+        if entry["ok"] != true && entry["built"] != true {
+            if let Some(old) = history_id(h, &key, kind).filter(|i| !in_game(kind, i).is_empty()) {
+                entry["id"] = json!(old);
+            }
+        }
+        h.insert(key, entry);
+    });
+}
+
+/// Where a converted id is installed now, from the folders themselves (the
+/// history goes stale when a mod is removed or replaced elsewhere).
+pub(crate) fn in_game(kind: &str, id: &str) -> Vec<Value> {
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return vec![];
+    }
+    if kind == "tracks" {
+        return crate::converttrack::converted_here(id).map(|p| json!({"to": p.to_string_lossy()})).into_iter().collect();
+    }
+    [("game", mods::client_mods_dir()), ("server", mods::mods_dir())].into_iter()
+        .map(|(to, d)| (to, Path::new(&d).join(format!("{id}.kspkg")))).filter(|(_, p)| p.is_file())
+        .map(|(to, p)| json!({"to": to, "path": p.to_string_lossy()})).collect()
+}
+
+/// A list entry's `last`: its history, with where it is installed now.
+pub(crate) fn last_of(h: &Map<String, Value>, key: &str, kind: &str) -> Value {
+    let Some(mut e) = h.get(key).cloned().filter(|e| e.is_object()) else { return Value::Null };
+    e["installed"] = json!(in_game(kind, e["id"].as_str().unwrap_or("")));
+    e
+}
+
+fn save_history(h: &Map<String, Value>) {
     let p = history_path();
     let _ = std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")));
     let tmp = p.with_extension("json.tmp");
@@ -335,6 +506,12 @@ pub(crate) fn valid_id(kind: &str, id: &str) -> bool {
     } else {
         chars && (3..=16).contains(&id.len())
     }
+}
+
+/// Is `id` one of the game's own cars / tracks? A conversion under it would
+/// shadow (a track: take the rows of) the stock one.
+pub(crate) fn is_stock(kind: &str, id: &str) -> bool {
+    crate::kspkg::find_entry(&game_content(), &format!(r"content\{kind}\{id}").to_lowercase()).ok().flatten().is_some()
 }
 
 static IDS: LazyLock<Mutex<std::collections::HashMap<String, String>>> = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
@@ -421,7 +598,9 @@ pub(crate) fn reset_car_settings(ids: &[String]) -> Value {
     let mut removed = Vec::new();
     let mut errors = Vec::new();
     for id in ids {
-        match query(&["reset-car-settings".into(), id.clone()]) {
+        // ⚠ the folder just backed up: the converter's own default misses a
+        // moved Saved Games
+        match query(&["reset-car-settings".into(), id.clone(), "--dir".into(), saved.to_string_lossy().into_owned()]) {
             Ok(lines) => removed.extend(lines.into_iter().filter(|l| l.starts_with("removed "))),
             Err(e) => errors.push(format!("{id}: {e}")),
         }
@@ -469,7 +648,14 @@ pub fn save_settings(body: &Value) -> Value {
     let mut cur = match config::load().get("convert") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
     for k in ["ac1_root", "out_dir", "extra_dirs"] {
         if let Some(v) = body.get(k).and_then(|v| v.as_str()) {
-            cur.insert(k.into(), json!(v.trim()));
+            // "Copy as path" puts quotes around it
+            let v = if k == "extra_dirs" { v.trim() } else { v.trim().trim_matches('"').trim() };
+            // ⚠ the converter runs IN the work folder: a relative one would
+            // be looked up inside itself
+            if k != "extra_dirs" && !v.is_empty() && !Path::new(v).is_absolute() {
+                return json!({"ok": false, "error": format!("\"{v}\" is not a full path (like D:\\Games\\assettocorsa)")});
+            }
+            cur.insert(k.into(), json!(v));
         }
     }
     for k in ["threads", "memory_gb"] {
@@ -602,14 +788,15 @@ fn stamp_of(p: &Path) -> Option<(u64, u64)> {
     Some((md.len(), md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
 }
 
-/// The cached verdict for `key` at `stamp`, else compute and remember it.
-fn lock_cached(key: String, stamp: (u64, u64), compute: impl FnOnce() -> bool) -> bool {
+/// The cached verdict for `key` at `stamp`, else compute and remember it
+/// (None = could not tell: treated as open, asked again next time).
+fn lock_cached(key: String, stamp: (u64, u64), compute: impl FnOnce() -> Option<bool>) -> bool {
     if let Some(&(l, t, v)) = LOCKS.lock().unwrap().map.get(&key) {
         if (l, t) == stamp {
             return v;
         }
     }
-    let v = compute();
+    let Some(v) = compute() else { return false };
     let mut g = LOCKS.lock().unwrap();
     g.map.insert(key, (stamp.0, stamp.1, v));
     g.dirty = true;
@@ -649,17 +836,19 @@ pub(crate) fn kn5_marked(p: &Path) -> bool {
                 return has(&buf[..n]);
             }
             false
-        }).unwrap_or(false)
+        }).ok()
     })
 }
 
-/// Ask the converter (`aceconv <cmd> <path>`): exit 0 = it opens.
-fn converter_opens(cmd: &str, p: &Path) -> bool {
-    converter().is_some_and(|c| {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new(c).arg(cmd).arg(p).creation_flags(0x0800_0000)
-            .output().map(|o| o.status.success()).unwrap_or(false)
-    })
+/// Ask the converter (`aceconv <cmd> <path>`): exit 1 = locked, 0 = it
+/// opens; None when it could not be asked (missing, blocked, crashed).
+fn converter_locked(cmd: &str, p: &Path) -> Option<bool> {
+    let args = [cmd.to_string(), p.to_string_lossy().into_owned()];
+    match output(&mut command(&converter()?, &args)).ok()?.status.code() {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
 }
 
 /// A car is locked when some kn5 carries the marker AND the converter cannot
@@ -677,7 +866,7 @@ pub(crate) fn car_protected(dir: &Path) -> bool {
             stamp = (stamp.0.wrapping_add(l), stamp.1.max(t));
         }
     }
-    lock_cached(format!("c|{}", dir.display()), stamp, || !converter_opens("car-lock", dir))
+    lock_cached(format!("c|{}", dir.display()), stamp, || converter_locked("car-lock", dir))
 }
 
 /// One kn5 (track models): marked by CSP and not decryptable by the converter.
@@ -686,7 +875,7 @@ pub(crate) fn kn5_protected(p: &Path) -> bool {
         return false;
     }
     let Some(stamp) = stamp_of(p) else { return false };
-    lock_cached(format!("f|{}", p.display()), stamp, || !converter_opens("kn5-lock", p))
+    lock_cached(format!("f|{}", p.display()), stamp, || converter_locked("kn5-lock", p))
 }
 
 /// Locked by its author (any kn5 carries CSP's marker), whether or not the
@@ -856,21 +1045,40 @@ pub fn import_dropped(did: &str) -> Value {
             });
             continue;
         }
-        let stem: String = name.split('.').next().unwrap_or("").chars()
+        // ⚠ the whole name less its extension: cut at the first dot, "v1.2
+        // BMW.zip" and "v1.2 Audi.zip" both became "v1" and replaced each other
+        let cut = [".tar.gz", ".tgz", ".tar", ".zip"].iter().find(|x| low.ends_with(*x)).map_or(0, |x| x.len());
+        let stem: String = name.get(..name.len() - cut).unwrap_or(&name).chars()
             .map(|c| if c.is_ascii_alphanumeric() || "-_ ()".contains(c) { c } else { '_' }).collect();
         let stem = if stem.trim().is_empty() { "mod".to_string() } else { stem.trim().to_string() };
+        // unpacked beside, then swapped in: a bad archive must not take the
+        // earlier import of that name with it
         let dest = imports_dir().join(&stem);
-        let _ = std::fs::remove_dir_all(&dest);
-        if let Err(e) = unpack(f, &dest) {
-            let _ = std::fs::remove_dir_all(&dest);
+        // (under drop\, which is swept of what a crash leaves)
+        let part = imports_dir().with_file_name("drop").join(format!("unpack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&part);
+        let r = crate::archive::entries(f).and_then(|es| match crate::install::room_for(&dest, es.iter().map(|e| e.size).sum()) {
+            Some(e) => Err(e),
+            None => unpack(f, &part),
+        }).and_then(|_| {
+            if scan_extra("cars", &part).is_empty() && scan_extra("tracks", &part).is_empty() {
+                return Err("no Assetto Corsa car or track inside (a car has data.acd and a .kn5)".into());
+            }
+            std::fs::create_dir_all(imports_dir()).map_err(|e| e.to_string())?;
+            crate::install::swap_in(&part, &dest)
+        });
+        if let Err(e) = r {
+            let _ = std::fs::remove_dir_all(&part);
             errors.push(format!("{name}: {e}"));
             continue;
         }
         let (c, t) = (scan_extra("cars", &dest), scan_extra("tracks", &dest));
-        if c.is_empty() && t.is_empty() {
-            let _ = std::fs::remove_dir_all(&dest);
-            errors.push(format!("{name}: no Assetto Corsa car or track inside (a car has data.acd and a .kn5)"));
-            continue;
+        // a folder name seen earlier wins the pick list (source_items)
+        for (kind, p) in c.iter().map(|p| ("cars", p)).chain(t.iter().map(|p| ("tracks", p))) {
+            let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(other) = source_item(kind, &n).filter(|o| o != p) {
+                errors.push(format!("{n} is also at {} - that copy is the one converted, not the dropped one", other.display()));
+            }
         }
         let names = |v: Vec<PathBuf>| v.into_iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>();
         cars.extend(names(c));
@@ -985,7 +1193,7 @@ pub fn cars() -> Value {
         if from_extra("cars", &p) {
             c.insert("from".into(), json!(p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
         }
-        c.insert("last".into(), hist.get(&folder).cloned().unwrap_or(Value::Null));
+        c.insert("last".into(), last_of(&hist, &folder, "cars"));
         out.push(c);
     }
     locks_flush();
@@ -1013,22 +1221,33 @@ pub(crate) fn valid_folder(f: &str) -> bool {
     !f.is_empty() && !f.contains(['/', '\\', ':', '\0']) && f != "." && f != ".."
 }
 
-/// Copy beside then rename: a half-written kspkg in the mods folder would
-/// crash the game.
-fn place(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+/// Put a package's files into a mods folder: every one copied beside first,
+/// then renamed over the old ones (a half-written kspkg there would crash
+/// the game). On an error the installed copy is left as it was and no
+/// partial copy stays behind.
+fn place(files: &[&Path], dir: &Path) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let name = src.file_name().ok_or("bad file name")?;
-    let dst = dir.join(name);
-    let tmp = dir.join(format!("{}.acecm.tmp", name.to_string_lossy()));
-    std::fs::copy(src, &tmp).map_err(|e| format!("copy to {}: {e}", dir.display()))?;
-    if dst.exists() {
-        if let Err(e) = std::fs::remove_file(&dst) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("{} is in use ({e}) - close the game first", dst.display()));
-        }
+    let total = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+    if let Some(e) = crate::install::room_for(dir, total) {
+        return Err(e);
     }
-    std::fs::rename(&tmp, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-    Ok(dst)
+    let mut todo: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let r = (|| {
+        for f in files {
+            let name = f.file_name().ok_or("bad file name")?.to_string_lossy().into_owned();
+            let tmp = dir.join(format!("{name}.acecm.tmp"));
+            todo.push((tmp.clone(), dir.join(name)));
+            std::fs::copy(f, &tmp).map_err(|e| format!("copy to {}: {e}", dir.display()))?;
+        }
+        for (tmp, dst) in &todo {
+            std::fs::rename(tmp, dst).map_err(|e| format!("could not replace {} ({e}) - close the game / stop the server, then convert again", dst.display()))?;
+        }
+        Ok(())
+    })();
+    for (tmp, _) in &todo {
+        let _ = std::fs::remove_file(tmp);
+    }
+    r.map(|_| todo.into_iter().map(|t| t.1).collect())
 }
 
 /// Take an earlier conversion `<id>.kspkg` + `<id>.json` out of a mods
@@ -1044,8 +1263,11 @@ fn retire_car(dir: &Path, id: &str, stamp: u64) -> Result<Vec<String>, String> {
         std::fs::create_dir_all(&keep).map_err(|e| format!("{}: {e}", keep.display()))?;
         let to = keep.join(format!("{id}.{ext}"));
         if std::fs::rename(&p, &to).is_err() {
-            std::fs::copy(&p, &to).map_err(|e| format!("keep {}: {e}", p.display()))?;
-            std::fs::remove_file(&p).map_err(|e| format!("{} is in use ({e}) - close the game first", p.display()))?;
+            // another drive, or in use: then no copy is kept either
+            if let Err(e) = std::fs::copy(&p, &to).and_then(|_| std::fs::remove_file(&p)) {
+                let _ = std::fs::remove_file(&to);
+                return Err(format!("the earlier {} could not be taken out ({e}) - close the game / stop the server, then remove it", p.display()));
+            }
         }
         moved.push(p.to_string_lossy().into_owned());
     }
@@ -1061,12 +1283,16 @@ pub fn start(body: &Value) -> Value {
     // the Convert page's tick box, else the saved choice
     let upscale = body.get("upscale").and_then(|v| v.as_bool()).unwrap_or_else(|| settings().get("upscale").and_then(|v| v.as_bool()).unwrap_or(true));
     let replace: Vec<String> = body.get("replace").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string())
-        .filter(|x| *x != id && !x.is_empty() && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).collect()).unwrap_or_default();
+        // ⚠ file names ignore case: the same id in capitals is this car
+        .filter(|x| !x.eq_ignore_ascii_case(&id) && !x.is_empty() && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).collect()).unwrap_or_default();
     if !valid_folder(&car) {
         return json!({"ok": false, "error": "pick a car"});
     }
     if !valid_id("cars", &id) {
         return json!({"ok": false, "error": "a car id is ks_ followed by lower-case letters, digits and _, 13 to 37 characters in all"});
+    }
+    if is_stock("cars", &id) {
+        return json!({"ok": false, "error": format!("{id} is one of the game's own cars - pick another id")});
     }
     let st = settings();
     let ac1 = source_item("cars", &car).unwrap_or_else(|| Path::new(&s(&st, "ac1_root")).join("content").join("cars").join(&car));
@@ -1083,8 +1309,8 @@ pub fn start(body: &Value) -> Value {
     if car_protected(&ac1) {
         return json!({"ok": false, "error": "This car is protected by its author (CSP encryption), so it can't be converted. An unprotected copy from the author will work."});
     }
-    if let Err(e) = std::fs::create_dir_all(&out) {
-        return json!({"ok": false, "error": format!("output folder {}: {e}", out.display())});
+    if let Err(e) = prepare_work(&out, 1 << 30) {
+        return json!({"ok": false, "error": e});
     }
     {
         let mut j = JOB.lock().unwrap();
@@ -1098,10 +1324,12 @@ pub fn start(body: &Value) -> Value {
         "--upscale".into(), if upscale { "on" } else { "off" }.into()];
     logs::info(format!("convert: {car} -> {id}"));
     std::thread::spawn(move || {
+        let _end = JobEnd;
         let Some((code, secs, cancelled)) = run_converter(&conv, &args, &out) else { return };
         let pkg = out.join(format!("{id}.kspkg"));
         let manifest = out.join(format!("{id}.json"));
         let mut res = Map::new();
+        let mut cancelled = cancelled;
         let mut ok = code == 0 && pkg.is_file() && !cancelled;
         // never install what the validator rejects
         if ok {
@@ -1111,6 +1339,11 @@ pub fn start(body: &Value) -> Value {
                 res.insert("error".into(), json!("the converted car failed the pre-install check - not installed (see Details)"));
             }
             res.insert("check".into(), c);
+            // Stop during the check
+            if !begin_install() {
+                (ok, cancelled) = (false, true);
+                res.insert("error".into(), json!("cancelled"));
+            }
         }
         res.insert("code".into(), json!(code));
         res.insert("secs".into(), json!((secs * 10.0).round() / 10.0));
@@ -1125,13 +1358,13 @@ pub fn start(body: &Value) -> Value {
                 .into_iter().filter(|t| t.0).map(|t| (t.1, t.2)).collect();
             for (what, dir) in &targets {
                 let dir = PathBuf::from(dir);
-                for f in [&pkg, &manifest] {
-                    if !f.is_file() {
+                let files: Vec<&Path> = [&pkg, &manifest].into_iter().filter(|f| f.is_file()).map(|p| p.as_path()).collect();
+                match place(&files, &dir) {
+                    Ok(ps) => placed.extend(ps.iter().map(|p| json!({"to": what, "path": p.to_string_lossy()}))),
+                    Err(e) => {
+                        // the earlier conversion stays while the new one is not there
+                        warn.push(format!("{what}: {e}"));
                         continue;
-                    }
-                    match place(f, &dir) {
-                        Ok(p) => placed.push(json!({"to": what, "path": p.to_string_lossy()})),
-                        Err(e) => warn.push(format!("{what}: {e}")),
                     }
                 }
                 // the earlier conversions this one replaces
@@ -1142,7 +1375,9 @@ pub fn start(body: &Value) -> Value {
                     }
                 }
             }
-            if client && !placed.is_empty() {
+            let gone: Vec<String> = if retired.is_empty() { vec![] } else { replace.iter().filter(|o| in_game("cars", o).is_empty()).cloned().collect() };
+            crate::install::mods_changed(&gone, &[]);
+            if placed.iter().any(|p| p["to"] == "game") {
                 // stale saved cameras / mirrors would override the new car's
                 let mut ids = vec![id.clone()];
                 ids.extend(replace.iter().cloned());
@@ -1163,43 +1398,38 @@ pub fn start(body: &Value) -> Value {
                 res.insert("warnings".into(), json!(warn));
             }
         } else {
-            res.entry("error").or_insert(json!(if cancelled { "cancelled".to_string() } else { format!("converter exited with code {code}") }));
+            res.entry("error").or_insert_with(|| json!(if cancelled { "cancelled".to_string() } else { why_failed(code, &JOB.lock().unwrap().lines) }));
         }
         res.insert("ok".into(), json!(ok));
         let result = Value::Object(res);
         logs::info(format!("convert: {} -> {id}: ok={ok} {:.0} s", args[1], secs));
-        let car = {
-            let mut j = JOB.lock().unwrap();
-            j.state = if ok { "done" } else if cancelled { "cancelled" } else { "error" };
-            j.secs = secs;
-            j.pid = 0;
-            j.result = result.clone();
-            j.car.clone()
-        };
-        if cancelled {
-            return;
+        // ⚠ the history before the state: the page re-reads the list the
+        // moment it sees the job end
+        if !cancelled {
+            record("cars", car, json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "secs": (secs * 10.0).round() / 10.0,
+                "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}));
         }
-        let mut h = history();
-        h.insert(car, json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "secs": (secs * 10.0).round() / 10.0,
-            "installed": result.get("installed").cloned().unwrap_or(json!([])), "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}));
-        save_history(&h);
+        let mut j = JOB.lock().unwrap();
+        j.state = if ok { "done" } else if cancelled { "cancelled" } else { "error" };
+        j.secs = secs;
+        j.result = result;
     });
     json!({"ok": true, "started": true})
 }
 
 /// POST /api/convert/cancel
 pub fn cancel() -> Value {
-    let pid = {
+    {
         let mut j = JOB.lock().unwrap();
         if j.state != "running" {
             return json!({"ok": false, "error": "nothing is running"});
         }
+        if j.installing {
+            return json!({"ok": false, "error": "it is being put in the game already - remove it afterwards instead"});
+        }
         j.cancel = true;
-        j.pid
-    };
-    if pid != 0 {
-        procs::kill(pid);
     }
+    kill_child();
     json!({"ok": true})
 }
 
@@ -1207,7 +1437,7 @@ pub fn cancel() -> Value {
 /// and the server's mods folders (the converter output is kept).
 pub fn uninstall(body: &Value) -> Value {
     let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return json!({"ok": false, "error": "bad id"});
     }
     let mut removed = Vec::new();
@@ -1218,17 +1448,11 @@ pub fn uninstall(body: &Value) -> Value {
             if p.is_file() {
                 match std::fs::remove_file(&p) {
                     Ok(_) => removed.push(p.to_string_lossy().into_owned()),
-                    Err(e) => errors.push(format!("{}: {e}", p.display())),
+                    Err(e) => errors.push(format!("{} could not be deleted ({e}) - close the game / stop the server, then try again", p.display())),
                 }
             }
         }
     }
-    let mut h = history();
-    for v in h.values_mut() {
-        if v.get("id").and_then(|x| x.as_str()) == Some(id.as_str()) {
-            v["installed"] = json!([]);
-        }
-    }
-    save_history(&h);
+    crate::install::mods_changed(&if in_game("cars", &id).is_empty() { vec![id] } else { vec![] }, &[]);
     json!({"ok": errors.is_empty(), "removed": removed, "error": errors.join("; ")})
 }

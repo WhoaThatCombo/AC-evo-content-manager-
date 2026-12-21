@@ -41,7 +41,7 @@ fn plain(n: &str) -> bool {
 
 /// A folder-relative name from a package manifest that stays in its folder
 /// (the converter applies the same rule before it writes anything).
-fn safe_rel(p: &str) -> bool {
+pub(crate) fn safe_rel(p: &str) -> bool {
     !p.is_empty()
         && !p.starts_with(['/', '\\'])
         && p.split(['/', '\\']).all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains([':', '\0']))
@@ -210,6 +210,7 @@ fn run_pack(src: &Path, out: &Path, raw_bytes: u64, on_stage: &dyn Fn(&str)) -> 
     cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     on_stage("reading the files");
     let mut child = cmd.spawn().map_err(|e| format!("could not run the converter: {e}"))?;
+    crate::procs::tie_to_us(&child);
     let mut last = String::new();
     if let Some(err) = child.stderr.take() {
         for l in std::io::BufReader::new(err).lines().map_while(Result::ok) {
@@ -323,8 +324,7 @@ pub fn install(adv: &Value, entries: &[Value], progress: Option<crate::contentsy
         }
         let out = if kind == "car" { tmpdir.join(format!("{name}.kspkg")) } else { tmpdir.join("out") };
         let mut cmd = share_command(&conv, &["unpack-share".into(), pkg.to_string_lossy().into_owned(), out.to_string_lossy().into_owned()]);
-        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let o = cmd.output().map_err(|e| format!("could not run the converter: {e}"))?;
+        let o = crate::convert::output(&mut cmd).map_err(|e| format!("could not run the converter: {e}"))?;
         let _ = std::fs::remove_file(&pkg);
         if !o.status.success() {
             let e = String::from_utf8_lossy(&o.stderr);
@@ -435,7 +435,7 @@ pub fn export(kind: &str, name: &str, src: &Path, out: &Path) -> Result<Value, S
               "size": size, "raw_bytes": raw, "secs": secs}))
 }
 
-fn dir_bytes(d: &Path) -> u64 {
+pub(crate) fn dir_bytes(d: &Path) -> u64 {
     std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| {
         let p = e.path();
         if p.is_dir() { dir_bytes(&p) } else { e.metadata().map(|m| m.len()).unwrap_or(0) }
@@ -514,8 +514,7 @@ pub const OTHER_GAME: &str = "This package was made with a different game versio
 pub fn unpack(pkg: &Path, out: &Path) -> Result<(), String> {
     let conv = crate::convert::converter().ok_or("this build has no converter, so it cannot install an .acemod")?;
     let mut cmd = share_command(&conv, &["unpack-share".into(), pkg.to_string_lossy().into_owned(), out.to_string_lossy().into_owned()]);
-    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let o = cmd.output().map_err(|e| format!("could not run the converter: {e}"))?;
+    let o = crate::convert::output(&mut cmd).map_err(|e| format!("could not run the converter: {e}"))?;
     if o.status.success() {
         return Ok(());
     }
@@ -534,8 +533,7 @@ pub fn unpack(pkg: &Path, out: &Path) -> Result<(), String> {
 pub fn check_track(dir: &Path) -> Result<(), String> {
     let conv = crate::convert::converter().ok_or("no converter")?;
     let mut cmd = share_command(&conv, &["check-track".into(), dir.to_string_lossy().into_owned(), base_content().to_string_lossy().into_owned()]);
-    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    let o = cmd.output().map_err(|e| format!("could not run the validator: {e}"))?;
+    let o = crate::convert::output(&mut cmd).map_err(|e| format!("could not run the validator: {e}"))?;
     if o.status.success() {
         return Ok(());
     }

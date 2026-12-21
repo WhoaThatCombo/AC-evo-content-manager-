@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use crate::convert::{check, converter, default_ids, game_content, history, history_id, kn5_protected, now, run_converter, s, save_history, settings, valid_folder, valid_id, Job, JOB};
+use crate::convert::{begin_install, check, converter, default_ids, game_content, history, history_id, is_stock, kn5_protected, last_of, now, record, run_converter, s, settings, valid_folder, valid_id, why_failed, Job, JobEnd, JOB};
 use crate::{logs, mods, procs};
 
 pub(crate) fn has_layouts(dir: &Path) -> bool {
@@ -65,6 +65,7 @@ pub fn tracks() -> Value {
         return json!({"ok": false, "error": format!("No Assetto Corsa tracks folder at {}", root.display()), "tracks": []});
     }
     let hist = history();
+    let work = crate::convert::out_dir();
     let mut out = Vec::new();
     for p in cands {
         let Some(base) = crate::convert::cached_entry(&p, &TRACK_CACHE, |p| {
@@ -85,7 +86,14 @@ pub fn tracks() -> Value {
             t.insert("from".into(), json!(p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
         }
         let key = format!("track:{folder}");
-        t.insert("last".into(), hist.get(&key).cloned().unwrap_or(Value::Null));
+        let mut last = last_of(&hist, &key, "tracks");
+        if last.is_object() {
+            // the converted folder is there, passed its check, and can be
+            // installed without converting again
+            let good = last.get("built").or(last.get("ok")) == Some(&json!(true));
+            last["built"] = json!(good && work.join(last["id"].as_str().unwrap_or("-")).join("ui").join("track_decl.json").is_file());
+        }
+        t.insert("last".into(), last);
         out.push(t);
     }
     let folders: Vec<String> = out.iter().filter_map(|t| t.get("folder").and_then(|v| v.as_str()).map(String::from)).collect();
@@ -267,7 +275,7 @@ pub fn open(body: &Value) -> Value {
     // only a file inside the track, no climbing out
     let target = if file.is_empty() {
         None
-    } else if file.contains("..") || file.contains(':') || !dir.join(file).is_file() {
+    } else if !crate::acemod::safe_rel(file) || !dir.join(file).is_file() {
         return json!({"ok": false, "error": "no such file"});
     } else {
         Some(dir.join(file))
@@ -275,7 +283,11 @@ pub fn open(body: &Value) -> Value {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let mut cmd = std::process::Command::new(Path::new(&windir).join("explorer.exe"));
     match &target {
-        Some(p) => cmd.arg(format!("/select,{}", p.display())),
+        // explorer reads its command line itself: only the path is quoted
+        #[cfg(windows)]
+        Some(p) => { use std::os::windows::process::CommandExt; cmd.raw_arg(format!("/select,\"{}\"", p.display())) }
+        #[cfg(not(windows))]
+        Some(p) => cmd.arg(p),
         None => cmd.arg(&dir),
     };
     match cmd.spawn() {
@@ -294,7 +306,8 @@ fn unhex(st: &str) -> Option<Vec<u8>> {
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<u64> {
     std::fs::create_dir_all(dst)?;
     let mut n = 0;
-    for e in std::fs::read_dir(src)?.flatten() {
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
         let (a, b) = (e.path(), dst.join(e.file_name()));
         if a.is_dir() {
             n += copy_dir(&a, &b)?;
@@ -394,11 +407,31 @@ fn remove_ui_files(track_dir: &Path) -> usize {
     ui_files(&decl, track_dir).iter().filter(|(_, to)| std::fs::remove_file(to).is_ok()).count()
 }
 
+/// Copy a track's UI files into the mods folder.
+fn place_ui_files(decl: &Value, track_dir: &Path) -> Result<Vec<String>, String> {
+    let mut ui = Vec::new();
+    for (from, to) in ui_files(decl, track_dir) {
+        if let Some(p) = to.parent() {
+            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        std::fs::copy(&from, &to).map_err(|e| format!("copy to {}: {e}", to.display()))?;
+        ui.push(to.to_string_lossy().into_owned());
+    }
+    Ok(ui)
+}
+
+/// One track install or removal at a time (the Convert page, a dropped
+/// .acemod and Remove may overlap).
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Install a converted track folder `built` as `id`: name check, files into
 /// the mods, its UI images, then the declaration rows (and those of the
 /// earlier conversions in `replace`, which go). Ok = (what was done,
-/// replaced folders).
+/// replaced folders). ⚠ On an error (disk full, content.kspkg locked) the
+/// copy installed before is put back: its rows are still in the game's
+/// tables, and a listed track without its files does not load.
 pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Value, Vec<String>), String> {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if procs::game_running() {
         return Err("the game is running - close it first (installing changes content.kspkg)".into());
     }
@@ -406,35 +439,68 @@ pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Valu
     if decl["track_id"].as_str() != Some(id) {
         return Err(format!("{} declares track {:?}, not {id}", built.display(), decl["track_id"].as_str().unwrap_or("")));
     }
+    if is_stock("tracks", id) {
+        return Err(format!("{id} is one of the game's own tracks - convert under another id"));
+    }
+    // the rows are written as they are: they must be this track's
+    let row_ok = decl["tracks_table_row"].as_str().and_then(unhex).is_some_and(|r| {
+        let (n, b) = crate::tracktables::track_row_name_base(&r);
+        n.as_deref() == decl["display_name"].as_str() && b.is_some_and(|b| b.eq_ignore_ascii_case(&format!("content\\tracks\\{id}")))
+    });
+    if !row_ok {
+        return Err(format!("the declaration of {id} is for another track - not installed"));
+    }
+    if let Some((from, _)) = ui_files(&decl, built).into_iter().find(|(f, _)| !f.is_file()) {
+        return Err(format!("the declaration lists {} but it is not there", from.display()));
+    }
     // only earlier conversions (they carry a declaration) are replaced
-    let old: Vec<String> = replace.iter().filter(|o| converted_here(o).is_some()).cloned().collect();
+    let old: Vec<String> = replace.iter().filter(|o| !o.eq_ignore_ascii_case(id) && converted_here(o).is_some()).cloned().collect();
     let name = decl["display_name"].as_str().unwrap_or("").to_string();
     let mut ours = vec![id.to_string()];
     ours.extend(old.iter().cloned());
     if let Some(other) = name_clash(&name, &ours)? {
         return Err(format!("another installed track ({other}) is already called \"{name}\" - remove it (or tick Replace when it is an earlier conversion) and install again"));
     }
-    let dst = tracks_dir().join(id);
-    if dst.exists() {
-        if converted_here(id).is_none() {
-            return Err(format!("{} exists and was not made by the converter - not replacing it", dst.display()));
+    let tracks = tracks_dir();
+    let dst = tracks.join(id);
+    if dst.exists() && converted_here(id).is_none() {
+        return Err(format!("{} exists and was not made by the converter - not replacing it", dst.display()));
+    }
+    if let Some(e) = crate::install::room_for(&dst, crate::acemod::dir_bytes(built)) {
+        return Err(e);
+    }
+    std::fs::create_dir_all(&tracks).map_err(|e| format!("{}: {e}", tracks.display()))?;
+    // copied beside the tracks folder, then swapped in by renames
+    let stage = crate::install::staging_dir(&tracks.to_string_lossy())?;
+    let (fresh, before) = (stage.join("new"), stage.join("old"));
+    let swapped = std::cell::Cell::new(false);
+    let r = (|| -> Result<(Value, u64, Vec<String>), String> {
+        let n = copy_dir(built, &fresh).map_err(|e| format!("copy to {}: {e}", fresh.display()))?;
+        if dst.exists() {
+            std::fs::rename(&dst, &before).map_err(|e| format!("{} is in use ({e}) - close what has it open", dst.display()))?;
+            remove_ui_files(&before);
         }
+        std::fs::rename(&fresh, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        swapped.set(true);
+        let ui = place_ui_files(&decl, &dst)?;
+        Ok((declare(&decl, id, &old)?, n, ui))
+    })();
+    if r.is_err() && swapped.get() {
+        // the new copy out again
         remove_ui_files(&dst);
-        std::fs::remove_dir_all(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        let _ = std::fs::remove_dir_all(&dst);
     }
-    let n = copy_dir(built, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
-    let mut ui = Vec::new();
-    for (from, to) in ui_files(&decl, &dst) {
-        if !from.is_file() {
-            return Err(format!("the declaration lists {} but it is not there", from.display()));
+    if r.is_err() && before.exists() {
+        if let Err(e) = std::fs::rename(&before, &dst) {
+            // never delete the only copy
+            return Err(format!("{} - and the earlier copy could not be put back ({e}): it is at {}", r.unwrap_err(), before.display()));
         }
-        if let Some(p) = to.parent() {
-            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if let Some(d) = decl_of(id) {
+            let _ = place_ui_files(&d, &dst);
         }
-        std::fs::copy(&from, &to).map_err(|e| format!("copy to {}: {e}", to.display()))?;
-        ui.push(to.to_string_lossy().into_owned());
     }
-    let mut d = declare(&decl, id, &old)?;
+    let _ = std::fs::remove_dir_all(&stage);
+    let (mut d, n, ui) = r?;
     let mut replaced = Vec::new();
     for o in &old {
         if let Some(p) = converted_here(o) {
@@ -448,6 +514,7 @@ pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Valu
     d["ui_files"] = json!(ui);
     d["to"] = json!(dst.to_string_lossy());
     logs::info(format!("convert: installed track {id} ({n} files, {} UI files, replaced {replaced:?})", ui.len()));
+    crate::install::mods_changed(&[], &old.iter().filter(|o| converted_here(o).is_none()).cloned().collect::<Vec<_>>());
     Ok((d, replaced))
 }
 
@@ -459,7 +526,7 @@ pub fn install_api(body: &Value) -> Value {
         return json!({"ok": false, "error": "bad track id"});
     }
     let replace: Vec<String> = body.get("replace").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string())
-        .filter(|x| *x != id && valid_folder(x) && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).collect()).unwrap_or_default();
+        .filter(|x| !x.eq_ignore_ascii_case(&id) && valid_folder(x) && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).collect()).unwrap_or_default();
     let dir = body.get("dir").and_then(|v| v.as_str()).map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty());
     let built = match dir {
         Some(d) if Path::new(&d).is_absolute() => PathBuf::from(d),
@@ -470,17 +537,19 @@ pub fn install_api(body: &Value) -> Value {
         return json!({"ok": false, "error": "a conversion is running"});
     }
     match install_built(&built, &id, &replace) {
-        Ok((d, rep)) => {
-            let mut h = history();
-            for v in h.values_mut() {
-                if v.get("id").and_then(|x| x.as_str()) == Some(id.as_str()) {
-                    v["installed"] = json!([d.clone()]);
-                }
-            }
-            save_history(&h);
-            json!({"ok": true, "installed": d, "replaced": rep})
-        }
+        Ok((d, rep)) => json!({"ok": true, "installed": d, "replaced": rep}),
         Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+/// Remove what a stopped or failed run left at <work>\<id>: the converter
+/// refuses to write over a folder without a declaration, so one Stop kept
+/// that track from ever converting again. Only a folder it started itself
+/// (containers\ and ui\ made, no declaration yet) goes.
+fn clear_partial(out: &Path, id: &str) {
+    let d = out.join(id);
+    if out != tracks_dir() && d.join("containers").is_dir() && d.join("ui").is_dir() && !d.join("ui").join("track_decl.json").is_file() {
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 
@@ -489,7 +558,7 @@ fn tracks_dir() -> PathBuf {
 }
 
 /// A converted track's folder in the mods (it carries ui\track_decl.json).
-fn converted_here(id: &str) -> Option<PathBuf> {
+pub(crate) fn converted_here(id: &str) -> Option<PathBuf> {
     let d = tracks_dir().join(id);
     d.join("ui").join("track_decl.json").is_file().then_some(d)
 }
@@ -500,7 +569,7 @@ pub fn start(body: &Value) -> Value {
     let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let install = body.get("install").and_then(|v| v.as_bool()).unwrap_or(true);
     let replace: Vec<String> = body.get("replace").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string())
-        .filter(|x| *x != id && valid_folder(x) && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).collect()).unwrap_or_default();
+        .filter(|x| !x.eq_ignore_ascii_case(&id) && valid_folder(x) && x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).collect()).unwrap_or_default();
     let layouts: Vec<String> = body.get("layouts").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty() && valid_folder(x)).collect()).unwrap_or_default();
     if !valid_folder(&track) {
@@ -508,6 +577,9 @@ pub fn start(body: &Value) -> Value {
     }
     if !valid_id("tracks", &id) {
         return json!({"ok": false, "error": "a track id is 3 to 16 characters of a-z, 0-9 and _, starting with a letter"});
+    }
+    if is_stock("tracks", &id) {
+        return json!({"ok": false, "error": format!("{id} is one of the game's own tracks - pick another id")});
     }
     if install && procs::game_running() {
         return json!({"ok": false, "error": "Close the game first: installing a track changes content.kspkg, which the game keeps open."});
@@ -530,7 +602,9 @@ pub fn start(body: &Value) -> Value {
     if used_kn5s(&ac1).iter().any(|k| kn5_protected(k)) {
         return json!({"ok": false, "error": "This track is protected by its author (CSP encryption), so it can't be converted. If the author sent you an unencrypted copy, point \"Convert from\" at it."});
     }
-    let _ = std::fs::create_dir_all(&out);
+    if let Err(e) = crate::convert::prepare_work(&out, 2 << 30) {
+        return json!({"ok": false, "error": e});
+    }
     {
         let mut j = JOB.lock().unwrap();
         if j.state == "running" {
@@ -545,7 +619,10 @@ pub fn start(body: &Value) -> Value {
     }
     logs::info(format!("convert track: {track} -> {id}"));
     std::thread::spawn(move || {
-        let Some((code, secs, cancelled)) = run_converter(&conv, &args, &out) else { return };
+        let _end = JobEnd;
+        clear_partial(&out, &id);
+        let Some((code, secs, mut cancelled)) = run_converter(&conv, &args, &out) else { return };
+        clear_partial(&out, &id);
         let built = out.join(&id);
         let decl_path = built.join("ui").join("track_decl.json");
         let mut res = Map::new();
@@ -558,7 +635,16 @@ pub fn start(body: &Value) -> Value {
                 res.insert("error".into(), json!("the converted track failed the pre-install check - not installed (see Details)"));
             }
             res.insert("check".into(), c);
+            // Stop during the check
+            if !begin_install() {
+                (ok, cancelled) = (false, true);
+                res.insert("error".into(), json!("cancelled"));
+            }
         }
+        // a good build whose install fails (a name clash, the game open)
+        // can be installed later without converting again
+        let good = ok;
+        res.insert("built".into(), json!(good));
         res.insert("code".into(), json!(code));
         res.insert("secs".into(), json!((secs * 10.0).round() / 10.0));
         res.insert("folder".into(), json!(built.to_string_lossy()));
@@ -574,28 +660,23 @@ pub fn start(body: &Value) -> Value {
                 }
             }
         } else if !ok {
-            res.entry("error").or_insert(json!(if cancelled { "cancelled".to_string() } else { format!("converter exited with code {code}") }));
+            res.entry("error").or_insert_with(|| json!(if cancelled { "cancelled".to_string() } else { why_failed(code, &JOB.lock().unwrap().lines) }));
         }
         res.insert("ok".into(), json!(ok));
         res.insert("installed".into(), json!(installed));
         res.insert("replaced".into(), json!(replaced));
         let result = Value::Object(res);
         logs::info(format!("convert track: {id}: ok={ok} {secs:.0} s"));
-        let key = {
-            let mut j = JOB.lock().unwrap();
-            j.state = if ok { "done" } else if cancelled { "cancelled" } else { "error" };
-            j.secs = secs;
-            j.pid = 0;
-            j.result = result.clone();
-            j.car.clone()
-        };
-        if cancelled {
-            return;
+        // ⚠ the history before the state: the page re-reads the list the
+        // moment it sees the job end
+        if !cancelled {
+            record("tracks", format!("track:{track}"), json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "built": good, "secs": (secs * 10.0).round() / 10.0,
+                "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}));
         }
-        let mut h = history();
-        h.insert(key, json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "secs": (secs * 10.0).round() / 10.0, "installed": installed,
-            "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}));
-        save_history(&h);
+        let mut j = JOB.lock().unwrap();
+        j.state = if ok { "done" } else if cancelled { "cancelled" } else { "error" };
+        j.secs = secs;
+        j.result = result;
     });
     json!({"ok": true, "started": true})
 }
@@ -610,6 +691,7 @@ pub fn uninstall(body: &Value) -> Value {
     if procs::game_running() {
         return json!({"ok": false, "error": "Close the game first."});
     }
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(dst) = converted_here(&id) else {
         return json!({"ok": false, "error": format!("{} is not a converted track", tracks_dir().join(&id).display())});
     };
@@ -617,17 +699,20 @@ pub fn uninstall(body: &Value) -> Value {
     if let Err(e) = write_tables(&t, &c, &[], &[]) {
         return json!({"ok": false, "error": e});
     }
-    let ui = remove_ui_files(&dst);
-    let removed = std::fs::remove_dir_all(&dst).is_ok();
-    let mut h = history();
-    for v in h.values_mut() {
-        if v.get("id").and_then(|x| x.as_str()) == Some(id.as_str()) {
-            v["installed"] = json!([]);
-        }
-    }
-    save_history(&h);
+    crate::install::mods_changed(&[], &[id.clone()]);
+    // moved aside whole, then deleted: a file in use leaves the folder as it
+    // is (and Remove can be pressed again), never half of it
+    let moved = crate::install::staging_dir(&tracks_dir().to_string_lossy()).and_then(|st| {
+        std::fs::rename(&dst, st.join("old")).map(|_| st.clone()).map_err(|e| { let _ = std::fs::remove_dir_all(&st); e.to_string() })
+    });
+    let stage = match moved {
+        Ok(s) => s,
+        Err(e) => return json!({"ok": false, "error": format!("{id} is out of the game's track list, but {} could not be deleted ({e}) - close what has it open, then remove it again", dst.display())}),
+    };
+    let ui = remove_ui_files(&stage.join("old"));
+    let _ = std::fs::remove_dir_all(&stage);
     logs::info(format!("convert: removed track {id}"));
-    json!({"ok": true, "removed_folder": removed, "removed_ui_files": ui})
+    json!({"ok": true, "removed": dst.to_string_lossy(), "removed_ui_files": ui})
 }
 
 // ------------------------------------------------ sessions on converted tracks --

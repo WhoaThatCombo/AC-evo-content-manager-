@@ -1,0 +1,269 @@
+//! The Convert page's jobs end to end, against temporary folders and a
+//! stand-in converter: this same binary, which acts as `aceconv` when it is
+//! started with one of its commands (hence no test harness). FAKE picks how
+//! the stand-in behaves.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use acecm::{convert, converttrack};
+use serde_json::{json, Value};
+
+const ID: &str = "ks_my_test_car_1";
+
+fn fake(a: &[String]) -> i32 {
+    let mode = std::env::var("FAKE").unwrap_or_default();
+    let is = |m: &str| mode == m;
+    match a[1].as_str() {
+        "car" => {
+            let (src, out, id) = (Path::new(&a[2]), Path::new(&a[3]), &a[5]);
+            assert!(src.join("data.acd").is_file(), "{src:?}");
+            std::fs::write(out.join(format!("{id}.kspkg.part")), b"half").unwrap();
+            if is("slow") {
+                std::fs::write(out.join("started"), std::process::id().to_string()).unwrap();
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            if is("full") {
+                eprintln!("error: write x: There is not enough space on the disk. (os error 112)");
+                return 1;
+            }
+            if is("bytes") {
+                std::io::stderr().write_all(b"driver: \xff\xfe\n").unwrap();
+                for i in 0..20_000 {
+                    eprintln!("line {i} after the bad bytes");
+                }
+            }
+            std::fs::rename(out.join(format!("{id}.kspkg.part")), out.join(format!("{id}.kspkg"))).unwrap();
+            std::fs::write(out.join(format!("{id}.json")), b"{\"cars\":[]}").unwrap();
+            println!("note: done");
+        }
+        "check-car" | "check-track" => {
+            if is("slowcheck") {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            println!("{}: 1 files, 0 references, 0 errors, 3 warnings", a[2]);
+        }
+        "track" => {
+            let out = Path::new(&a[3]).join(&a[5]);
+            if out.exists() && !out.join("ui").join("track_decl.json").is_file() {
+                eprintln!("error: {} exists and was not written by aceconv", out.display());
+                return 1;
+            }
+            std::fs::create_dir_all(out.join("containers")).unwrap();
+            std::fs::create_dir_all(out.join("ui")).unwrap();
+            if is("slow") {
+                std::fs::write(Path::new(&a[3]).join("started"), b"").unwrap();
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            std::fs::write(out.join("ui").join("track_decl.json"), b"{}").unwrap();
+        }
+        "car-id" | "track-id" => a[2..].iter().for_each(|f| println!("{f}\t{}", if a[1] == "car-id" { ID } else { "test_trk" })),
+        "reset-car-settings" => println!("removed {} in {}", a[2], a[4]),
+        _ => return 1,
+    }
+    0
+}
+
+fn wait() -> Value {
+    let t = Instant::now();
+    loop {
+        let s = convert::status();
+        if s["state"] != "running" {
+            return s;
+        }
+        assert!(t.elapsed().as_secs() < 30, "still running: {s}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_file(p: &Path) {
+    let t = Instant::now();
+    while !p.is_file() {
+        assert!(t.elapsed().as_secs() < 20, "{p:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn last(folder: &str) -> Value {
+    convert::cars()["cars"].as_array().unwrap().iter().find(|c| c["folder"] == folder).unwrap()["last"].clone()
+}
+
+fn listed(folder: &str) -> bool {
+    convert::cars()["cars"].as_array().unwrap().iter().any(|c| c["folder"] == folder)
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    if a.get(1).is_some_and(|c| ["car", "track", "check-car", "check-track", "car-id", "track-id", "reset-car-settings", "legacy-id", "car-lock"].contains(&c.as_str())) {
+        std::process::exit(fake(&a));
+    }
+    // started by the last check below: convert, and be killed meanwhile
+    if std::env::var_os("FLOW_ORPHAN").is_some() {
+        println!("{}", convert::start(&json!({"car": "my càr & co", "id": ID})));
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    // a path with spaces, brackets and non-ASCII letters throughout
+    let base = std::env::var("ACECM_TEST_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+    let root = base.join(format!("acecm flow é ({})", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (data, ac1, out, client, server, ace) = (root.join("data"), root.join("ac 1"), root.join("wörk"), root.join("mods"), root.join("srv"), root.join("moved ACE"));
+    for d in [&data, &out, &client, &server, &ace] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let car = "my càr & co";
+    let cdir = ac1.join("content").join("cars").join(car);
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(cdir.join("data.acd"), b"x").unwrap();
+    std::fs::write(cdir.join("car.kn5"), b"x").unwrap();
+    let tdir = ac1.join("content").join("tracks").join("trk").join("data");
+    std::fs::create_dir_all(&tdir).unwrap();
+    std::fs::write(tdir.join("surfaces.ini"), b"x").unwrap();
+    std::fs::write(root.join("content.kspkg"), b"not an archive").unwrap();
+    std::fs::write(ace.join("CarCameras.carcamerausersettings"), b"").unwrap();
+    std::fs::write(data.join("config.json"), json!({"client_mods_dir": client, "mods_dir": server, "ace_dir": ace,
+        "convert": {"ac1_root": ac1, "out_dir": out}}).to_string()).unwrap();
+    std::env::set_var("ACECM_DATA", &data);
+    std::env::set_var("ACECM_ROOT", &data);
+    std::env::set_var("ACECM_ACECONV", std::env::current_exe().unwrap());
+    std::env::set_var("ACECM_CLIENT_KSPKG", root.join("content.kspkg"));
+    let kspkg = client.join(format!("{ID}.kspkg"));
+    let go = |mode: &str, extra: Value| {
+        std::env::set_var("FAKE", mode);
+        let mut b = json!({"car": car, "id": ID});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let r = convert::start(&b);
+        assert_eq!(r["ok"], true, "{r}");
+    };
+
+    // a plain conversion; the same id in capitals is the same file, not an earlier one
+    go("", json!({"replace": [ID.to_uppercase()]}));
+    let s = wait();
+    assert_eq!(s["state"], "done", "{s}");
+    assert_eq!(s["result"]["check"]["warnings"], 3);
+    assert!(kspkg.is_file() && client.join(format!("{ID}.json")).is_file());
+    if s["result"]["settings_reset"]["backup"].is_string() {
+        // (not with the game running) the folder that was backed up is the one reset
+        assert!(s["result"]["settings_reset"]["removed"][0].as_str().unwrap().ends_with("moved ACE"), "{s}");
+    }
+    assert_eq!(last(car)["installed"].as_array().unwrap().len(), 1);
+
+    // a failure says the converter's reason, leaves no half package, and the
+    // installed car stays "in the game"
+    go("full", json!({}));
+    let s = wait();
+    assert_eq!(s["state"], "error");
+    assert_eq!(s["result"]["error"], "write x: There is not enough space on the disk. (os error 112)");
+    assert!(!out.join(format!("{ID}.kspkg.part")).exists());
+    let l = last(car);
+    assert_eq!((l["ok"].as_bool(), l["installed"].as_array().unwrap().len()), (Some(false), 1));
+
+    // output that is not UTF-8 neither ends the run nor hides what follows
+    go("bytes", json!({}));
+    let s = wait();
+    assert_eq!(s["state"], "done", "{}", s["result"]);
+    assert!(s["lines"].as_array().unwrap().iter().any(|l| l == "! line 19999 after the bad bytes"));
+
+    // a target that cannot be written: the earlier conversion stays there
+    std::fs::write(client.join("old_one.kspkg"), b"old").unwrap();
+    std::fs::remove_file(&kspkg).unwrap();
+    std::fs::create_dir(&kspkg).unwrap();
+    go("", json!({"replace": ["old_one"]}));
+    let s = wait();
+    assert_eq!(s["result"]["installed"], json!([]), "{s}");
+    assert!(client.join("old_one.kspkg").is_file());
+    assert!(std::fs::read_dir(&client).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+    std::fs::remove_dir(&kspkg).unwrap();
+    // and goes once the new one is in, kept in _replaced
+    go("", json!({"replace": ["old_one"]}));
+    assert_eq!(wait()["state"], "done");
+    assert!(kspkg.is_file() && !client.join("old_one.kspkg").exists());
+    assert!(std::fs::read_dir(out.join("_replaced")).unwrap().flatten().any(|e| e.path().join("old_one.kspkg").is_file()));
+
+    // Stop: before the process exists, while it runs, and during the check
+    std::fs::remove_file(&kspkg).unwrap();
+    for (mode, delay) in [("slow", 0), ("slow", 1), ("slowcheck", 1500)] {
+        let _ = std::fs::remove_file(out.join("started"));
+        go(mode, json!({}));
+        if mode == "slow" && delay > 0 {
+            wait_file(&out.join("started"));
+        }
+        std::thread::sleep(Duration::from_millis(if mode == "slowcheck" { delay } else { 0 }));
+        let t = Instant::now();
+        assert_eq!(convert::cancel()["ok"], true);
+        let s = wait();
+        assert_eq!((s["state"].as_str(), s["result"]["error"].as_str()), (Some("cancelled"), Some("cancelled")), "{mode}: {s}");
+        assert!(t.elapsed().as_secs() < 10);
+        assert!(!kspkg.exists() && !out.join(format!("{ID}.kspkg.part")).exists());
+    }
+
+    // a stopped track converts again (its half-made folder is cleared)
+    std::env::set_var("FAKE", "slow");
+    let _ = std::fs::remove_file(out.join("started"));
+    let b = json!({"track": "trk", "id": "test_trk", "install": false});
+    assert_eq!(converttrack::start(&b)["ok"], true);
+    wait_file(&out.join("started"));
+    convert::cancel();
+    assert_eq!(wait()["state"], "cancelled");
+    assert!(!out.join("test_trk").exists());
+    std::env::set_var("FAKE", "");
+    assert_eq!(converttrack::start(&b)["ok"], true);
+    let s = wait();
+    assert_eq!(s["state"], "done", "{s}");
+    let t = converttrack::tracks();
+    assert_eq!((&t["tracks"][0]["last"]["built"], &t["tracks"][0]["last"]["installed"]), (&json!(true), &json!([])), "{t}");
+
+    // settings: quotes from "Copy as path" go, a relative folder is refused
+    let q = convert::save_settings(&json!({"out_dir": format!("\"{}\"", out.display())}));
+    assert_eq!(q["settings"]["out_dir"].as_str(), out.to_str(), "{q}");
+    assert_eq!(convert::save_settings(&json!({"out_dir": "converted"}))["ok"], false);
+
+    // two archives that differ only after the first dot do not share a folder,
+    // and a broken one leaves the earlier import alone
+    let zip = |stage: &Path, name: &str, folder: &str| {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(stage.join(name)).unwrap());
+        for f in ["data.acd", "m.kn5"] {
+            z.start_file(format!("{folder}/{f}"), zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"x").unwrap();
+        }
+        z.finish().unwrap();
+    };
+    let stage = data.join("drop").join("0123456789ab");
+    std::fs::create_dir_all(&stage).unwrap();
+    zip(&stage, "v1.2 one.zip", "car_one");
+    zip(&stage, "v1.2 two.zip", car);
+    let r = convert::import_dropped("0123456789ab");
+    assert_eq!(r["cars"].as_array().unwrap().len(), 2, "{r}");
+    assert!(listed("car_one"));
+    // the installed copy wins the list, and the answer says so
+    assert!(r["error"].as_str().unwrap().contains("that copy is the one converted"), "{r}");
+    std::fs::create_dir_all(&stage).unwrap();
+    std::fs::write(stage.join("v1.2 one.zip"), b"PK broken").unwrap();
+    assert_eq!(convert::import_dropped("0123456789ab")["ok"], false);
+    assert!(listed("car_one"));
+
+    // removal is read from the folder, not the history
+    go("", json!({}));
+    wait();
+    assert_eq!(last(car)["installed"].as_array().unwrap().len(), 1);
+    std::fs::remove_file(&kspkg).unwrap();
+    assert_eq!(last(car)["installed"], json!([]));
+
+    // a converter does not outlive us (its job object closes with the process)
+    {
+        std::env::set_var("FAKE", "slow");
+        let _ = std::fs::remove_file(out.join("started"));
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap()).env("FLOW_ORPHAN", "1").spawn().unwrap();
+        wait_file(&out.join("started"));
+        std::thread::sleep(Duration::from_millis(200));
+        let pid: u32 = std::fs::read_to_string(out.join("started")).unwrap().parse().unwrap();
+        assert!(acecm::procs::alive(pid));
+        c.kill().unwrap();
+        let _ = c.wait();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!acecm::procs::alive(pid), "the converter outlived ACECM");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    println!("convert flow: ok");
+}
