@@ -26,7 +26,7 @@ async function cvDropImport(files) {
     for (const f of files) {
       const r = await putFile('/api/drop/part?id=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(f.name), f,
         loaded => prog.set(total ? (done + loaded) / total : 0, `${f.name} - ${mb(done + loaded)} of ${mb(total)}`));
-      if (!r.ok) { toast(r.error || 'Upload failed', true); return; }
+      if (!r.ok) { api('drop', { id, cancel: true }); toast(r.error || 'Upload failed', true); return; }
       done += f.size || 0;
     }
     prog.busy('Unpacking…', 'looking for Assetto Corsa cars and tracks');
@@ -40,7 +40,8 @@ async function cvDropImport(files) {
     cvPicks[cvMode] = car || trk;
     cvShow = 'all';
     cvFilter = n === 1 ? (car || trk) : '';
-    toast(n === 1 ? 'Ready to convert: ' + (car || trk) : n + ' mods added - ' + (car || trk) + ' is picked');
+    // what went wrong with part of the drop is not hidden by the good news
+    toast(r.error || (n === 1 ? 'Ready to convert: ' + (car || trk) : n + ' mods added - ' + (car || trk) + ' is picked'), !!r.error);
     convertPage();
   } finally {
     prog.hide();
@@ -49,7 +50,9 @@ async function cvDropImport(files) {
 }
 
 async function cvAddFolder(st) {
-  const r = await api('pick_folder', { start: (st.extra_dirs || '').split(';').pop() || '' });
+  // ⚠ apiLong: this waits for the person in front of the folder window,
+  // and api() gives up after 12 s and threw their choice away
+  const r = await apiLong('pick_folder', { start: (st.extra_dirs || '').split(';').pop() || '' });
   if (!r.ok) { toast(r.error || 'Could not open the folder picker', true); return; }
   if (!r.path) return;
   const have = (st.extra_dirs || '').split(';').map(x => x.trim()).filter(Boolean);
@@ -153,7 +156,8 @@ async function convertPage() {
   const T = cvMode === 'track';
   const KIND = T ? 'tracks' : 'cars';
   cvPick = cvPicks[cvMode];
-  const [info, raw] = await Promise.all([api('convert'), api(T ? 'convert/tracks' : 'convert/cars')]);
+  // the first list of a big library checks every model file: not in 12 s on a slow disk
+  const [info, raw] = await Promise.all([api('convert'), apiLong(T ? 'convert/tracks' : 'convert/cars')]);
   const cars = { ok: raw.ok, error: raw.error, cars: T ? (raw.tracks || []) : (raw.cars || []) };
   const noun = T ? 'track' : 'car';
   const st = info.settings || {}, have = info.present || {};
@@ -224,7 +228,7 @@ async function convertPage() {
   const cbU = el('label', 'tiny', '<input type="checkbox" checked> Upscale low-resolution textures');
   cbU.title = 'Sharpens textures that are below the stock cars\' detail level (small liveries, decals, lamps, '
     + 'cockpit atlases, and their normal and roughness maps) with the converter\'s own upscaler, trained on car textures. '
-    + 'The first conversion of a car takes about half a minute longer and the package is larger; later ones reuse the cache.';
+    + 'The first conversion of a car takes a few seconds longer (about 10 without a usable graphics card) and the package is larger; later ones reuse the cache.';
   cbU.querySelector('input').checked = st.upscale !== false;
   cbU.querySelector('input').onchange = e => api('convert/settings', { upscale: e.target.checked });
   if (T) cbU.hidden = true;
@@ -287,7 +291,7 @@ async function convertPage() {
   const fields = [
     ['ac1_root', 'Assetto Corsa folder', 'Where Assetto Corsa (the first game) is installed', have.ac1_root],
     ['extra_dirs', 'Extra mod folders', 'Folders with AC1 mods that are not installed in Assetto Corsa (downloads, unzipped packs). Separate several with ;', true],
-    ['out_dir', 'Work folder', 'Where converted cars and tracks are built (several hundred MB each). The converter also keeps what it builds once from your EVO install here (_aceconv).', have.out_dir],
+    ['out_dir', 'Work folder', 'Where converted cars and tracks are built (several hundred MB each). The converter also keeps what it builds once from your EVO install here, and its cache of upscaled textures, up to 8 GB (_aceconv); replaced conversions are kept in _replaced. Both can be deleted.', have.out_dir],
     ['threads', 'Threads', '0 = automatic: half of your cores, fewer when memory is short', true],
     ['memory_gb', 'Memory limit (GB)', '0 = automatic: what is free, less 2 GB for everything else', true],
   ];
@@ -424,9 +428,10 @@ async function convertPage() {
         + (l.check ? ' · check: ' + l.check.errors + ' errors, ' + l.check.warnings + ' warnings' : '') : '');
     go_.textContent = l && l.ok ? 'Convert again' : 'Convert';
     grid.querySelectorAll('.cv-card').forEach(x => x.classList.toggle('on', x.dataset.folder === c.folder));
-    lastId = c.id || '';
-    uninst.hidden = !(l && (l.installed || []).length);
-    instNow.hidden = !(T && l && l.ok && !(l.installed || []).length);
+    const inGame = !!(l && (l.installed || []).length);
+    lastId = (inGame && l.id) || c.id || '';
+    uninst.hidden = !inGame;
+    instNow.hidden = !(T && l && l.built && !inGame);
     prevBox.innerHTML = '';
     replaceIds = [];
     if (T) {
@@ -575,7 +580,7 @@ async function convertPage() {
       : await api('convert/start', { car: cvPick, id: idIn.value.trim(), replace: replaceIds,
           install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
           upscale: cbU.querySelector('input').checked });
-    if (r.ok) poll(); else toast(r.error || 'could not start', true);
+    if (r.ok) { wasRunning = true; poll(); } else toast(r.error || 'could not start', true);
   };
   stop.onclick = () => api('convert/cancel', {});
   instNow.onclick = async () => {
@@ -587,13 +592,13 @@ async function convertPage() {
   };
   uninst.onclick = async () => {
     if (!lastId || !await ask('Take ' + lastId + ' out of the game' + (T ? '' : ' (and your server)') + '?\n\nThe converted files in the work folder are kept.', 'Remove')) return;
-    const r = await api(T ? 'convert/track_uninstall' : 'convert/uninstall', { id: lastId });
+    const r = await apiLong(T ? 'convert/track_uninstall' : 'convert/uninstall', { id: lastId });
     if (r.ok) { toast('Removed'); convertPage(); } else toast(r.error || 'could not remove', true);
   };
 
   // no stage output from the converter: progress is by time, against the
   // last run of this source (or a typical one)
-  const est = () => { const c = all.find(x => x.folder === cvPick); return (c && c.last && c.last.ok && c.last.secs) || (T ? 600 : 90); };
+  const est = folder => { const c = all.find(x => x.folder === folder); return (c && c.last && c.last.ok && c.last.secs) || (T ? 600 : 90); };
   let wasRunning = false;
   async function poll() {
     if (!document.getElementById('cv-root')) { clearInterval(cvTimer); cvTimer = null; return; }
@@ -618,15 +623,17 @@ async function convertPage() {
       const prep = lines.some(l => l.includes('building the donor car')) && !lines.some(l => l.startsWith('note:'));
       const snd = lines.some(l => l.includes('building the FMOD template')) && !lines.some(l => l.startsWith('note:'));
       const checking = lines.some(l => l.startsWith('ACECM: checking'));
-      fill.style.width = (checking ? 98 : Math.min(95, s.secs / est() * 100)).toFixed(0) + '%';
+      const what = String(s.car).startsWith('track:') ? 'track' : 'car';
+      fill.style.width = (checking ? 98 : Math.min(95, s.secs / est(String(s.car).replace(/^track:/, '')) * 100)).toFixed(0) + '%';
       fill.style.background = 'var(--accent)';
       pword.innerHTML = esc(checking ? 'Checking the result' : snd ? 'Preparing the sound template from your game (first time only)'
-        : prep ? 'Preparing the donor car from your game (first time only)' : 'Converting the ' + noun) + '…';
+        : prep ? 'Preparing the donor car from your game (first time only)' : 'Converting the ' + what + (mine && s.car.replace(/^track:/, '') === cvPick ? '' : ' ' + s.car.replace(/^track:/, ''))) + '…';
       ptime.textContent = s.secs.toFixed(0) + ' s';
       uninst.hidden = true;
     } else if (s.state === 'done') {
       fill.style.width = '100%';
-      const inst = [...new Set((res.installed || []).map(x => x.to || 'game'))];
+      // a track names the folder it went to, a car "game" / "server"
+      const inst = T ? ((res.installed || []).length ? ['game'] : []) : [...new Set((res.installed || []).map(x => x.to || 'game'))];
       const nm = (all.find(x => x.folder === String(s.car).replace(/^track:/, '')) || {}).name || s.car;
       const warn = (res.warnings || []).slice();
       const sizeTxt = T ? (((res.installed || [])[0] || {}).files || 0) + ' files' : ((res.size || 0) / 1048576).toFixed(0) + ' MB';
@@ -634,13 +641,11 @@ async function convertPage() {
       const cams = res.settings_reset && (res.settings_reset.removed || []).length ? ' Saved cameras / mirrors of the old version reset.' : '';
       pword.innerHTML = '<b style="color:var(--accent)">Ready.</b> ' + esc(nm) + ' took ' + res.secs + ' s (' + sizeTxt + '). '
         + (inst.length ? 'It\'s in the ' + inst.join(' and ') + ' - start (or restart) the game and look for it in the ' + noun + ' list.'
-                       : 'Not put in the game - tick "Put it in the game" next time.')
+                       : warn.length ? 'It could not be put in the game:' : 'Not put in the game - tick "Put it in the game" next time.')
         + esc(rep + cams)
         + (warn.length ? '<br><span style="color:var(--red)">' + esc(warn.join(' · ')) + '</span>' : '');
       pcheck.append(cvCheckBox(res.check));
       ptime.textContent = '';
-      lastId = s.id || lastId;
-      uninst.hidden = !inst.length;
     } else if (s.state === 'error' || s.state === 'cancelled') {
       fill.style.width = '100%';
       fill.style.background = 'var(--red)';
