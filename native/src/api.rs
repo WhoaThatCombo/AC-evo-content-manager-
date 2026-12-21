@@ -582,6 +582,8 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             }
             json_resp(200, &blocking(move || crate::converttrack::info(&t, &src)).await)
         }
+        // ⚠ opens Explorer on THIS machine: never for a remote client
+        (true, "/api/convert/track_open") if !auth::is_loopback(&peer) => json_resp(403, &json!({"ok": false, "error": "only on the PC running ACECM"})),
         (true, "/api/convert/track_open") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::open(&b)).await) }
         (true, "/api/convert/track_start") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::start(&b)).await) }
         (true, "/api/convert/track_install") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::install_api(&b)).await) }

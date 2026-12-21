@@ -187,6 +187,7 @@ pub fn run(port: u16) {
         let _ = crate::overview::overview();
         let _ = crate::thumbs::status();
     });
+    std::thread::spawn(crate::install::drop_sweep);
     watch_lobby();
     watch_hud();
     std::thread::spawn(move || allow_share_port(port));
