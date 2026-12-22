@@ -284,6 +284,15 @@ fn stock_bonnet_fallback(eye: [f64; 3], hi: [f64; 3]) -> [f64; 3] {
     [0.0, eye[1] + 0.14, (eye[2] + 0.94).min(hi[2] - 0.6)]
 }
 
+/// The stock rule, moved forward out of the body where it is buried in it
+/// (traffic_isuzu_haulerb, a cab-over: 6 of 6 rays blocked, and check-car
+/// refused the car).
+fn clear_fallback(tris: &[[[f32; 3]; 3]], eye: [f64; 3], hi: [f64; 3]) -> [f64; 3] {
+    let s = stock_bonnet_fallback(eye, hi);
+    let n = ((hi[2] + 0.1 - s[2]) / 0.1).ceil().max(0.0) as usize;
+    (0..=n).map(|k| [s[0], s[1], s[2] + 0.1 * k as f64]).find(|p| enclosed(tris, *p) < 4).unwrap_or(s)
+}
+
 pub fn drivable(car: &Car, f: &Frame, c: &Cams, body: ([f32; 3], [f32; 3]), tris: &[[[f32; 3]; 3]], notes: &mut Vec<String>) -> Drivable {
     let ci = car.ini("car.ini");
     let (lo, hi) = (body.0.map(|x| x as f64), body.1.map(|x| x as f64));
@@ -321,7 +330,7 @@ pub fn drivable(car: &Car, f: &Frame, c: &Cams, body: ([f32; 3], [f32; 3]), tris
             // stock rule
             if enclosed(tris, p) >= 4 {
                 let ac1 = v3(&ci.nums("GRAPHICS", "BONNET_CAMERA_POS")).map(cog).map(|mut b| { b[0] = 0.0; b });
-                let pick = ac1.filter(|b| b[2] <= hi[2] - 0.3 && enclosed(tris, *b) < 4).unwrap_or_else(|| stock_bonnet_fallback(c.eye, hi));
+                let pick = ac1.filter(|b| b[2] <= hi[2] - 0.3 && enclosed(tris, *b) < 4).unwrap_or_else(|| clear_fallback(tris, c.eye, hi));
                 notes.push(format!("cameras: bonnet over the screen ({:.2}, {:.2}, {:.2}) is inside the body - from {}", p[0], p[1], p[2],
                     if ac1.map_or(false, |b| b == pick) { "BONNET_CAMERA_POS" } else { "the stock rule" }));
                 pick
@@ -335,7 +344,7 @@ pub fn drivable(car: &Car, f: &Frame, c: &Cams, body: ([f32; 3], [f32; 3]), tris
             // a mod with bonnet and bumper swapped (honda_s2000_a_spec), or one
             // buried in the body
             if b[2] > hi[2] - 0.3 || (!tris.is_empty() && enclosed(tris, b) >= 4) {
-                let s = stock_bonnet_fallback(c.eye, hi);
+                let s = clear_fallback(tris, c.eye, hi);
                 notes.push(format!("cameras: BONNET_CAMERA_POS ({:.2}, {:.2}, {:.2}) is in or ahead of the body - stock rule", b[0], b[1], b[2]));
                 b = s;
             }
@@ -483,6 +492,24 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame, c: &Cams, body: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_buried_bonnet_fallback_moves_out_of_the_body() {
+        // a closed box, top 3, nose at z 2: the rule's spot is inside it
+        let q = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| [[a, b, c], [a, c, d]];
+        let (l, h) = ([-1.0f32, 0.0, -2.0], [1.0f32, 3.0, 2.0]);
+        let v = |x: usize, y: usize, z: usize| [[l[0], h[0]][x], [l[1], h[1]][y], [l[2], h[2]][z]];
+        let tris: Vec<_> = [
+            q(v(0, 0, 0), v(1, 0, 0), v(1, 1, 0), v(0, 1, 0)), q(v(0, 0, 1), v(1, 0, 1), v(1, 1, 1), v(0, 1, 1)),
+            q(v(0, 0, 0), v(0, 1, 0), v(0, 1, 1), v(0, 0, 1)), q(v(1, 0, 0), v(1, 1, 0), v(1, 1, 1), v(1, 0, 1)),
+            q(v(0, 0, 0), v(1, 0, 0), v(1, 0, 1), v(0, 0, 1)), q(v(0, 1, 0), v(1, 1, 0), v(1, 1, 1), v(0, 1, 1)),
+        ].concat();
+        let (eye, hi) = ([0.3, 1.33, -0.3], [1.0, 3.0, 2.0]);
+        assert!(enclosed(&tris, stock_bonnet_fallback(eye, hi)) >= 4);
+        let p = clear_fallback(&tris, eye, hi);
+        assert!(enclosed(&tris, p) < 4 && p[2] > 2.0 && p[2] < 2.2, "{p:?}");
+        assert_eq!(clear_fallback(&[], eye, hi), stock_bonnet_fallback(eye, hi));
+    }
 
     #[test]
     fn enclosure() {
