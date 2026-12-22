@@ -254,9 +254,49 @@ pub fn legacy(mods: &Path, kind: &str, src: &Path) -> Result<Vec<Earlier>> {
     Ok(out)
 }
 
+/// What no Windows folder name can hold (`/` only makes one folder more).
+pub fn forbidden(c: char) -> bool {
+    c.is_control() || "<>:\"\\|?*".contains(c)
+}
+
+/// A car or track name the game can make a folder of. At session start it
+/// creates `Saved Games\ACE\MoTec\<car name>\<track name + layout>` and does
+/// not catch the failure (0.10.2+release.122 RVA 0x13AC940,
+/// `create_directories`): a name with `|` ("BMW X5 | No Hesi Traffic") closes
+/// the game once the car has loaded (tested: one car, two names). `/` does
+/// not ("Ferrari 312/67").
+pub fn display_name(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.chars() {
+        match c {
+            '|' | '\\' => s.push('-'),
+            ':' => s.push_str(" -"),
+            '"' => s.push('\''),
+            '<' => s.push('('),
+            '>' => s.push(')'),
+            // invisible marks some mods sort their name with
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{1d173}'..='\u{1d17a}' => {}
+            c if c.is_control() => s.push(' '),
+            c if forbidden(c) => {}
+            c => s.push(c),
+        }
+    }
+    // Windows drops a folder's trailing dots and spaces
+    s.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', ' ']).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_make_folders() {
+        for (a, b) in [("\u{1d17a}BMW X5 | No Hesi Traffic", "BMW X5 - No Hesi Traffic"), ("Ferrari 312/67", "Ferrari 312/67"), ("Spa: 1966", "Spa - 1966"),
+                       ("Gittin JR.", "Gittin JR"), ("A  \"B\"\t<C>?*", "A 'B' (C)"), ("Pagani Zonda R", "Pagani Zonda R"), ("\u{8eca} caf\u{e9}", "\u{8eca} caf\u{e9}"), ("|?|", "--"), ("?", "")] {
+            assert_eq!(display_name(a), b);
+            assert!(!display_name(a).contains(forbidden));
+        }
+    }
 
     #[test]
     fn ids_are_valid_and_stable() {

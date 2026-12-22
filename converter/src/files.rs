@@ -171,7 +171,11 @@ pub fn write_mod(files: &mut Files, out_dir: &Path, m: &ModMeta) -> Result<PathB
         car["aceconv_ac1_traction"] = serde_json::Value::String(t.to_string());
     }
     let json = serde_json::json!({ "cars": [car] });
-    std::fs::write(out_dir.join(format!("{}.json", m.id)), serde_json::to_string_pretty(&json)?)?;
+    if let Err(e) = std::fs::write(out_dir.join(format!("{}.json", m.id)), serde_json::to_string_pretty(&json)?) {
+        // the game does not list a package without its json
+        let _ = std::fs::remove_file(&pkg);
+        return Err(e.into());
+    }
     Ok(pkg)
 }
 

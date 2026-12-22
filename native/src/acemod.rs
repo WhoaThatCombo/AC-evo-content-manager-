@@ -42,9 +42,24 @@ fn plain(n: &str) -> bool {
 /// A folder-relative name from a package manifest that stays in its folder
 /// (the converter applies the same rule before it writes anything).
 pub(crate) fn safe_rel(p: &str) -> bool {
-    !p.is_empty()
-        && !p.starts_with(['/', '\\'])
-        && p.split(['/', '\\']).all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains([':', '\0']))
+    !p.is_empty() && p.split(['/', '\\']).all(safe_name)
+}
+
+/// One file or folder name Windows keeps as it is: not a device (`CON`,
+/// `nul.txt`, `COM1.dds`), no trailing dot or space (dropped, so `.. ` is
+/// `..`), no `:`, wildcard or control character.
+fn safe_name(c: &str) -> bool {
+    let stem = c.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let numbered = |p: &str| {
+        stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.starts_with(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '\u{b9}', '\u{b2}', '\u{b3}']))
+    };
+    !c.is_empty()
+        && !c.ends_with(['.', ' '])
+        && !c.contains(['<', '>', ':', '"', '|', '?', '*'])
+        && !c.chars().any(|x| x.is_control())
+        && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        && !numbered("COM")
+        && !numbered("LPT")
 }
 
 fn stem(kind: &str, name: &str) -> String {
@@ -459,7 +474,9 @@ pub fn peek(p: &Path) -> Result<Value, String> {
     let mut z = vec![0u8; n];
     f.read_exact(&mut z).map_err(|_| "damaged .acemod (truncated)".to_string())?;
     let mut js = Vec::new();
-    liblzma::read::XzDecoder::new(&z[..]).take(256 << 20).read_to_end(&mut js).map_err(|e| format!("damaged .acemod manifest: {e}"))?;
+    // the packer's dictionary is 64 MB at most; a made-up stream may ask for 4 GB
+    let xz = liblzma::stream::Stream::new_stream_decoder(256 << 20, 0).map_err(|e| e.to_string())?;
+    liblzma::read::XzDecoder::new_stream(&z[..], xz).take(256 << 20).read_to_end(&mut js).map_err(|e| format!("damaged .acemod manifest: {e}"))?;
     let m: Value = serde_json::from_slice(&js).map_err(|e| format!("damaged .acemod manifest: {e}"))?;
     let kind = match m.get("kind").and_then(|v| v.as_str()) {
         Some("kspkg") => "car",
@@ -563,8 +580,8 @@ mod tests {
 
     #[test]
     fn safe_rel_rule() {
-        assert!(safe_rel("tracks/x/a.bin") && safe_rel(r"a\b.c"));
-        for bad in ["", "..", "a/../b", "/x", r"\x", r"\\srv\x", "C:x", "C:/x", "a:b", "a\0b", "a//b", "./a"] {
+        assert!(safe_rel("tracks/x/a.bin") && safe_rel(r"a\b.c") && safe_rel("console.txt") && safe_rel("x..y"));
+        for bad in ["", "..", "a/../b", "/x", r"\x", r"\\srv\x", "C:x", "C:/x", "a:b", "a\0b", "a//b", "./a", "x/CON", "nul.txt", "a/com1.dds/b", "a./b", "a/.. /b", "a ", "a?b", "a\nb"] {
             assert!(!safe_rel(bad), "{bad:?}");
         }
     }

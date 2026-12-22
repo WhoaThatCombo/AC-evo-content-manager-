@@ -133,6 +133,9 @@ fn unhex(s: &str) -> Result<[u8; 16]> {
 pub fn pcm_regions(b: &[u8]) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let mut from = 0;
+    // a real bank has one FSB5 or a few, side by side; a made-up one can nest
+    // thousands over the same bytes, which would take hours to go through
+    let (mut heads, mut covered) = (0usize, 0usize);
     while let Some(rel) = memchr::memmem::find(&b[from..], b"FSB5") {
         let i = from + rel;
         from = i + 4;
@@ -150,6 +153,10 @@ pub fn pcm_regions(b: &[u8]) -> Vec<(usize, usize, usize)> {
         let mut ok = true;
         let mut rs = Vec::new();
         for _ in 0..n {
+            heads += 8;
+            if heads > 2 * b.len() {
+                return Vec::new();
+            }
             let Some(v) = b.get(p..p + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap())) else { ok = false; break };
             p += 8;
             let mut next = v & 1 == 1;
@@ -173,7 +180,12 @@ pub fn pcm_regions(b: &[u8]) -> Vec<(usize, usize, usize)> {
             rs.push((data0 + off, frames, ch.max(1)));
         }
         if ok {
-            out.extend(rs.into_iter().filter(|r| r.0 + r.1 * r.2 * 2 <= data0 + ds));
+            rs.retain(|r| r.0 + r.1 * r.2 * 2 <= data0 + ds);
+            covered += rs.iter().map(|r| r.1 * r.2 * 2).sum::<usize>();
+            if covered > 2 * b.len() {
+                return Vec::new();
+            }
+            out.extend(rs);
         }
     }
     out
@@ -334,7 +346,7 @@ fn decompress(family: &str, data: &[u8], raw: usize) -> Result<Vec<u8>> {
         "" | "xz" => unxz(data, raw),
         "zstd" => {
             let mut d = zstd::stream::Decoder::new(data)?;
-            d.window_log_max(31)?;
+            d.window_log_max(ZSTD_WINDOW_LOG)?;
             read_capped(d, raw)
         }
         c => bail!("this package uses codec {c}, which this converter cannot read - update it"),
@@ -343,7 +355,9 @@ fn decompress(family: &str, data: &[u8], raw: usize) -> Result<Vec<u8>> {
 
 /// `raw` is a limit: at most `raw` bytes are produced, more is an error.
 fn unxz(data: &[u8], raw: usize) -> Result<Vec<u8>> {
-    read_capped(liblzma::read::XzDecoder::new(data), raw)
+    // the packer's dictionary is 64 MB at most; the stream may ask for 4 GB
+    let s = liblzma::stream::Stream::new_stream_decoder(256 << 20, 0)?;
+    read_capped(liblzma::read::XzDecoder::new_stream(data, s), raw)
 }
 
 fn read_capped(r: impl Read, raw: usize) -> Result<Vec<u8>> {
@@ -421,11 +435,15 @@ fn read_kspkg(p: &Path) -> Result<Input> {
         }
         let size = u32::from_le_bytes(r[240..244].try_into().unwrap()) as u64;
         let off = u64::from_le_bytes(r[248..256].try_into().unwrap());
-        if off + size > data_len as u64 {
+        if off.checked_add(size).is_none_or(|e| e > data_len as u64) {
             bail!("{}: an entry runs past the data region", p.display());
         }
         let path = String::from_utf8_lossy(&r[..end]).into_owned();
         seen.entry((off, size)).or_insert((path, kind));
+    }
+    // what `check_manifest` allows on the way back
+    if seen.keys().map(|k| k.1).sum::<u64>() > 2 * map.len() as u64 {
+        bail!("{}: its entries overlap (not a real package)", p.display());
     }
     let mut blobs = Vec::new();
     let mut gaps = Vec::new();
@@ -634,7 +652,7 @@ pub fn pack(src: &Path, out: &Path, game: Option<&Path>) -> Result<PackReport> {
     };
     let js = serde_json::to_vec(&man)?;
     let tmp = out.with_extension("acemod.part");
-    {
+    let write = || -> Result<()> {
         let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?);
         w.write_all(MAGIC)?;
         let jz = xz(&js)?;
@@ -644,8 +662,13 @@ pub fn pack(src: &Path, out: &Path, game: Option<&Path>) -> Result<PackReport> {
             w.write_all(p)?;
         }
         w.flush()?;
+        drop(w);
+        Ok(std::fs::rename(&tmp, out)?)
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, out)?;
     rep.out_bytes = std::fs::metadata(out)?.len();
     rep.segments = segments;
     rep.secs = t.elapsed().as_secs_f64();
@@ -668,20 +691,34 @@ pub fn read_manifest(p: &Path) -> Result<(Manifest, Vec<u8>, usize)> {
 /// declared sizes are absurd - before anything is inflated or written.
 fn check_manifest(man: &Manifest) -> Result<()> {
     if man.kind == "dir" {
-        if let Some(b) = man.blobs.iter().find(|b| !crate::slim::safe_rel(&b.path)) {
-            bail!("unsafe path in package: {:?}", b.path);
+        let mut seen = crate::det::HashSet::default();
+        for b in &man.blobs {
+            if !crate::slim::safe_rel(&b.path) {
+                bail!("unsafe path in package: {:?}", b.path);
+            }
+            // one file on Windows: the later one would quietly win
+            if !seen.insert(b.path.replace('/', "\\").to_lowercase()) {
+                bail!("package holds {:?} twice", b.path);
+            }
         }
     }
-    for (n, _, _) in &man.extras {
-        let ok = Path::new(n).extension().and_then(|e| e.to_str())
-            .is_some_and(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()));
-        if !ok {
-            bail!("unsafe sidecar name in package: {n:?}");
-        }
+    // only the car's <id>.json travels beside a package: any other extension
+    // would drop a file of the sender's choice (`.exe`, or `.kspkg` over the
+    // package just checked) next to it
+    if man.extras.len() > 1 || man.extras.iter().any(|(n, _, _)| !Path::new(n).extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))) {
+        bail!("unsafe sidecar in package: {:?}", man.extras.iter().map(|e| &e.0).collect::<Vec<_>>());
     }
-    let total = man.segments.iter().try_fold(0u64, |a, s| a.checked_add(s.raw)).unwrap_or(u64::MAX);
+    let sum = |it: &mut dyn Iterator<Item = u64>| it.fold(0u64, u64::saturating_add);
+    let total = sum(&mut man.segments.iter().map(|s| s.raw));
     if total > MAX_RAW || man.out_size > MAX_RAW || man.blobs.iter().any(|b| b.size > MAX_RAW) {
         bail!("package declares more than {} GB of data", MAX_RAW >> 30);
+    }
+    // everything is held in memory at once: a few bytes named by a million
+    // blobs or gaps must not add up to more than the output is
+    let (blobs, gaps) = (sum(&mut man.blobs.iter().map(|b| b.size)), sum(&mut man.gaps.iter().map(|g| g.1)));
+    let extras = sum(&mut man.extras.iter().map(|e| e.1));
+    if blobs > 2 * man.out_size || gaps > man.out_size || total > blobs.saturating_add(gaps).saturating_add(extras).saturating_add(TABLE as u64) {
+        bail!("package declares more data than its output holds");
     }
     if man.blobs.iter().any(|b| b.seg >= man.segments.len() && b.how != "base") {
         bail!("package names a segment it does not have");
@@ -763,6 +800,7 @@ pub fn unpack(src: &Path, out: &Path, game: Option<&Path>) -> Result<UnpackRepor
     };
     if man.kind == "kspkg" {
         let tmp = out.with_extension("kspkg.part");
+        let mut rebuild = || -> Result<()> {
         // read + write: a mapping needs both
         let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&tmp).with_context(|| format!("create {}", tmp.display()))?;
         f.set_len(man.out_size)?;
@@ -793,13 +831,17 @@ pub fn unpack(src: &Path, out: &Path, game: Option<&Path>) -> Result<UnpackRepor
         }
         mm.flush()?;
         rep.identical = hex(&md5(&mm)) == man.out_md5;
-        drop(mm);
-        drop(f);
         if !rep.identical {
-            let _ = std::fs::remove_file(&tmp);
             bail!("rebuilt package does not match the original (MD5)");
         }
-        std::fs::rename(&tmp, out)?;
+        Ok(())
+        };
+        // the mapping is gone by here, so the file can be renamed or removed
+        if let Err(e) = rebuild().and_then(|()| Ok(std::fs::rename(&tmp, out)?)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        let misc = &streams["misc"];
         // sidecars beside the package, named after it (`<out stem>.json`)
         for (n, size, at) in &man.extras {
             let ext = Path::new(n).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
@@ -834,7 +876,7 @@ mod tests {
     fn man(kind: &str, path: &str) -> Manifest {
         Manifest {
             version: 2, kind: kind.into(), name: "x".into(), out_size: 0, out_md5: String::new(),
-            blobs: vec![Blob { path: path.into(), size: 1, md5: String::new(), how: "base".into(), off: 0, kind: 0, base: String::new(), seg: 0, at: 0 }],
+            blobs: vec![Blob { path: path.into(), size: 0, md5: String::new(), how: "base".into(), off: 0, kind: 0, base: String::new(), seg: 0, at: 0 }],
             segments: vec![], gaps: vec![], gaps_seg: 0, gaps_at: 0, table_seg: 0, table_at: 0, base_from: 0, extras: vec![], codec: String::new(),
         }
     }
@@ -842,16 +884,20 @@ mod tests {
     #[test]
     fn manifest_paths_checked() {
         assert!(check_manifest(&man("dir", "tracks/x/a.bin")).is_ok());
-        for bad in ["../../evil.bat", "C:/Users/x.bat", "/abs", "a/../../b", "a:b"] {
+        for bad in ["../../evil.bat", "C:/Users/x.bat", "/abs", "a/../../b", "a:b", "a/NUL.dds"] {
             assert!(check_manifest(&man("dir", bad)).is_err(), "{bad}");
         }
         let mut m = man("kspkg", "content/x");
         m.out_size = TABLE as u64 + 16;
         m.extras.push(("x.json:ads".into(), 1, 0));
         assert!(check_manifest(&m).is_err());
+        for bad in ["x.exe", "x.kspkg", "x"] {
+            m.extras[0].0 = bad.into();
+            assert!(check_manifest(&m).is_err(), "{bad}");
+        }
         m.extras[0].0 = "x.json".into();
         assert!(check_manifest(&m).is_ok());
-        m.blobs[0].off = 16;
+        m.blobs[0].off = 17;
         assert!(check_manifest(&m).is_err(), "blob past the data region");
         m.blobs[0].off = 0;
         m.out_size = 10;
@@ -859,6 +905,57 @@ mod tests {
         let mut m = man("dir", "a");
         m.out_size = MAX_RAW + 1;
         assert!(check_manifest(&m).is_err());
+        let mut m = man("dir", "a");
+        m.blobs.push(Blob { path: "A".into(), ..m.blobs[0].clone() });
+        assert!(check_manifest(&m).is_err(), "one file to Windows");
+        // a small segment named by many blobs
+        let mut m = man("dir", "a");
+        m.out_size = 1 << 20;
+        m.blobs = (0..100).map(|i| Blob { path: format!("f{i}"), size: 1 << 20, ..m.blobs[0].clone() }).collect();
+        assert!(check_manifest(&m).is_err(), "100 MB out of a 1 MB package");
+    }
+
+    /// FSB5 headers nested over the same bytes: every one names the whole
+    /// buffer again, so going through them must stop, not take hours.
+    #[test]
+    fn nested_fsb_regions_stop() {
+        let mut b = vec![0u8; 4 << 20];
+        for i in (0..b.len() - 64).step_by(64) {
+            let left = (b.len() - i - 0x3c) as u32;
+            b[i..i + 4].copy_from_slice(b"FSB5");
+            for (k, v) in [1u32, left / 8, left, 0, 0, 2].into_iter().enumerate() {
+                b[i + 4 + 4 * k..i + 8 + 4 * k].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        let t = std::time::Instant::now();
+        assert!(pcm_regions(&b).is_empty());
+        assert!(t.elapsed().as_secs() < 5);
+    }
+
+    /// A package that fails half way (a wrong checksum) leaves no `.part`.
+    #[test]
+    fn failed_unpack_leaves_nothing() {
+        let d = std::env::temp_dir().join(format!("aceconv_share_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("x.kspkg");
+        let mut files = vec![("content\\a.bin".to_string(), vec![7u8; 5000])];
+        crate::io::kspkg::write(&src, &mut files).unwrap();
+        let (good, bad, out) = (d.join("good.acemod"), d.join("bad.acemod"), d.join("out.kspkg"));
+        pack(&src, &good, None).unwrap();
+        unpack(&good, &out, None).unwrap();
+        assert!(std::fs::read(&out).unwrap() == std::fs::read(&src).unwrap());
+        std::fs::remove_file(&out).unwrap();
+        let (mut man, file, pos) = read_manifest(&good).unwrap();
+        man.blobs[0].md5 = "0".repeat(32);
+        let js = xz(&serde_json::to_vec(&man).unwrap()).unwrap();
+        let mut b = MAGIC.to_vec();
+        b.extend((js.len() as u32).to_le_bytes());
+        b.extend(js);
+        b.extend(&file[pos..]);
+        std::fs::write(&bad, b).unwrap();
+        assert!(unpack(&bad, &out, None).is_err());
+        assert!(!out.exists() && !d.join("out.kspkg.part").exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

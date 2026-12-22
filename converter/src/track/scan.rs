@@ -136,6 +136,27 @@ fn models_of(ini: &Ini) -> Vec<ModelRef> {
         .collect()
 }
 
+/// A CSP track config. CSP numbers a `[LIGHT_...]` section itself (three
+/// literal dots): each one is a section of its own. Read by name alone they
+/// all merged into one (ek_hakone_turnpike kept 1 of its 23 `[LIGHT_...]`,
+/// shuto_revival_project_beta 1 of 59).
+pub fn parse_csp(text: &str) -> Ini {
+    let mut out = String::with_capacity(text.len() + 256);
+    let mut n = 0usize;
+    for l in text.lines() {
+        let auto = l.trim_start().strip_prefix('[').and_then(|r| r.split_once(']')).and_then(|(name, _)| name.trim().strip_suffix("..."));
+        match auto {
+            Some(stem) => {
+                out.push_str(&format!("[{stem}AUTO{n}]"));
+                n += 1;
+            }
+            None => out.push_str(l),
+        }
+        out.push('\n');
+    }
+    ini::parse_csp(&out)
+}
+
 impl Source {
     /// Find the layouts of the AC1 track at `dir` and map its kn5 files
     /// (a CSP-encrypted kn5 is decrypted in memory; one that can't be is refused).
@@ -326,6 +347,27 @@ pub struct TexRef {
     pub hash: u64,
     /// a CM skin file that replaces a placeholder (1x1 / 2x2) kn5 texture
     pub skin_file: Option<PathBuf>,
+}
+
+/// Whether every start place on the line (within 15 m) looks back along it.
+/// ek_akina_lake's idas_uphill and ek_tsuchisaka's outbound_idas ship the
+/// opposite layout's fast_lane.ai.
+fn against_starts(ai: &AiLine, dummies: &[Dummy]) -> bool {
+    let n = ai.points.len();
+    if n < 9 {
+        return false;
+    }
+    let cos: Vec<f32> = dummies.iter().filter(|d| {
+        let u = d.name.to_uppercase();
+        u.starts_with("AC_START_") || u.starts_with("AC_HOTLAP_START_")
+    }).filter_map(|d| {
+        let p = d.position();
+        let i = (0..n).min_by(|&a, &b| ai::dist(ai.points[a].pos, p).total_cmp(&ai::dist(ai.points[b].pos, p)))?;
+        let (a, b) = (ai.points[i.min(n - 2)].pos, ai.points[i.min(n - 2) + 1].pos);
+        let (t, f) = (norm3([b[0] - a[0], 0.0, b[2] - a[2]]), norm3([d.world[8], 0.0, d.world[10]]));
+        (ai::dist(ai.points[i].pos, p) < 15.0).then(|| t[0] * f[0] + t[2] * f[2])
+    }).collect();
+    !cos.is_empty() && cos.iter().all(|c| *c < -0.5)
 }
 
 /// What a placed mesh is for.
@@ -716,11 +758,20 @@ impl<'s> Scan<'s> {
             v.sort();
             notes.push(format!("physics meshes without a surface key (steep -> WALL, else ROAD): {}", v.iter().take(12).map(|(k, n)| format!("{k} x{n}")).collect::<Vec<_>>().join(", ")));
         }
+        // ---- an AI line copied from the layout driven the other way
+        for l in &mut layouts {
+            if let (Some(ai), None) = (&l.fast_lane, &l.pit_lane) {
+                if against_starts(ai, &l.dummies) {
+                    notes.push(format!("layout {:?}: every start faces against fast_lane.ai: the line is reversed", l.name));
+                    l.fast_lane = Some(ai.reversed());
+                }
+            }
+        }
         // ---- CSP config
         let csp = child_ci(&src.dir, "extension").and_then(|e| child_ci(&e, "ext_config.ini")).or_else(|| {
             let c = ac1_root.as_ref()?.join("extension").join("config").join("tracks");
             child_ci(&c.join("loaded"), &format!("{}.ini", src.folder)).or_else(|| child_ci(&c, &format!("{}.ini", src.folder)))
-        }).and_then(|p| read_text(&p).map(|t| (p, ini::parse(&t))));
+        }).and_then(|p| read_text(&p).map(|t| (p, parse_csp(&t))));
         src.trim();
         Ok(Scan { src, folder: src.folder.clone(), layouts, models, materials, textures, surfaces, meshes, csp, notes, touched: Default::default() })
     }
@@ -779,6 +830,15 @@ impl<'s> Scan<'s> {
         (0..mesh.index_count() / 3).map(|t| [mesh.index(t * 3) as u32, mesh.index(t * 3 + 1) as u32, mesh.index(t * 3 + 2) as u32])
             .filter(|t| t.iter().all(|&i| i < nv) && t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
             .collect()
+    }
+
+    /// Surface `s` as layout `layout` defines it: layouts keep a surfaces.ini
+    /// each, and `surfaces` holds the first one's values (ek_akina's IDAS
+    /// layouts give GRASS friction 1 and no bumps, its real ones 0.6).
+    pub fn surface_in(&self, s: usize, layout: usize) -> Surface {
+        let base = &self.surfaces[s];
+        let own = surfaces_of(&self.layouts[layout].surfaces_ini, false).into_iter().find(|x| x.key == base.key);
+        own.map(|x| Surface { layouts: base.layouts, ..x }).unwrap_or_else(|| base.clone())
     }
 
     /// Layout bit mask with every layout set.
@@ -889,5 +949,31 @@ mod tests {
     fn dummies() {
         assert!(is_dummy("AC_START_0") && is_dummy("ac_time_1_L") && !is_dummy("AC_POBJECT_cone"));
         assert!(is_dummy("AC_REVERB_BRIDGE.002") && is_reverb_box("ac_reverb_tunnel"));
+    }
+
+    #[test]
+    fn csp_numbers_its_own_sections() {
+        let c = parse_csp("[LIGHT_...]\nCOLOR = 1,1,1,3\n[LIGHT_...] ; second\nCOLOR = 1,1,1,5\n[LIGHT_0]\nCOLOR = 1,1,1,7\n");
+        let l: Vec<String> = c.with_prefix("LIGHT_").map(|(_, s)| s["COLOR"].clone()).collect();
+        assert_eq!(l, ["1,1,1,3", "1,1,1,5", "1,1,1,7"]);
+    }
+
+    #[test]
+    fn a_line_against_the_starts() {
+        let points: Vec<_> = (0..20).map(|i| ai::AiPoint { pos: [0.0, 0.0, 5.0 * i as f32], dist: 5.0 * i as f32, id: i }).collect();
+        let extra = vec![ai::AiExtra { speed: 30.0, side_left: 2.0, side_right: 6.0, ..Default::default() }; 20];
+        let line = AiLine { version: 7, points, extra };
+        // starts at z = 20 looking along -z
+        let mut world = kn5::IDENTITY;
+        (world[0], world[10], world[14]) = (-1.0, -1.0, 20.0);
+        let mut d = vec![Dummy { name: "AC_START_0".into(), world }, Dummy { name: "AC_HOTLAP_START_0".into(), world }];
+        assert!(against_starts(&line, &d));
+        let r = line.reversed();
+        assert!(!against_starts(&r, &d));
+        assert_eq!((r.points[0].pos[2], r.points[0].dist, r.points[19].dist), (95.0, 0.0, 95.0));
+        assert_eq!((r.extra[0].side_left, r.extra[0].speed), (6.0, 0.0));
+        // one start the right way round: the line stands
+        d[1].world = kn5::IDENTITY;
+        assert!(!against_starts(&line, &d));
     }
 }

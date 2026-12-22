@@ -124,7 +124,7 @@ fn read_model(path: &Path) -> Option<Model> {
             }
         }
     }
-    let ini = super::super::ac1::ini::parse(&ini_text?);
+    let ini = super::super::ac1::ini::parse_csp(&ini_text?);
     let height = ini.get("BASIC", "HEIGHT").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0)?;
     let width = ini.get("BASIC", "WIDTH").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(height * 0.7);
     let colour = best.and_then(|(_, n)| {

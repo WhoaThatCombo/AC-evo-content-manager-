@@ -110,6 +110,10 @@ fn run() -> Result<()> {
         "unpack" => {
             let out = PathBuf::from(arg(3)?);
             let n = aceconv::io::kspkg::read_each(Path::new(arg(2)?), a.get(4).map(|s| s.as_str()).unwrap_or(""), |p, d| {
+                // a package from someone else must not write outside `out`
+                if !aceconv::slim::safe_rel(p) {
+                    bail!("unsafe path in package: {p:?}");
+                }
                 let dst = out.join(p.replace('\\', "/"));
                 if let Some(d) = dst.parent() {
                     std::fs::create_dir_all(d)?;

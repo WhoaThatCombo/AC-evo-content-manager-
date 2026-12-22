@@ -218,7 +218,7 @@ pub fn check(id: &str, own: &[String], get: &dyn Fn(&str) -> Option<Vec<u8>>, r:
                 }
             }
             if !ext_names.iter().any(|n| matches!(n.as_str(), "EXT_SKIN" | "EXT_BANNER" | "EXT_CARBON")) {
-                r.err("exterior: none of EXT_SKIN / EXT_BANNER / EXT_CARBON (the body the liveries and paint go on)".into());
+                r.err("exterior: none of EXT_SKIN / EXT_BANNER / EXT_CARBON - the game throws \"Exteriors are missing car renderer cache\"".into());
             }
             for b in lod0 {
                 if let Some((_, allowed)) = GLASS_SHADERS.iter().find(|(n, _)| *n == b.name) {

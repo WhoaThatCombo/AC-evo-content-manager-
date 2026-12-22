@@ -304,7 +304,13 @@ pub fn plan_except(scan: &Scan, variants: &[u16], dropped: &[bool]) -> Plan {
         let drawn = drawn_role(&scan.meshes[first.1 as usize]);
         let mat = scan.meshes[first.1 as usize].material;
         let var = |mi: u32| variants.get(mi as usize).copied().unwrap_or(0);
-        let one_mat = run.iter().all(|x| scan.meshes[x.1 as usize].material == mat && var(x.1) == var(first.1));
+        // and one role and layout set: a visual sheet's back can be a collision
+        // mesh, or belong to another layout, and dropping it loses that one
+        let (role, layouts) = (&scan.meshes[first.1 as usize].role, scan.meshes[first.1 as usize].layouts);
+        let one_mat = run.iter().all(|x| {
+            let m = &scan.meshes[x.1 as usize];
+            m.material == mat && var(x.1) == var(first.1) && m.role == *role && m.layouts == layouts
+        });
         let mut same_uv = drawn && one_mat;
         if same_uv {
             let (pa, ta, ua) = cache.get(first.1 as usize).clone();

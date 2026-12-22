@@ -469,7 +469,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
         materials::copy_wear(&mut pt, ours.as_ref());
         pt
     });
-    let sk = skins::write(&mut files, &ident, &car, &k, &secs, &mut tex, &templates, paint_tmpl, &finishes)?;
+    let sk = skins::write(&mut files, &ident, &car, &k, &secs, &wheels.rim_mats, &mut tex, &templates, paint_tmpl, &finishes)?;
     notes.extend(sk.notes);
     notes.extend(identity::apply(&mut files, &ident, &car)?);
     let class = identity::apply_class(&mut files, &ident, &car)?;

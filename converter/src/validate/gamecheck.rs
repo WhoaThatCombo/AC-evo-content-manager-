@@ -366,6 +366,19 @@ pub fn car_content(files: &BTreeMap<String, Vec<u8>>, id: &str, shaders: &BTreeS
     check_materials(files, shaders, o);
     check_finite(files, o);
     check_cameras(files, id, o);
+    for p in super::no_layout(files) {
+        o.add(Sev::Fail, "suspension", p.as_str(), super::NO_LAYOUT, "\"Cannot create suspension type: 0 for wheel:0\" (RVA 0x248A900), then a crash (seen: nohesi_realistic_bmw_f90_m5cs_vlct)");
+    }
+    for p in super::no_curve(files) {
+        o.add(Sev::Fail, "wing", p.as_str(), super::NO_CURVE, "\"Trying to load a message with an empty path\" (RVA 0x17BB4EE), then a crash (seen: nohesi_realistic_bmw_f90_m5cs_vlct)");
+    }
+    for p in super::travel_wing(files) {
+        o.add(Sev::Fail, "wing", p.as_str(), super::TRAVEL_WING, "a Physics thread crash (RVA 0x27A50B5; seen: ks_porsche_908_lh)");
+    }
+    if let Some(n) = super::car_name(files, id).filter(|n| n.contains(crate::ids::forbidden)) {
+        o.add(Sev::Fail, "name", format!("content\\cars\\{id}\\data\\cardata.car"), format!("the car is named {n:?}: {}", super::BAD_NAME),
+            "the uncaught create_directories of MoTec\\<car>\\<track> - crash on session start (seen: nohesi_traffic_bmw_x5)");
+    }
 }
 
 // ---------------------------------------------------------------- tracks
@@ -440,6 +453,11 @@ pub fn track_content(files: &BTreeMap<String, Vec<u8>>, id: &str, read: &dyn Fn(
     for (s, (sp, ent, n)) in missing {
         o.add(Sev::Fail, "surface-id", sp, format!("{ent} (and {} more) names surface {s:?}, which no Surface Def entity of the track defines", n - 1),
             "\"surface id not found\" / \"Mesh surface id doesn't exist\" thrown by the collider loader (0x1414aa960) - crash while loading the track");
+    }
+    let (n, floating) = super::lines::floating_spawns(&main, &|p: &str| get(p).filter(|b| !b.is_empty()).or_else(|| read(p)));
+    if floating.len() * 2 > n {
+        o.add(Sev::Fail, "spawns", main_path.as_str(), format!("{} of {n} spawns (spawn {}...): each {}", floating.len(), floating[0], super::lines::NO_GROUND),
+            "\"Raycast failed using org pos.y\", then \"has no load for ...s, resetting to pits\" every 8 s - the loading screen never ends");
     }
     if !track_info {
         o.add(Sev::Risk, "track-info", main_path, "no Track Info entity (f50.f111) in the main scene or its containers",
@@ -621,7 +639,13 @@ pub fn track_folder(dir: &Path, ctx: &Ctx, installed: bool, o: &mut Outcome) -> 
             o.add(Sev::Risk, "shadow", id.as_str(), format!("{} file(s) also in content.kspkg, e.g. {}", shadow.len(), shadow[0]), "content.kspkg wins the lookup: these copies are never read");
         }
     }
-    let read = |p: &str| ctx.game.read(p);
+    // the files map holds only the scenes; the collision meshes under the
+    // spawns are read when asked for
+    let own = format!("content\\tracks\\{id}\\").to_lowercase();
+    let read = |p: &str| match p.to_lowercase().strip_prefix(&own) {
+        Some(rel) => std::fs::read(dir.join(rel)).ok(),
+        None => ctx.game.read(p),
+    };
     track_content(&files, &id, &read, o);
     if installed {
         // the game lists a track only through its system tables
@@ -791,6 +815,40 @@ pub fn stock(ctx: &Ctx, content: &Path) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two car files the game cannot build from: a suspension without a
+    /// layout, a wing without a drag curve.
+    #[test]
+    fn empty_suspension_and_wing() {
+        use crate::io::pb::{Msg, Val};
+        let basic = |layout: bool| {
+            let mut m = Msg::default();
+            m.set(1, Val::Msg(Msg::default()));
+            if layout {
+                m.set(2, Val::Msg(Msg::default()));
+            }
+            m.encode()
+        };
+        let wing = |cd: &str| {
+            let mut m = Msg::default();
+            m.set_str(7, "cl.curve");
+            m.set_str(8, cd);
+            m.encode()
+        };
+        let files: std::collections::BTreeMap<String, Vec<u8>> = [("a.suspension", basic(false)), ("b.suspension", basic(true)), ("a.wing", wing("")), ("b.wing", wing("cd.curve"))]
+            .into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        assert_eq!(super::super::no_layout(&files), ["a.suspension"]);
+        assert_eq!(super::super::no_curve(&files), ["a.wing"]);
+        let ctl = |input: u64| {
+            let mut c = Msg::default();
+            c.set_varint(2, input);
+            let mut m = Msg::default();
+            m.push(17, Val::Msg(c));
+            m.encode()
+        };
+        let files = [("a.wing".to_string(), ctl(6)), ("b.wing".to_string(), ctl(8))].into_iter().collect();
+        assert_eq!(super::super::travel_wing(&files), ["b.wing"]);
+    }
 
     fn rec(path: &str, kind: u16) -> Record {
         Record { path: path.into(), kind, path_len: path.chars().count() as u16, id: entry_id(path), size: 4, off: 0 }

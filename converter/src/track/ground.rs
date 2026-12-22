@@ -41,8 +41,13 @@ impl Ground {
     /// `scan.layouts`). `drivable[s]` says whether surface `s` of
     /// `scan.surfaces` counts as drivable (see `classes::surface_kind`).
     pub fn build(scan: &Scan, layout: usize, drivable: Vec<bool>) -> Ground {
+        Ground::build_of(scan, 1 << layout, drivable)
+    }
+
+    /// The same over every layout in the bit set `layouts`.
+    pub fn build_of(scan: &Scan, layouts: u64, drivable: Vec<bool>) -> Ground {
         let mut tris = Vec::new();
-        for m in scan.meshes.iter().filter(|m| m.layouts & (1 << layout) != 0) {
+        for m in scan.meshes.iter().filter(|m| m.layouts & layouts != 0) {
             let Role::Physics { surface, .. } = m.role else { continue };
             let p = scan.positions(m);
             for t in scan.triangles(m) {

@@ -133,6 +133,124 @@ fn tangent_err(pts: &[[f32; 3]], p: [f32; 3], f: [f32; 3]) -> Option<(f32, f32)>
     Some((bd.sqrt(), c.acos().to_degrees()))
 }
 
+/// How far under a spawn (and above it: stock and ours sit 0..0.1 m over the
+/// road) the ground may lie. The converter snaps from as far (spawns.rs).
+const GROUND_BELOW: f32 = 20.0;
+const GROUND_ABOVE: f32 = 1.0;
+
+/// Collision meshes placed in the world, their triangles read on demand.
+#[derive(Default)]
+struct Colliders {
+    placed: Vec<(String, Xf, [f32; 3])>,
+}
+
+type Tris = (Vec<[f32; 3]>, Vec<usize>, [f32; 3], [f32; 3]);
+
+impl Colliders {
+    /// The entities of a scene that collide: a mesh with a surface id.
+    fn add(&mut self, ents: &[Msg], place: &Xf) {
+        for e in ents {
+            let Some(d) = e.sub(50).and_then(|a| a.sub(100)) else { continue };
+            if d.str(2).map_or(true, |s| s.is_empty()) {
+                continue;
+            }
+            let Some(mesh) = d.str(1) else { continue };
+            let s = e.sub(4).and_then(|t| t.sub(3));
+            let s = [1, 2, 3].map(|n| s.as_ref().and_then(|s| s.f32(n)).filter(|v| *v != 0.0).unwrap_or(1.0));
+            self.placed.push((mesh.to_lowercase(), place.then(&Xf::of(e.sub(4))), s));
+        }
+    }
+
+    /// Whether a vertical line at `p` meets a collision triangle near it.
+    fn under(&self, p: [f32; 3], read: &dyn Fn(&str) -> Option<Vec<u8>>, cache: &mut BTreeMap<String, Option<Tris>>) -> bool {
+        self.placed.iter().any(|(mesh, xf, s)| {
+            let Some((v, idx, lo, hi)) = cache.entry(mesh.clone()).or_insert_with(|| read(mesh).and_then(|b| triangles(&b))) else { return false };
+            // the segment in the mesh's own space
+            let local = |q: [f32; 3]| -> [f32; 3] {
+                let d = [q[0] - xf.t[0], q[1] - xf.t[1], q[2] - xf.t[2]];
+                [0, 1, 2].map(|j| (0..3).map(|i| xf.r[i][j] * d[i]).sum::<f32>() / s[j])
+            };
+            let (a, b) = (local([p[0], p[1] + GROUND_ABOVE, p[2]]), local([p[0], p[1] - GROUND_BELOW, p[2]]));
+            if (0..3).any(|k| a[k].max(b[k]) < lo[k] - 0.01 || a[k].min(b[k]) > hi[k] + 0.01) {
+                return false;
+            }
+            idx.chunks_exact(3).any(|t| match (v.get(t[0]), v.get(t[1]), v.get(t[2])) {
+                (Some(x), Some(y), Some(z)) => crosses(a, b, *x, *y, *z),
+                _ => false,
+            })
+        })
+    }
+}
+
+/// Positions, indices and bounds of a mesh's first LOD.
+fn triangles(b: &[u8]) -> Option<Tris> {
+    let lod = Msg::parse(b).ok()?.sub(5)?;
+    let f: Vec<f32> = lod.bytes(5)?.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let v: Vec<[f32; 3]> = f.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let idx = crate::io::pb::varints(lod.bytes(11)?).into_iter().map(|i| i as usize).collect();
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in &v {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    Some((v, idx, lo, hi))
+}
+
+/// Segment a-b through triangle xyz, either side, edges included.
+fn crosses(a: [f32; 3], b: [f32; 3], x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> bool {
+    let sub = |p: [f32; 3], q: [f32; 3]| [0, 1, 2].map(|k| (p[k] - q[k]) as f64);
+    let cross = |p: [f64; 3], q: [f64; 3]| [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let (d, e, f) = (sub(b, a), sub(y, x), sub(z, x));
+    let h = cross(d, f);
+    let det = dot(e, h);
+    if det.abs() < 1e-9 {
+        return false;
+    }
+    let s = sub(a, x);
+    let u = dot(s, h) / det;
+    let q = cross(s, e);
+    let (v, t) = (dot(d, q) / det, dot(f, q) / det);
+    const E: f64 = 1e-3;
+    u >= -E && v >= -E && u + v <= 1.0 + E && (0.0..=1.0).contains(&t)
+}
+
+/// What a spawn without ground does (seen: a converted New Jersey Motorsports
+/// Park without its road, "Raycast failed", "has no load for 8001.0s").
+pub const NO_GROUND: &str = "has no collision mesh under it - the car gets no load and the session never leaves the loading screen";
+
+/// The spawns of a track with no collision mesh under them, over its main
+/// scene and every scene that one loads: (spawns, those without ground).
+/// Stock has a few: at most 8 of eifel's 135, 24 of nurburgring's 1065
+/// (event, open-world, development and rolling-start places).
+pub fn floating_spawns(main: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> (usize, Vec<String>) {
+    let mut todo = vec![(entities(main), Xf::ID, String::new())];
+    let mut seen: std::collections::BTreeSet<String> = Default::default();
+    let mut col = Colliders::default();
+    let mut spawns = Vec::new();
+    while let Some((ents, at, file)) = todo.pop() {
+        col.add(&ents, &at);
+        for e in &ents {
+            let Some(a) = e.sub(50) else { continue };
+            if a.sub(104).is_some() {
+                spawns.push((e.str(1).unwrap_or_default(), file.clone(), at.then(&Xf::of(e.sub(4))).t));
+            }
+            if let Some(p) = a.sub(121).and_then(|c| c.str(1)) {
+                if seen.insert(p.to_lowercase()) {
+                    if let Some(b) = read(&p) {
+                        todo.push((entities(&b), at.then(&Xf::of(e.sub(4))), p));
+                    }
+                }
+            }
+        }
+    }
+    let mut cache = BTreeMap::new();
+    let bad = spawns.iter().filter(|(_, _, p)| !col.under(*p, read, &mut cache)).map(|(n, f, _)| format!("{n} in {}", short(f))).collect();
+    (spawns.len(), bad)
+}
+
 /// Check every (layout, mode) session of `track`. `main` = the track's
 /// main scene, `read` returns a container / layouts file (None = missing).
 /// `strict` (our own output) makes a missing line an error; stock layouts
@@ -146,6 +264,8 @@ pub fn check(track: &str, rows: &[Row], main: &[u8], read: &dyn Fn(&str) -> Opti
     layouts.dedup();
     let mut cache: BTreeMap<String, Option<Vec<Msg>>> = BTreeMap::new();
     let mut checked_spawns: std::collections::BTreeSet<String> = Default::default();
+    let mut tris: BTreeMap<String, Option<Tris>> = BTreeMap::new();
+    let main_ents = entities(main);
     for l in layouts {
         let base: Vec<&&Row> = mine.iter().filter(|x| x.layout == l && x.base).collect();
         for (mode, _) in MODES {
@@ -154,6 +274,8 @@ pub fn check(track: &str, rows: &[Row], main: &[u8], read: &dyn Fn(&str) -> Opti
             files.extend(row.containers.iter());
             let mut splines: Vec<Spline> = Vec::new();
             let mut spawns: Vec<Spawn> = Vec::new();
+            let mut col = Colliders::default();
+            col.add(&main_ents, &Xf::ID);
             for f in files {
                 let key = f.to_lowercase();
                 if !key.ends_with(".scene") {
@@ -162,6 +284,7 @@ pub fn check(track: &str, rows: &[Row], main: &[u8], read: &dyn Fn(&str) -> Opti
                 let ents = cache.entry(key.clone()).or_insert_with(|| read(f).map(|b| entities(&b))).clone();
                 let Some(ents) = ents else { continue };
                 let cx = xfs.get(&key).copied().unwrap_or(Xf::ID);
+                col.add(&ents, &cx);
                 for e in ents {
                     let name = e.str(1).unwrap_or_default();
                     let ex = cx.then(&Xf::of(e.sub(4)));
@@ -223,6 +346,12 @@ pub fn check(track: &str, rows: &[Row], main: &[u8], read: &dyn Fn(&str) -> Opti
                     continue;
                 }
                 n += 1;
+                // only our own layouts: a stock one may nest its road deeper
+                // (`floating_spawns` follows it there)
+                if strict && !col.under(s.xf.t, read, &mut tris) {
+                    bad += 1;
+                    r.err(format!("{what}: spawn {} in {} {NO_GROUND}", s.name, short(&s.container)));
+                }
                 let up = s.xf.col(1);
                 let fwd = s.xf.col(2);
                 if up[1] < UPRIGHT_DEG.to_radians().cos() {
@@ -266,5 +395,46 @@ mod tests {
         let f = w.col(2);
         assert!(w.col(1)[1] > 0.99);
         assert!((f[0].atan2(f[2]).to_degrees() - 114.8).abs() < 0.5, "{f:?}");
+    }
+
+    #[test]
+    fn spawn_over_nothing() {
+        use crate::io::pb::{f32_bytes, varint_bytes, Val};
+        let v3 = |p: [f32; 3]| {
+            let mut m = Msg::default();
+            (0..3).for_each(|i| m.set_f32(i as u32 + 1, p[i]));
+            m
+        };
+        let ent = |name: &str, at: [f32; 3], kind: u32, data: Msg| {
+            let (mut e, mut t, mut a) = (Msg::default(), Msg::default(), Msg::default());
+            e.set_str(1, name);
+            t.push(1, Val::Msg(v3(at)));
+            e.push(4, Val::Msg(t));
+            a.push(kind, Val::Msg(data));
+            e.push(50, Val::Msg(a));
+            e
+        };
+        // a 20 m square of road at y = 5, its entity moved to x = 100
+        let (mut mesh, mut lod) = (Msg::default(), Msg::default());
+        lod.push(5, Val::Bytes(f32_bytes(&[-10.0, 0.0, -10.0, -10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 10.0, 0.0, -10.0])));
+        lod.push(11, Val::Bytes(varint_bytes(&[0, 1, 2, 0, 2, 3])));
+        mesh.push(5, Val::Msg(lod));
+        let mesh = mesh.encode();
+        let main = |surface: &str| {
+            let mut d = Msg::default();
+            d.set_str(1, "road.mesh");
+            if !surface.is_empty() {
+                d.set_str(2, surface);
+            }
+            let mut s = Msg::default();
+            for e in [ent("road", [100.0, 5.0, 0.0], 100, d), ent("on", [103.0, 5.05, 2.0], 104, Msg::default()), ent("off", [60.0, 5.05, 0.0], 104, Msg::default()), ent("below", [100.0, 2.0, 0.0], 104, Msg::default())] {
+                s.push(2, Val::Msg(e));
+            }
+            s.encode()
+        };
+        let read = |p: &str| (p == "road.mesh").then(|| mesh.clone());
+        assert_eq!(floating_spawns(&main("ROAD"), &read), (3, vec!["off in ".to_string(), "below in ".to_string()]));
+        // a drawn mesh without a surface id carries nothing
+        assert_eq!(floating_spawns(&main(""), &read).1.len(), 3);
     }
 }

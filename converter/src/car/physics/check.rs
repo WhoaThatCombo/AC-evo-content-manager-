@@ -230,7 +230,7 @@ pub struct Gearing {
 
 /// Every gear but the last reaches the limiter at full throttle (unless the
 /// car's terminal speed is below that gear's limiter speed); the top gear's
-/// limiter speed is plausible (80 .. 600 km/h); the shift point is below
+/// limiter speed is plausible (80 .. 900 km/h; srt_tomahawk's 699 drives in the game); the shift point is below
 /// the limiter.
 pub fn gearing(d: &Derived) -> Gearing {
     let mut g = Gearing::default();
@@ -250,7 +250,7 @@ pub fn gearing(d: &Derived) -> Gearing {
         g.gears.push(GearCheck { gear: k + 1, ratio: *ratio, kmh_at_limiter: kmh, reaches_limiter: reaches });
     }
     let top = g.gears.last().map(|x| x.kmh_at_limiter).unwrap_or(0.0);
-    if !(80.0..=600.0).contains(&top) {
+    if !(80.0..=900.0).contains(&top) {
         g.problems.push(format!("top gear at the limiter is {top:.0} km/h"));
     }
     if d.shift_up_rpm > d.limiter + 1.0 {
@@ -268,11 +268,13 @@ pub fn gearing(d: &Derived) -> Gearing {
 pub fn chassis(d: &Derived) -> Vec<String> {
     let mut p = Vec::new();
     for (a, ax) in ["front", "rear"].iter().enumerate() {
-        if d.bump_up[a] <= d.rest_x[a].max(0.0) || d.bump_dn[a] <= (-d.rest_x[a]).max(0.0) {
+        // the ranges count from the design position (stock ones go below 0:
+        // ks_ferrari_f2004's front up -0.004), the travel from the rest
+        let (up, dn) = (d.bump_up[a] - d.rest_x[a], d.bump_dn[a] + d.rest_x[a]);
+        if up <= 0.0 || dn <= 0.0 {
             p.push(format!("{ax}: the rest position is outside the bump stops"));
-        }
-        if !(0.005..=0.30).contains(&d.bump_up[a]) || !(0.005..=0.30).contains(&d.bump_dn[a]) {
-            p.push(format!("{ax}: bump / droop travel {:.3} / {:.3} m", d.bump_up[a], d.bump_dn[a]));
+        } else if !(0.004..=0.30).contains(&up) || !(0.004..=0.30).contains(&dn) {
+            p.push(format!("{ax}: bump / droop travel {up:.3} / {dn:.3} m at rest"));
         }
         if !(0.3..=2.5).contains(&(d.sag[a] / 0.1).abs()) && d.sag[a] > 0.25 {
             p.push(format!("{ax}: static sag {:.3} m", d.sag[a]));

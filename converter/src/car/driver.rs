@@ -11,6 +11,9 @@
 //! donor's (Kunos SDK sample) seated pose is retargeted onto the AC1 driver's
 //! joints, taken from AC1's `driver_base_pos.knh` (the seated pose in the
 //! kn5 frame) and `animations\steer.ksanim`, plus the body datum.
+//! Where the knh has no joints, AC1's own driver model and the clip pose him
+//! (`rig`): on the 14 fleet cars seated so the hands are 4..19 cm from the
+//! wheel's hub, as on the cars with a knh.
 //!
 //! # Retarget (ours)
 //!
@@ -284,6 +287,43 @@ impl Ac1 {
     }
 }
 
+/// The AC1 driver's joints: `driver_base_pos.knh`, or, where that has none
+/// (ks_porsche_908_lh, ks_mazda_787b, ks_porsche_911_gt1), the driver model's
+/// own (`content\\driver\\<driver3d.ini NAME>.kn5`), which AC1 then poses with
+/// the steer clip alone - so only with a clip that moves the hips. The text
+/// says what the knh lacks.
+fn rig(car: &Car, datum: [f64; 3]) -> (Option<Ac1>, &'static str) {
+    let has = |n: &[(String, M4, Option<String>)]| n.iter().any(|n| n.0 == "DRIVER:RIG_Hips");
+    let knh = find_ci(&car.dir, "driver_base_pos.knh");
+    let why = if knh.is_none() { "no driver_base_pos.knh" } else { "driver_base_pos.knh has no DRIVER:RIG_* joints" };
+    let k = knh.and_then(|p| std::fs::read(p).ok()).and_then(|b| crate::ac1::knh::parse(&b).ok());
+    if let Some(nodes) = k.map(|k| k.flat()).filter(|n| has(n)) {
+        return (Some(Ac1 { nodes, datum }), "");
+    }
+    let d3 = car.ini("driver3d.ini");
+    let clip = ksanim(car, d3.get("STEER_ANIMATION", "NAME").unwrap_or("steer.ksanim"));
+    if !clip.is_some_and(|c| c.iter().any(|t| t.node == "DRIVER:RIG_Hips" && !t.frames.is_empty())) {
+        return (None, why);
+    }
+    let model = || -> Option<Vec<(String, M4, Option<String>)>> {
+        let dir = find_ci(car.dir.parent()?.parent()?, "driver")?;
+        let b = std::fs::read(find_ci(&dir, &format!("{}.kn5", d3.get("MODEL", "NAME")?.trim()))?).ok()?;
+        let k = crate::ac1::kn5::parse(&b).ok()?;
+        fn walk(n: &crate::ac1::kn5::Node, parent: Option<&str>, out: &mut Vec<(String, M4, Option<String>)>) {
+            let l = match &n.kind {
+                crate::ac1::kn5::NodeKind::Transform(m) => frame::m64(m),
+                _ => frame::I4,
+            };
+            out.push((n.name.clone(), l, parent.map(str::to_string)));
+            n.children.iter().for_each(|c| walk(c, Some(&n.name), out));
+        }
+        let mut out = Vec::new();
+        walk(&k.root, None, &mut out);
+        Some(out)
+    };
+    (model().filter(|n| has(n)).map(|nodes| Ac1 { nodes, datum }), why)
+}
+
 fn j(jt: &HashMap<String, V3>, n: &str) -> Result<V3> {
     jt.get(&format!("DRIVER:{n}")).copied().ok_or_else(|| anyhow!("the AC1 driver has no {n}"))
 }
@@ -500,16 +540,10 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
             base_pose.local.insert(b.clone(), *m);
         }
     }
-    let knh = find_ci(&car.dir, "driver_base_pos.knh");
-    let k = match &knh {
-        Some(p) => crate::ac1::knh::parse(&std::fs::read(p)?).ok(),
-        None => None,
-    };
-    let ac1 = Ac1 { nodes: k.map(|k| k.flat()).unwrap_or_default(), datum: f.datum };
-    if !ac1.nodes.iter().any(|n| n.0 == "DRIVER:RIG_Hips") {
-        let why = if knh.is_none() { "no driver_base_pos.knh" } else { "driver_base_pos.knh has no DRIVER:RIG_* joints" };
+    let (ac1, why) = rig(car, f.datum);
+    let Some(ac1) = ac1 else {
         return seat_at_eye(files, car, f, &pos_path, &donor_pos, &base_pose, why);
-    }
+    };
     let donor_rest = base_pose.clone();
     let mid = |fr: &Vec<M4>| fr[(fr.len() - 1) / 2];
     for (b, fr) in &donor_steer {
@@ -542,7 +576,8 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
     files.put(&pos_path, encode_clip(&stem_of(&pos_path), &tracks));
     let hips = seat.p("A_Hips");
     let head = seat.p("A_Head");
-    notes.push(format!("driver: stock driver seated per driver_base_pos.knh: hips ({:.2}, {:.2}, {:.2}), head ({:.2}, {:.2}, {:.2}); hands {:.3} / {:.3} m from the AC1 wrists",
+    notes.push(format!("driver: stock driver seated per {}: hips ({:.2}, {:.2}, {:.2}), head ({:.2}, {:.2}, {:.2}); hands {:.3} / {:.3} m from the AC1 wrists",
+        if why.is_empty() { "driver_base_pos.knh" } else { "AC1's driver model and steer clip" },
         hips[0], hips[1], hips[2], head[0], head[1], head[2],
         len(sub(seat.p("LeftHand"), j(&jt0, "RIG_HAND_L")?)), len(sub(seat.p("RightHand"), j(&jt0, "RIG_HAND_R")?))));
     // steer: 201 frames, -360..+360

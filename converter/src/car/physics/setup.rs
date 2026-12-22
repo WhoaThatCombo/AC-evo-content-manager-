@@ -240,7 +240,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // the diff the drivetrain stage made `differential_data` (the rear diff
     // of the four-wheel types), so a setup load never undoes it
     let diff = c.d.diff;
-    let damp = |a: usize, key: &str, dflt: f64| si.num(if a == 0 { "FRONT" } else { "REAR" }, key).filter(|v| *v > 0.0).unwrap_or(dflt);
+    let dampers = [0, 1].map(|a| c.src.axles[a].dampers);
     // cold pressures (psi) per axle: the default compound's front / rear
     // tyre (CarData 10 / 11) idealPressure less what the stock setups leave
     // for warm-up. (The old read of the tyre's top-level field 11, which
@@ -260,7 +260,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // axle; AC1's is toe-in with the arm behind the axis)
     let toe = |a: usize| al[a].map_or(ac1_toe_deg(ac1_toe_out(a), arm[a]), |l| l.toe);
     let toe_lin = |a: usize| al[a].map_or(ac1_toe_out(a) * arm[a].signum(), |l| l.toe_out_linear);
-    let bump_rate = |a: usize| si.num(if a == 0 { "FRONT" } else { "REAR" }, "BUMP_STOP_RATE").unwrap_or(50000.0) * 0.01;
+    let bump_rate = |a: usize| d.bump_force[a];
     // AC1 DEFAULT_TURBO_ADJUSTMENT is a fraction (Lotus 98T 0.6, 935 0.9, 962C 0.8);
     // the game's turbo_boost_lv is percent (the level is lv / 100, which
     // caps the wastegate; stock F40 LM 80, Giulia GTAm 100)
@@ -292,9 +292,8 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     for k in 0..4 {
         let a = ax(k);
-        let sb = damp(a, "DAMP_BUMP", 3000.0);
-        let sr = damp(a, "DAMP_REBOUND", 6000.0);
-        set.push(3, mv(msg(vec![(1, fv(sb)), (2, fv(damp(a, "DAMP_FAST_BUMP", sb * 0.5))), (3, fv(sr)), (4, fv(damp(a, "DAMP_FAST_REBOUND", sr * 0.5)))])));
+        let dm = dampers[a];
+        set.push(3, mv(msg(vec![(1, fv(dm.bump)), (2, fv(dm.fast_bump)), (3, fv(dm.rebound)), (4, fv(dm.fast_rebound))])));
     }
     for h in &heave {
         set.push(3, mv(msg(vec![(1, fv(h.damp[0])), (2, fv(h.damp[2])), (3, fv(h.damp[1])), (4, fv(h.damp[3]))])));
@@ -356,12 +355,19 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // REAR_DIFF_* (percent / N m as DIFF_*; ks_alfa_romeo_155_v6 10 .. 60)
     let awd = matches!(d.ac1_traction.as_str(), "AWD" | "AWD2" | "4WD");
     let dr = |k: &str, scale: f64| awd.then(|| ac1_range(&s, &format!("REAR_{k}"), scale)).flatten().or_else(|| ac1_range(&s, k, scale));
+    // the limits also bound what an electronic balance gives (both games):
+    // without a FRONT_BIAS item AC1's are 0 .. 1, as the stock EBB cars'
+    // fixed item (step 1, max 100); [bias, bias] would pin it
+    let bias = match ac1_range(&s, "FRONT_BIAS", 1.0) {
+        None if d.ebb => msg(vec![(1, fv(1.0)), (3, fv(100.0))]),
+        r => lim("front_bias", d.front_bias, r),
+    };
     li.push(1, mv(msg(vec![
         (1, mv(lim("arbs", arb[0], ab("ARB_FRONT")))),
         (1, mv(lim("arbs", arb[1], ab("ARB_REAR")))),
         (2, mv(lim("steer_ratio", d.steer_ratio, None))),
         (3, mv(msg(vec![
-            (1, mv(lim("front_bias", d.front_bias, ac1_range(&s, "FRONT_BIAS", 1.0)))),
+            (1, mv(bias)),
             (2, mv(lim("torque_multiplier", 100.0, ac1_range(&s, "BRAKE_POWER_MULT", 1.0)))),
         ]))),
         (4, mv(msg(vec![
@@ -394,14 +400,13 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     for (k, cn) in corners.iter().enumerate() {
         let a = ax(k);
-        let sb = damp(a, "DAMP_BUMP", 3000.0);
-        let sr = damp(a, "DAMP_REBOUND", 6000.0);
+        let dm = dampers[a];
         let r = |key: &str| ac1_range(&s, &format!("{key}_{cn}"), 1.0).filter(|r| r.1 > 100.0);
         li.push(3, mv(msg(vec![
-            (1, mv(lim("damper", sb, r("DAMP_BUMP")))),
-            (2, mv(lim("damper", damp(a, "DAMP_FAST_BUMP", sb * 0.5), r("DAMP_FAST_BUMP")))),
-            (3, mv(lim("damper", sr, r("DAMP_REBOUND")))),
-            (4, mv(lim("damper", damp(a, "DAMP_FAST_REBOUND", sr * 0.5), r("DAMP_FAST_REBOUND")))),
+            (1, mv(lim("damper", dm.bump, r("DAMP_BUMP")))),
+            (2, mv(lim("damper", dm.fast_bump, r("DAMP_FAST_BUMP")))),
+            (3, mv(lim("damper", dm.rebound, r("DAMP_REBOUND")))),
+            (4, mv(lim("damper", dm.fast_rebound, r("DAMP_FAST_REBOUND")))),
         ])));
     }
     for (h, cn) in heave.iter().zip(["HF", "HR"]) {

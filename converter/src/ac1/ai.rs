@@ -55,6 +55,27 @@ impl AiLine {
         let gap = dist(a.pos, b.pos);
         b.dist + if gap < 50.0 { gap } else { 0.0 }
     }
+
+    /// The same road driven the other way. The speeds are cleared: braking
+    /// for a corner from the wrong side means nothing.
+    pub fn reversed(&self) -> AiLine {
+        let end = self.points.last().map_or(0.0, |p| p.dist);
+        AiLine {
+            version: self.version,
+            points: self.points.iter().rev().enumerate().map(|(i, p)| AiPoint { pos: p.pos, dist: end - p.dist, id: i as i32 }).collect(),
+            extra: self.extra.iter().rev().map(|e| AiExtra {
+                speed: 0.0,
+                gas: 0.0,
+                brake: 0.0,
+                side_left: e.side_right,
+                side_right: e.side_left,
+                camber: -e.camber,
+                forward: e.forward.map(|x| -x),
+                grade: -e.grade,
+                ..*e
+            }).collect(),
+        }
+    }
 }
 
 pub fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {

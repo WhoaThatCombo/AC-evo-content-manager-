@@ -30,10 +30,11 @@ pub const MODE_PCM16: u32 = 2;
 pub const MODE_VORBIS: u32 = 0x0F;
 pub const MODE_FADPCM: u32 = 0x10;
 
-/// FSB5 sample-rate index (unknown -> 44100).
+/// FSB5 sample-rate index, as FMOD Core reads it back (GetDefaults on a
+/// made-up FSB5 per index); unknown -> 44100.
 pub fn rate_of(fi: u32) -> u32 {
     match fi {
-        1 => 8000, 2 => 11000, 3 => 11025, 4 => 16000, 5 => 22050, 6 => 24000,
+        0 => 4000, 1 => 8000, 2 => 11000, 3 => 12000, 4 => 16000, 5 => 22050, 6 => 24000,
         7 => 32000, 8 => 44100, 9 => 48000, 10 => 96000, _ => 44100,
     }
 }
@@ -45,7 +46,9 @@ pub struct BlobChunk {
 }
 
 pub struct BlobSample {
-    pub freq_idx: u32,
+    /// Hz: the header's rate index, or the frequency chunk (type 2) for a
+    /// rate that has no index
+    pub rate: u32,
     pub channels: u32,
     pub frames: u64,
     pub chunks: Vec<BlobChunk>,
@@ -53,6 +56,13 @@ pub struct BlobSample {
     pub crc32: Option<u32>,
     /// data offset relative to the blob's data start
     pub data_off: usize,
+}
+
+impl BlobSample {
+    /// bytes of the sample as PCM16
+    pub fn pcm_len(&self) -> u64 {
+        self.frames * self.channels as u64 * 2
+    }
 }
 
 pub struct BlobInfo {
@@ -64,6 +74,17 @@ pub struct BlobInfo {
     pub mode: u32,
     pub data_start: usize,
     pub data_size: usize,
+}
+
+impl BlobInfo {
+    /// The frame counts are the file's word; a made-up one declares terabytes.
+    pub fn check_size(&self) -> Result<()> {
+        let total: u64 = self.samples.iter().map(|s| s.pcm_len()).sum();
+        if total > 4 << 30 {
+            bail!("FSB5 declares {} GB of audio", total >> 30);
+        }
+        Ok(())
+    }
 }
 
 /// Header + sample headers. The Vorbis chunk 0x0B (setup CRC) is dropped
@@ -79,26 +100,35 @@ pub fn parse_blob(b: &[u8], base: usize) -> Result<BlobInfo> {
     let n = u32_(b, base + 8)? as usize;
     let shs = u32_(b, base + 12)? as usize;
     let nts = u32_(b, base + 16)? as usize;
-    let mut samples = Vec::with_capacity(n);
+    let mut samples = Vec::new();
     let mut i = base + HDR;
     for _ in 0..n {
         let v = u64_(b, i)?;
         i += 8;
         let mut more = v & 1;
-        let mut s = BlobSample { freq_idx: ((v >> 1) & 0xF) as u32, channels: ((v >> 5) & 1) as u32 + 1, frames: (v >> 34) & 0x3FFF_FFFF, chunks: vec![],
-            crc32: None, data_off: (((v >> 6) & 0xFFF_FFFF) * 16) as usize };
+        let mut s = BlobSample { rate: rate_of(((v >> 1) & 0xF) as u32), channels: [1, 2, 6, 8][((v >> 5) & 3) as usize], frames: v >> 34, chunks: vec![],
+            crc32: None, data_off: (((v >> 7) & 0x7FF_FFFF) * 32) as usize };
         while more != 0 {
             let z = u32_(b, i)?;
             i += 4;
             more = (z & 1) as u64;
             let size = (z >> 1) & 0xFF_FFFF;
             let ctype = (z >> 25) & 0x7F;
+            match ctype {
+                1 if size >= 1 => s.channels = b.get(i).copied().unwrap_or(1) as u32,
+                2 if size >= 4 => s.rate = u32_(b, i)?,
+                14 if size >= 4 => s.channels = u32_(b, i)?,
+                _ => {}
+            }
             if ctype != 0x0B {
                 s.chunks.push(BlobChunk { ctype, size, payload: sl(b, i, i + size as usize).to_vec() });
             } else if size >= 4 {
                 s.crc32 = Some(u32_(b, i)?);
             }
             i += size as usize;
+        }
+        if !(1..=32).contains(&s.channels) || !(1..=768_000).contains(&s.rate) {
+            bail!("FSB5 sample {}: {} channels at {} Hz", samples.len(), s.channels, s.rate);
         }
         samples.push(s);
     }
@@ -130,6 +160,7 @@ pub fn decode_blob(b: &[u8], info: &BlobInfo) -> Result<Vec<Vec<u8>>> {
     // every sample decodes on its own (nohesi_bmw_m140: 87 Vorbis samples,
     // 9 s in a row): in parallel, collected in order
     use rayon::prelude::*;
+    info.check_size()?;
     info.samples.par_iter().enumerate().map(|(k, s)| -> Result<Vec<u8>> {
         let d = sample_data(b, info, k);
         let frames = s.frames as usize;
@@ -137,7 +168,7 @@ pub fn decode_blob(b: &[u8], info: &BlobInfo) -> Result<Vec<Vec<u8>>> {
             MODE_PCM16 => d.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect(),
             MODE_VORBIS => {
                 let crc = s.crc32.ok_or_else(|| anyhow!("Vorbis sample {k} has no setup CRC chunk"))?;
-                let chs = super::vorbis::decode(d, s.channels, rate_of(s.freq_idx), crc, frames).map_err(|e| anyhow!("sample {k}: {e}"))?;
+                let chs = super::vorbis::decode(d, s.channels, s.rate, crc, frames).map_err(|e| anyhow!("sample {k}: {e}"))?;
                 let n = chs[0].len();
                 let mut v = Vec::with_capacity(n * chs.len());
                 for t in 0..n {
@@ -326,4 +357,56 @@ pub fn wav(pcm: &[u8], ch: u32, rate: u32) -> Vec<u8> {
     h.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
     h.extend_from_slice(pcm);
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One PCM16 sample: header bits (rate index, channel code), chunks, frames.
+    fn fsb(rate: u64, code: u64, chunks: &[(u32, Vec<u8>)], frames: u64, pcm: usize) -> Vec<u8> {
+        let mut sh = (frames << 34 | code << 5 | rate << 1 | !chunks.is_empty() as u64).to_le_bytes().to_vec();
+        for (k, (t, p)) in chunks.iter().enumerate() {
+            sh.extend((t << 25 | (p.len() as u32) << 1 | (k + 1 < chunks.len()) as u32).to_le_bytes());
+            sh.extend(p);
+        }
+        let mut b = b"FSB5".to_vec();
+        for v in [1, 1, sh.len() as u32, 0, pcm as u32, MODE_PCM16] {
+            b.extend(v.to_le_bytes());
+        }
+        b.resize(HDR, 0);
+        b.extend(sh);
+        b.resize(b.len() + pcm, 0);
+        b
+    }
+
+    /// As FMOD Core reads the same blobs back (GetDefaults, GetFormat).
+    #[test]
+    fn rate_and_channels() {
+        let one = |b: &[u8]| {
+            let s = crate::sound::bankread::fsb(b).unwrap().remove(0);
+            (s.rate, s.channels, s.pcm.len())
+        };
+        assert_eq!(one(&fsb(8, 1, &[], 16, 64)), (44100, 2, 64));
+        assert_eq!(one(&fsb(3, 0, &[], 16, 32)), (12000, 1, 32));
+        // a rate without an index, a count without a code
+        assert_eq!(one(&fsb(8, 0, &[(2, 12345u32.to_le_bytes().to_vec())], 16, 32)), (12345, 1, 32));
+        assert_eq!(one(&fsb(9, 0, &[(1, vec![4])], 16, 128)), (48000, 4, 128));
+        assert_eq!(one(&fsb(9, 0, &[(14, 4u32.to_le_bytes().to_vec())], 16, 128)), (48000, 4, 128));
+    }
+
+    #[test]
+    fn made_up_headers_are_errors() {
+        use crate::sound::bankread::fsb as read;
+        assert!(read(&fsb(8, 0, &[], 0x3fff_ffff, 32)).is_err(), "2 GB declared, 32 bytes there");
+        assert!(read(&fsb(8, 0, &[(1, vec![0])], 16, 32)).is_err(), "no channels");
+        assert!(read(&fsb(8, 0, &[(14, vec![255; 4])], 16, 32)).is_err());
+        let mut b = fsb(8, 0, &[], 16, 32);
+        b[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read(&b).is_err(), "4 billion samples");
+        let b = fsb(8, 0, &[], 16, 32);
+        for n in 0..b.len() {
+            assert!(read(&b[..n]).is_err(), "cut at {n}");
+        }
+    }
 }

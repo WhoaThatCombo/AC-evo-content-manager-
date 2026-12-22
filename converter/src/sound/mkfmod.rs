@@ -293,6 +293,8 @@ struct Gen<'a> {
     /// AudioFile id -> asset path
     audio: BTreeMap<Guid, String>,
     asset_dirs: BTreeSet<String>,
+    /// lower-cased `assets` keys
+    asset_files: BTreeSet<String>,
     /// (mixer bus fed by an event, event format)
     feeds: Vec<(Guid, u32)>,
     notes: Vec<String>,
@@ -324,6 +326,18 @@ struct Ids {
     platform: Guid,
     encoding: Guid,
     bank: Guid,
+}
+
+/// A sample name as a file name: unchanged when Windows can store it.
+fn disk_name(name: &str) -> String {
+    if crate::slim::safe_name(&format!("{name}.wav")) && name.len() <= 120 {
+        return name.to_string();
+    }
+    let mut s: String = name.chars().map(|c| if c.is_alphanumeric() || " ._-()+".contains(c) { c } else { '_' }).take(100).collect();
+    if !crate::slim::safe_name(&format!("{s}.wav")) {
+        s = format!("sample_{s}");
+    }
+    s
 }
 
 /// Studio property automated at (owner class, PROP index).
@@ -948,11 +962,15 @@ impl<'a> Gen<'a> {
         }
         let idx = *bk.waves.get(&af).ok_or_else(|| anyhow!("audio file {af}: no WAV entry"))? as usize;
         let s = bk.samples.get(idx).ok_or_else(|| anyhow!("audio file {af}: sample {idx} missing"))?;
-        let mut path = format!("{dir}/{}.wav", s.name);
+        // the name comes from a stranger's bank and becomes a file name:
+        // `..\\..\\x` or `C:\\x` must not leave the project folder
+        let name = disk_name(&s.name);
+        let mut path = format!("{dir}/{name}.wav");
         let mut k = 2;
-        while self.assets.contains_key(&path) {
+        // (`Idle` and `idle` are one file on Windows)
+        while !self.asset_files.insert(path.to_lowercase()) {
             self.notes.push(format!("asset name {} used twice in {dir}", s.name));
-            path = format!("{dir}/{}_{k}.wav", s.name);
+            path = format!("{dir}/{name}_{k}.wav");
             k += 1;
         }
         self.assets.insert(path.clone(), wav(s));
@@ -1877,7 +1895,7 @@ pub fn generate(src: &Src, events: &[(String, String, String, String)], game: Op
         plugins.insert("FMOD Distance Filter".into(), p);
     }
     let mut gn = Gen { params: &params, names: &names, plugins, files: BTreeMap::new(), assets: BTreeMap::new(), audio: BTreeMap::new(),
-        asset_dirs: BTreeSet::new(), feeds: Vec::new(), notes, curve_param, params_used: BTreeSet::new(), off_sheet_fades: 0, ids, bank_name: "master_bank_template".into(),
+        asset_dirs: BTreeSet::new(), asset_files: BTreeSet::new(), feeds: Vec::new(), notes, curve_param, params_used: BTreeSet::new(), off_sheet_fades: 0, ids, bank_name: "master_bank_template".into(),
         folders: BTreeMap::new() };
     let mut banks: HashMap<String, Bank> = HashMap::default();
     let mut evs_out = Vec::new();
@@ -1965,7 +1983,7 @@ pub fn generate_foreign(src: &Src, gp: &GameParams, f: &Foreign, game: Option<&P
         plugins.insert("FMOD Distance Filter".into(), p);
     }
     let mut gn = Gen { params: &params, names: &names, plugins, files: BTreeMap::new(), assets: BTreeMap::new(), audio: BTreeMap::new(),
-        asset_dirs: BTreeSet::new(), feeds: Vec::new(), notes: Vec::new(), curve_param, params_used: BTreeSet::new(), off_sheet_fades: 0, ids, bank_name: f.bank_name.clone(),
+        asset_dirs: BTreeSet::new(), asset_files: BTreeSet::new(), feeds: Vec::new(), notes: Vec::new(), curve_param, params_used: BTreeSet::new(), off_sheet_fades: 0, ids, bank_name: f.bank_name.clone(),
         folders: BTreeMap::new() };
     let mut evs_out = Vec::new();
     for (id, path, dir) in &f.events {
@@ -2078,9 +2096,14 @@ pub fn ensure(content: &Path) -> Result<PathBuf> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = cache_dir()?;
     let want = stamp(content)?;
-    let fresh = std::fs::read_to_string(dir.join("stamp.txt")).map(|s| s == want).unwrap_or(false)
+    let fresh = || std::fs::read_to_string(dir.join("stamp.txt")).map(|s| s == want).unwrap_or(false)
         && dir.join("metadata").join("Workspace.xml").is_file();
-    if fresh {
+    if fresh() {
+        return Ok(dir);
+    }
+    // another process may be building it
+    let _lock = crate::donor::build_lock(&dir)?;
+    if fresh() {
         return Ok(dir);
     }
     if let Some(free) = crate::donor::free_bytes(&dir) {
@@ -2092,7 +2115,10 @@ pub fn ensure(content: &Path) -> Result<PathBuf> {
     let parent = dir.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
     let tmp = parent.join(format!("fmod_template.tmp-{}", std::process::id()));
-    make(content, &tmp)?;
+    if let Err(e) = make(content, &tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
     let _ = std::fs::remove_dir_all(&dir);
     if std::fs::rename(&tmp, &dir).is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -2109,6 +2135,18 @@ mod tests {
 
     fn g(n: u8) -> Guid {
         Guid([n; 16])
+    }
+
+    #[test]
+    fn sample_names_stay_in_their_folder() {
+        for ok in ["idle_ext", "ON 4000 (2)", "a.b", "Blip 1.", "\u{8eca}"] {
+            assert_eq!(disk_name(ok), ok);
+        }
+        for bad in ["..\\..\\x", "../x", "C:\\x", "C:/x", "nul", "a?", "a\nb"] {
+            let n = disk_name(bad);
+            assert!(crate::slim::safe_name(&format!("{n}.wav")), "{bad:?} -> {n:?}");
+        }
+        assert!(disk_name(&"x".repeat(5000)).len() <= 120);
     }
 
     #[test]

@@ -107,14 +107,18 @@ fn controller(c: &mut Ctx, file: &str, front: bool) -> Option<(String, Vec<Stage
     let t = c.data_text(file).map(crate::ac1::ini::parse)?;
     let name = t.get("HEADER", "NAME").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| file.trim_end_matches(".ini").to_string());
     let mut out = Vec::new();
-    for (s, _) in t.with_prefix("CONTROLLER_") {
+    for s in ctrl::sections(&t, "CONTROLLER_") {
+        let s = s.as_str();
         let input = t.get(s, "INPUT").unwrap_or("").split_whitespace().next().unwrap_or("").to_string();
         let Some(code) = slip_input(&input, front).or_else(|| ctrl::input_code(&input)) else {
             c.note(format!("physics: ERS controller {file} input {input} has no EVO equivalent; stage dropped"));
             continue;
         };
-        let lut = t.get(s, "LUT").map(|v| c.lut(v)).unwrap_or_default();
-        if lut.is_empty() && code != 17 {
+        let mut lut = t.get(s, "LUT").map(|v| c.lut(v)).unwrap_or_default();
+        if code == 17 && lut.is_empty() {
+            lut = vec![(0.0, t.num(s, "CONST_VALUE").unwrap_or(0.0))];
+        }
+        if lut.is_empty() {
             continue;
         }
         out.push(Stage {

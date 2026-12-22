@@ -2,10 +2,13 @@
 //!
 //! INI (AC1 conventions): `[SECTION]` headers, `KEY=VALUE` lines, comments
 //! from `;` or `//` to the end of the line, section and key names
-//! upper-cased, values trimmed and kept as text, a later duplicate key
-//! replaces the earlier value (keeping its place), a UTF-8 BOM tolerated.
+//! upper-cased, values trimmed and kept as text, a UTF-8 BOM tolerated.
 //! Lines before the first section belong to the section "".
-//! Sections keep file order.
+//! Sections keep file order. As AC1's INIReader has it, a repeated key keeps
+//! its first non-empty value (ss_james_deane_rtr_2025's drivetrain.ini has
+//! FINAL=4.2000 then FINAL=3.5: the car runs 4.2) and a repeated section
+//! header starts the section over; `parse_csp` is the reader for CSP's own
+//! configs, where the last value wins and sections merge.
 //!
 //! LUT: `x|y` lines, blank and comment lines skipped; an inline LUT as AC1
 //! writes it in an ini value is `(|0=0|1000=1|)`.
@@ -29,7 +32,17 @@ fn strip_comment(l: &str) -> &str {
     &l[..end]
 }
 
+/// An AC1 file, by AC1's rules for repeated keys and sections.
 pub fn parse(text: &str) -> Ini {
+    parse_with(text, true)
+}
+
+/// A CSP config: the last value of a repeated key, repeated sections merged.
+pub fn parse_csp(text: &str) -> Ini {
+    parse_with(text, false)
+}
+
+fn parse_with(text: &str, ac1: bool) -> Ini {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut ini = Ini::default();
     let mut cur = String::new();
@@ -41,7 +54,10 @@ pub fn parse(text: &str) -> Ini {
         if let Some(rest) = l.strip_prefix('[') {
             if let Some(end) = rest.find(']') {
                 cur = rest[..end].trim().to_uppercase();
-                ini.sections.entry(cur.clone()).or_default();
+                let s = ini.sections.entry(cur.clone()).or_default();
+                if ac1 {
+                    s.clear();
+                }
                 continue;
             }
         }
@@ -50,7 +66,11 @@ pub fn parse(text: &str) -> Ini {
             if k.is_empty() {
                 continue;
             }
-            ini.sections.entry(cur.clone()).or_default().insert(k, v.trim().to_string());
+            let s = ini.sections.entry(cur.clone()).or_default();
+            if ac1 && s.get(&k).is_some_and(|old| !old.is_empty()) {
+                continue;
+            }
+            s.insert(k, v.trim().to_string());
         }
     }
     ini
@@ -151,7 +171,7 @@ mod tests {
 
     #[test]
     fn rules() {
-        let i = parse("\u{feff}top=1\n[header]\nVersion = 3 ; comment\n// full comment\n[ENGINE_DATA]\nlimiter=7000\nLIMITER=7200\nidle=900//x\n[Header]\nextra=a b\n");
+        let i = parse_csp("\u{feff}top=1\n[header]\nVersion = 3 ; comment\n// full comment\n[ENGINE_DATA]\nlimiter=7000\nLIMITER=7200\nidle=900//x\n[Header]\nextra=a b\n");
         assert_eq!(i.get("", "TOP"), Some("1"));
         assert_eq!(i.get("HEADER", "version"), Some("3"));
         assert_eq!(i.num("engine_data", "LIMITER"), Some(7200.0));
@@ -159,6 +179,14 @@ mod tests {
         assert_eq!(i.get("HEADER", "EXTRA"), Some("a b"));
         assert_eq!(i.names().collect::<Vec<_>>(), vec!["", "HEADER", "ENGINE_DATA"]);
         assert_eq!(i.section("ENGINE_DATA").unwrap().keys().collect::<Vec<_>>(), vec!["LIMITER", "IDLE"]);
+    }
+
+    #[test]
+    fn repeated_keys_and_sections_as_ac1() {
+        let i = parse("[GEARS]\nFINAL=\nFINAL=4.2000\nFINAL=3.5\n[DATA]\nA=1\nB=2\n[data]\nB=3\n");
+        assert_eq!(i.num("GEARS", "FINAL"), Some(4.2));
+        assert_eq!(i.get("DATA", "A"), None);
+        assert_eq!(i.num("DATA", "B"), Some(3.0));
     }
 
     #[test]

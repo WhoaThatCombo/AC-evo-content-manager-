@@ -92,6 +92,10 @@ pub fn loudness(game: &Path, banks: &[&[u8]], shots: &[Shot], tmp: &Path) -> Res
     let set_format = sym!(core, b"FMOD_System_SetSoftwareFormat", unsafe extern "system" fn(P, c_int, c_int, c_int) -> c_int);
     let set_dsp = sym!(core, b"FMOD_System_SetDSPBufferSize", unsafe extern "system" fn(P, c_uint, c_int) -> c_int);
     let load_plugin = sym!(core, b"FMOD_System_LoadPlugin", unsafe extern "system" fn(P, *const c_char, *mut c_uint, c_uint) -> c_int);
+    // FMOD's WAV writer does not open a path past about 250 characters: a deep output folder
+    // left the car at the fixed role gains
+    let short = Short((tmp.as_os_str().len() > 200).then(|| std::env::temp_dir().join(format!("aceconv_level_{}", std::process::id()))));
+    let tmp = short.0.as_deref().unwrap_or(tmp);
     std::fs::create_dir_all(tmp)?;
     let mut out = Vec::new();
     for (k, shot) in shots.iter().enumerate() {
@@ -167,6 +171,17 @@ pub fn loudness(game: &Path, banks: &[&[u8]], shots: &[Shot], tmp: &Path) -> Res
         let _ = std::fs::remove_file(&wav);
     }
     Ok(out)
+}
+
+/// The level pass's own folder in the temp folder, gone with it.
+struct Short(Option<PathBuf>);
+
+impl Drop for Short {
+    fn drop(&mut self) {
+        if let Some(d) = &self.0 {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
 }
 
 /// BS.1770 K-weighting at 48 kHz: the shelving pre-filter, then the RLB high-pass (biquads, b0 b1 b2 a1 a2).

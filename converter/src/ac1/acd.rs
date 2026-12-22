@@ -143,6 +143,10 @@ pub fn read_car_data(car_dir: &Path) -> Result<BTreeMap<String, String>> {
         for (name, data) in decrypt(&b, &folder)? {
             out.insert(name.to_lowercase(), latin1(&data));
         }
+        // the key is the folder's name: a renamed folder ("some_car (1)") reads as noise
+        if out.get("car.ini").is_some_and(|t| !reads(t)) {
+            bail!("data.acd does not open with the folder name \"{folder}\": the car folder was renamed; give it its original name");
+        }
         return Ok(out);
     }
     let dir = car_dir.join("data");
@@ -154,6 +158,12 @@ pub fn read_car_data(car_dir: &Path) -> Result<BTreeMap<String, String>> {
         }
     }
     Ok(out)
+}
+
+/// A car.ini that decrypted: it has the sections every car has.
+fn reads(car_ini: &str) -> bool {
+    let t = car_ini.to_ascii_uppercase();
+    ["[HEADER]", "[BASIC]", "[GRAPHICS]"].iter().any(|x| t.contains(x))
 }
 
 /// Plausible decrypted text (the library scan's check).
@@ -179,6 +189,28 @@ mod tests {
         ] {
             assert_eq!(key(f), k, "{f}");
         }
+    }
+
+    #[test]
+    fn renamed_folder_is_named_as_the_cause() {
+        let d = std::env::temp_dir().join(format!("aceconv_acd_{}", std::process::id()));
+        let k = key("some_car");
+        let text = b"[HEADER]\r\nVERSION=2\r\n[BASIC]\r\nTOTALMASS=1000\r\n";
+        let mut acd = 7i32.to_le_bytes().to_vec();
+        acd.extend(b"car.ini");
+        acd.extend((text.len() as i32).to_le_bytes());
+        acd.extend(text.iter().zip(k.bytes().cycle()).flat_map(|(t, k)| [t.wrapping_add(k), 0, 0, 0]));
+        for (folder, ok) in [("some_car", true), ("some_car (1)", false)] {
+            let c = d.join(folder);
+            std::fs::create_dir_all(&c).unwrap();
+            std::fs::write(c.join("data.acd"), &acd).unwrap();
+            let r = read_car_data(&c);
+            assert_eq!(r.is_ok(), ok, "{folder}");
+            if let Err(e) = r {
+                assert!(e.to_string().contains("renamed"), "{e}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

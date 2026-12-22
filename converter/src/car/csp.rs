@@ -1432,7 +1432,7 @@ mod tests {
 
     fn mesh_node(name: &str, mat: i32) -> Node<'static> {
         Node {
-            kind: NodeKind::Mesh(Mesh { cast_shadows: true, visible: true, transparent: false, skin_bones: Vec::new(), vertex_count: 0, stride: 11, vertex_bytes: &[], index_bytes: &[], material_id: mat, layer: 0, lod_in: 0.0, lod_out: 0.0, renderable: true }),
+            kind: NodeKind::Mesh(Mesh { cast_shadows: true, visible: true, transparent: false, skin_bones: Vec::new(), vertex_count: 0, stride: 11, vertex_bytes: &[], index_bytes: (&[]).into(), material_id: mat, layer: 0, lod_in: 0.0, lod_out: 0.0, renderable: true }),
             name: name.into(),
             active: true,
             children: Vec::new(),

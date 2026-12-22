@@ -211,6 +211,37 @@ fn sec_name(kind: Kind, interior: bool, mat: &str, used: &mut HashMap<String, us
     if *n == 1 { base } else { format!("{base}_{n}") }
 }
 
+/// The batches the game takes for a car's exterior, by exact name: with none
+/// of them it throws "Exteriors are missing car renderer cache" when it shows
+/// the car (0.10.2+release.122 RVA 0xDE43D0 collects them, 0xDE8E10 throws).
+pub const EXTERIORS: [&str; 3] = ["EXT_SKIN", "EXT_BANNER", "EXT_CARBON"];
+
+/// A car without a paint material (five nohesi_traffic_* cars: one plain
+/// `08_default` atlas) has none of `EXTERIORS`: its largest plain exterior
+/// section takes the name EXT_SKIN and keeps its own material. Returns the
+/// name it had.
+fn name_the_body(sections: &mut [Sec], area: impl Fn(usize) -> f64) -> Option<String> {
+    if sections.iter().any(|s| !s.interior && EXTERIORS.contains(&s.name.as_str())) {
+        return None;
+    }
+    let size = |s: &Sec| s.parts.iter().map(|p| area(p.0)).sum::<f64>();
+    let best = (0..sections.len()).filter(|&i| !sections[i].interior && sections[i].kind == Kind::Generic)
+        .max_by(|&a, &b| size(&sections[a]).total_cmp(&size(&sections[b])).then(b.cmp(&a)))?;
+    Some(std::mem::replace(&mut sections[best].name, "EXT_SKIN".into()))
+}
+
+/// The surface of an instance (m^2).
+fn area(i: &Inst) -> f64 {
+    let m = i.mesh;
+    let p = |t: usize| { let q = m.position(m.index(t) as usize); frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64]) };
+    (0..m.index_count() / 3).map(|t| {
+        let (a, b, c) = (p(t * 3), p(t * 3 + 1), p(t * 3 + 2));
+        let (u, w) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() / 2.0
+    }).sum()
+}
+
 /// The corners whose DISC_xx subtree has a mesh named like a disc
 /// (`materials::disc_like`). Under a DISC_xx node without one, every plain
 /// mesh is the disc (AC1 hangs the rotor there and nothing else).
@@ -464,6 +495,9 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
                 sections[si].parts.push((ii, INT_ROOT.to_string()));
             }
         }
+    }
+    if let Some(s) = name_the_body(&mut sections, |i| area(&insts[i])) {
+        notes.push(format!("geometry: no paint material; the largest body part ({s}) is EXT_SKIN"));
     }
     // stock cars carry the windows twice: EXT_WINDOWS outside and the cockpit's
     // INT_WINDSHIELD / INT_WINDOWS. An AC1 car without cockpit-side glass gets
@@ -947,6 +981,13 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
     if ext_secs.is_empty() {
         anyhow::bail!("the kn5 has no exterior geometry");
     }
+    // (a car of glass and lamps only)
+    if !ext_secs.iter().any(|s| EXTERIORS.contains(&s.name.as_str())) {
+        notes.push("geometry: no body part - placeholder EXT_SKIN batch added".to_string());
+        let path = format!("{base}\\materials\\EXT_SKIN.material");
+        ext_secs.push(geometry::placeholder(&path, "EXT_SKIN"));
+        files.put(&path, t.simple.encode());
+    }
     let mut ext = Built { bones: p.ext_bones.clone(), lods: vec![ext_secs], lod_in: vec![0.0], skinned: true };
     let mut int = Built { bones: p.int_bones.clone(), lods: vec![int_secs], lod_in: vec![0.0], skinned: true };
     geometry::make_lods(&mut ext, &geometry::EXT_LODS);
@@ -992,7 +1033,8 @@ pub struct Author<'a> {
 /// same AC1 material name and kind (a material LOD0 does not have is
 /// dropped from that level); cockpit and wheel parts stay out (the interior
 /// mesh and the wheel meshes have their own levels). A level that comes out
-/// empty, or not lighter than the level before, keeps the simplified one.
+/// empty, mostly on other materials, or not lighter than the level before,
+/// keeps the simplified one.
 fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Vec<String> {
     let mut notes = Vec::new();
     if a.files.is_empty() {
@@ -1070,6 +1112,12 @@ fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Ve
             notes.push(format!("lods: {} gives {tris} tris for level {level} (level {} has {prev}) - simplified level kept", file.file_name().unwrap_or_default().to_string_lossy(), level - 1));
             continue;
         }
+        // a far model on an atlas of its own (the nohesi_traffic_* LOD_D: 9 of
+        // 4000 triangles matched) is not this car any more
+        if lost > tris {
+            notes.push(format!("lods: {} is mostly on materials LOD0 does not have ({lost} of {} tris) - simplified level kept", file.file_name().unwrap_or_default().to_string_lossy(), lost + tris));
+            continue;
+        }
         if lost > 0 {
             notes.push(format!("lods: {}: {lost} tris on materials LOD0 does not have - left out", file.file_name().unwrap_or_default().to_string_lossy()));
         }
@@ -1091,6 +1139,18 @@ fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The game shows no car without an EXT_SKIN / EXT_BANNER / EXT_CARBON.
+    #[test]
+    fn a_body_without_paint_is_named() {
+        let sec = |name: &str, kind: Kind, interior: bool, part: usize| Sec { name: name.into(), kind, material: 0, interior, parts: vec![(part, String::new())], copied: false };
+        let area = |i: usize| [9.0, 5.0, 7.0, 1.0][i];
+        let mut v = vec![sec("EXT_WINDOWS", Kind::Glass, false, 0), sec("EXT_BLACK", Kind::Generic, false, 3), sec("EXT_08_DEFAULT", Kind::Generic, false, 1), sec("INT_DASH", Kind::Generic, true, 2)];
+        assert_eq!(name_the_body(&mut v, area).as_deref(), Some("EXT_08_DEFAULT"));
+        assert_eq!(v[2].name, "EXT_SKIN");
+        assert_eq!(name_the_body(&mut v, area), None);
+        assert_eq!(name_the_body(&mut v[..1], area), None);
+    }
     use crate::car::geometry::Vert;
 
     fn quad(uv: [[f32; 2]; 4]) -> Geo {

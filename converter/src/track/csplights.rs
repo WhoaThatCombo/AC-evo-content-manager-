@@ -114,7 +114,7 @@ pub fn read(scan: &Scan) -> (Vec<Group>, Vec<String>) {
         if c.get(sec, "ACTIVE").map(|v| v.trim() == "0").unwrap_or(false) {
             return None;
         }
-        let (colour, level) = c.get(sec, "COLOR").and_then(csp_colour)?;
+        let (colour, level) = c.get(sec, "COLOR").or_else(|| c.get(sec, "COLOR_FROM")).and_then(csp_colour)?;
         if level <= 0.0 {
             return None;
         }
@@ -169,9 +169,9 @@ pub fn read(scan: &Scan) -> (Vec<Group>, Vec<String>) {
         let offset = v3(c, sec, "OFFSET").unwrap_or([0.0; 3]);
         let by_normal = dk.as_deref() == Some("NORMAL");
         let fixed = if by_normal { None } else { v3(c, sec, "DIRECTION").and_then(unit) };
-        let cluster = c.num(sec, "CLUSTER_THRESHOLD").unwrap_or(1.0).max(0.2) as f32;
-        // vertices of the matching meshes, clustered on a grid of the threshold
-        let mut cells: crate::det::HashMap<(i32, i32, i32), ([f64; 3], [f64; 3], u32)> = crate::det::HashMap::default();
+        let threshold = c.num(sec, "CLUSTER_THRESHOLD").unwrap_or(1.0).max(0.0) as f32;
+        let mut verts: Vec<([f32; 3], [f32; 3])> = Vec::new();
+        let mut tris: Vec<[u32; 3]> = Vec::new();
         for (mi, m) in scan.meshes.iter().enumerate() {
             let names = super::look::names_of(scan, mi);
             let hit = (!meshes.is_empty() && names.iter().any(|n| super::look::name_match(&meshes, n)))
@@ -182,25 +182,17 @@ pub fn read(scan: &Scan) -> (Vec<Group>, Vec<String>) {
             let mesh = scan.mesh(m);
             let pos = scan.positions(m);
             let w = &m.world;
+            let base = verts.len() as u32;
             for (v, p) in pos.iter().enumerate() {
                 let n = mesh.normal(v);
                 let wn = [n[0] * w[0] + n[1] * w[4] + n[2] * w[8], n[0] * w[1] + n[1] * w[5] + n[2] * w[9], n[0] * w[2] + n[1] * w[6] + n[2] * w[10]];
-                let k = ((p[0] / cluster).floor() as i32, (p[1] / cluster).floor() as i32, (p[2] / cluster).floor() as i32);
-                let e = cells.entry(k).or_insert(([0.0; 3], [0.0; 3], 0));
-                for i in 0..3 {
-                    e.0[i] += p[i] as f64;
-                    e.1[i] += wn[i] as f64;
-                }
-                e.2 += 1;
+                verts.push((*p, wn));
             }
+            tris.extend(scan.triangles(m).iter().map(|t| t.map(|i| i + base)));
         }
-        let mut keys: Vec<_> = cells.keys().copied().collect();
-        keys.sort();
-        let lamps: Vec<Lamp> = keys.iter().map(|k| {
-            let (s, n, cnt) = cells[k];
-            let c = [s[0] / cnt as f64, s[1] / cnt as f64, s[2] / cnt as f64].map(|x| x as f32);
+        let lamps: Vec<Lamp> = clusters(&verts, &tris, threshold).into_iter().map(|(c, n)| {
             let dir = if lamp.spot > 0.0 {
-                Some(fixed.or_else(|| unit(n.map(|x| x as f32))).unwrap_or([0.0, -1.0, 0.0]))
+                Some(fixed.or_else(|| unit(n)).unwrap_or([0.0, -1.0, 0.0]))
             } else {
                 None
             };
@@ -211,6 +203,89 @@ pub fn read(scan: &Scan) -> (Vec<Group>, Vec<String>) {
         }
     }
     (groups, skipped)
+}
+
+/// The lamps of a series: (centre, summed normal) of each group of vertices
+/// within `threshold`, in a stable order. Threshold 0 makes every connected
+/// piece of mesh a lamp (the touge tracks' street lamps: one lamp mesh was
+/// up to 8 lights in 0.2 m cells). Otherwise the vertices are gathered on a
+/// grid, and a lamp lying across a cell border is joined up again (4 of
+/// Brands Hatch's 27 lamps were lit twice).
+fn clusters(verts: &[([f32; 3], [f32; 3])], tris: &[[u32; 3]], threshold: f32) -> Vec<([f32; 3], [f32; 3])> {
+    use std::collections::BTreeMap;
+    let cell = |p: [f32; 3], c: f32| p.map(|x| (x / c).floor() as i32);
+    let mut sums: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
+    let put = |sums: &mut Vec<([f64; 3], [f64; 3], f64)>, at: usize, v: &([f32; 3], [f32; 3])| {
+        if at == sums.len() {
+            sums.push(([0.0; 3], [0.0; 3], 0.0));
+        }
+        for i in 0..3 {
+            sums[at].0[i] += v.0[i] as f64;
+            sums[at].1[i] += v.1[i] as f64;
+        }
+        sums[at].2 += 1.0;
+    };
+    if threshold > 0.0 {
+        let mut of: BTreeMap<[i32; 3], Vec<usize>> = BTreeMap::new();
+        for (i, v) in verts.iter().enumerate() {
+            of.entry(cell(v.0, threshold.max(0.2))).or_default().push(i);
+        }
+        for (at, ids) in of.values().enumerate() {
+            ids.iter().for_each(|&i| put(&mut sums, at, &verts[i]));
+        }
+    } else {
+        fn root(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        // vertices split along seams are one point: weld by the centimetre
+        let mut up: Vec<u32> = (0..verts.len() as u32).collect();
+        let mut first: BTreeMap<[i32; 3], u32> = BTreeMap::new();
+        for (i, v) in verts.iter().enumerate() {
+            up[i] = *first.entry(cell(v.0, 0.01)).or_insert(i as u32);
+        }
+        for t in tris {
+            for k in [1, 2] {
+                let (a, b) = (root(&mut up, t[0]), root(&mut up, t[k]));
+                up[a.max(b) as usize] = a.min(b);
+            }
+        }
+        let mut at_of: BTreeMap<u32, usize> = BTreeMap::new();
+        for (i, v) in verts.iter().enumerate() {
+            let r = root(&mut up, i as u32);
+            let n = at_of.len();
+            put(&mut sums, *at_of.entry(r).or_insert(n), v);
+        }
+    }
+    // join a group to an earlier one whose own centre is within the threshold
+    // (that centre stays the measure, so a long row never collapses into one)
+    let reach = threshold.max(0.2);
+    let mut out: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
+    let mut anchors: BTreeMap<[i32; 3], Vec<(usize, [f32; 3])>> = BTreeMap::new();
+    for s in sums {
+        let c = s.0.map(|x| (x / s.2) as f32);
+        let k = cell(c, reach);
+        let near = (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| [k[0] + x, k[1] + y, k[2] + z])))
+            .filter_map(|k| anchors.get(&k)).flatten()
+            .find(|(_, a)| (0..3).map(|i| (a[i] - c[i]).powi(2)).sum::<f32>().sqrt() < reach).map(|x| x.0);
+        match near {
+            Some(i) => {
+                for a in 0..3 {
+                    out[i].0[a] += s.0[a];
+                    out[i].1[a] += s.1[a];
+                }
+                out[i].2 += s.2;
+            }
+            None => {
+                anchors.entry(k).or_default().push((out.len(), c));
+                out.push(s);
+            }
+        }
+    }
+    out.into_iter().map(|(p, n, w)| (p.map(|x| (x / w) as f32), n.map(|x| x as f32))).collect()
 }
 
 /// Euler (degrees) of a rotation taking local -Y onto `dir`.
@@ -335,5 +410,22 @@ mod tests {
             assert!((0..3).all(|k| (b[k] - d[k]).abs() < 1e-3), "{d:?} -> {b:?}");
         }
         assert!((intensity(20.0, 0.045) - 5.0).abs() < 1e-4 && intensity(100.0, 10.0) <= 450.0);
+    }
+
+    #[test]
+    fn one_light_per_lamp() {
+        let n = [0.0, -1.0, 0.0];
+        // two 0.6 m lamp quads 20 m apart, the first across a cell border
+        let quad = |x: f32| [[x - 0.3, 5.0, 0.7], [x + 0.3, 5.0, 0.7], [x + 0.3, 5.0, 1.3], [x - 0.3, 5.0, 1.3]].map(|p| (p, n));
+        let verts: Vec<_> = quad(3.0).into_iter().chain(quad(23.5)).collect();
+        let tris = [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
+        for threshold in [0.0, 1.0] {
+            let c = clusters(&verts, &tris, threshold);
+            assert_eq!(c.len(), 2, "threshold {threshold}");
+            assert!((c[0].0[0] - 3.0).abs() < 1e-4 && (c[0].0[2] - 1.0).abs() < 1e-4 && (c[1].0[0] - 23.5).abs() < 1e-4, "{c:?}");
+        }
+        // a row of points a metre apart stays a row
+        let row: Vec<_> = (0..10).map(|i| ([i as f32 * 1.01 + 0.1, 0.0, 0.5], n)).collect();
+        assert_eq!(clusters(&row, &[], 1.0).len(), 10);
     }
 }

@@ -11,13 +11,16 @@
 //! - Turbos (TurboData) keep AC1's [TURBO_n] names: MAX_BOOST, WASTEGATE,
 //!   LAG_UP / LAG_DN, REFERENCE_RPM -> rpm_Ref, GAMMA -> gamma_Rpm and
 //!   gamma_Gas (quattro: AC1 1.8 / 1.03 -> EVO 1.8 / 1.04). The engine's
-//!   `max_turbo_boost` is the boost cap.
-//! - Boost controllers: EVO's controller output IS the boost target (stock
-//!   turbos with a controller often have no max_boost at all); stage inputs
-//!   are the game's enum (DynamicControllerStageData.Input: 18 RPMS, 2 Gas,
-//!   6 Speed, 7 Gear, 17 Const, ...). AC1's ctrl_turbo<n>.ini controller
-//!   caps the boost instead, so ours keeps AC1's MAX_BOOST as the wastegate:
-//!   at full spool both give min(MAX_BOOST, controller).
+//!   `max_turbo_boost` (34, which the engine step does not read) is the
+//!   turbos' summed boost: f40_lm 2.6 = 2 x 1.3.
+//! - Boost controllers, alike in both games (AC1 Engine::stepTurbos, EVO
+//!   20261209 FUN_14262f5a0 / FUN_14277abf0): ctrl_turbo<n>.ini's output
+//!   replaces MAX_BOOST (stock turbos with one often have no max_boost at
+//!   all) -> turbo controllers (25), ctrl_wastegate<n>.ini's replaces
+//!   WASTEGATE -> wastegate controllers (26); the wastegate caps the boost
+//!   (0 = no cap) and the turbos' boosts add up. Stage inputs are the
+//!   game's enum (DynamicControllerStageData.Input: 18 RPMS, 2 Gas, 6
+//!   Speed, 7 Gear, 17 Const, ...).
 //!   Lag is the same keep factor on both sides: AC1 (Engine::loadINI) and
 //!   EVO's engine loader both turn it into a rate of (1 - lag) x 1.3333 /
 //!   0.003 per second, so it is carried as it is (AC1 ferrari_f40 LAG_DN /
@@ -54,11 +57,34 @@ use crate::io::pb::{Msg, Val};
 
 use super::ctrl::Stage;
 
-/// AC1 `ctrl_turbo<n>.ini` (absent -> no controller).
-fn controller(c: &mut Ctx, n: usize) -> Vec<Stage> {
-    super::ctrl::read(c, &format!("ctrl_turbo{n}.ini"), &format!("turbo {n}")).unwrap_or_default()
+/// AC1 `ctrl_turbo<n>.ini` / `ctrl_wastegate<n>.ini` (absent -> no controller).
+fn controller(c: &mut Ctx, what: &str, n: usize) -> Vec<Stage> {
+    super::ctrl::read(c, &format!("ctrl_{what}{n}.ini"), &format!("{what} {n}")).unwrap_or_default()
 }
 
+/// A boost controller's steady output at `rpm`, full throttle, in `gear`
+/// when given, else with its other inputs at each stage's maximum.
+fn steady(stages: &[Stage], rpm: f64, gear: Option<f64>) -> f64 {
+    let mut v = 0.0;
+    for s in stages {
+        let x = match s.input {
+            18 => pbx::lerp_lut(&s.lut, rpm),
+            2 => pbx::lerp_lut(&s.lut, 1.0),
+            7 if gear.is_some() => pbx::lerp_lut(&s.lut, gear.unwrap_or(0.0)),
+            17 => s.lut.first().map(|p| p.1).unwrap_or(0.0),
+            _ => s.lut.iter().fold(0.0f64, |a, p| a.max(p.1)),
+        };
+        if s.add { v += x } else { v *= x }
+        // the stage's limits (both 0: none)
+        let (up, down) = (s.up.unwrap_or(0.0), s.down.unwrap_or(0.0));
+        if up != 0.0 || down != 0.0 {
+            v = if v > up { up } else { v.max(down) };
+        }
+    }
+    v.max(0.0)
+}
+
+#[derive(Clone, Default)]
 struct Turbo {
     max_boost: f64,
     wastegate: f64,
@@ -70,6 +96,7 @@ struct Turbo {
     /// the setup's default turbo level (0..1) of an adjustable turbo
     level: f64,
     stages: Vec<Stage>,
+    wastegate_stages: Vec<Stage>,
 }
 
 impl Turbo {
@@ -77,24 +104,11 @@ impl Turbo {
     /// controllers' Gear input) when given, else at each stage's maximum.
     fn boost(&self, rpm: f64, gear: Option<f64>) -> f64 {
         let spool = if self.ref_rpm > 0.0 { (rpm / self.ref_rpm).max(0.0).powf(self.gamma.max(0.1)).min(1.0) } else { 1.0 };
-        let mut target = self.max_boost;
-        if !self.stages.is_empty() {
-            let mut v = 0.0;
-            for s in &self.stages {
-                let x = match s.input {
-                    18 => pbx::lerp_lut(&s.lut, rpm),
-                    2 => pbx::lerp_lut(&s.lut, 1.0),
-                    7 if gear.is_some() => pbx::lerp_lut(&s.lut, gear.unwrap_or(0.0)),
-                    17 => s.lut.first().map(|p| p.1).unwrap_or(0.0),
-                    _ => s.lut.iter().fold(0.0f64, |a, p| a.max(p.1)),
-                };
-                if s.add { v += x } else { v *= x }
-            }
-            target = target.min(v.max(0.0));
-        }
+        let target = if self.stages.is_empty() { self.max_boost } else { steady(&self.stages, rpm, gear) };
+        let wastegate = if self.wastegate_stages.is_empty() { self.wastegate } else { steady(&self.wastegate_stages, rpm, gear) };
         // the game caps an adjustable turbo at wastegate x level (setup.rs)
-        let cap = if self.adjustable { self.wastegate * self.level } else { self.wastegate };
-        (target * spool).min(if self.wastegate > 0.0 { cap } else { f64::MAX }).max(0.0)
+        let cap = if self.adjustable { wastegate * self.level } else { wastegate };
+        (target * spool).min(if wastegate > 0.0 { cap } else { f64::MAX }).max(0.0)
     }
 }
 
@@ -135,12 +149,11 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             continue;
         }
         let mb = ei.num(&s, "MAX_BOOST").unwrap_or(0.0);
-        let wg = ei.num(&s, "WASTEGATE").unwrap_or(mb);
-        let stages = controller(c, n);
+        let stages = controller(c, "turbo", n);
+        let wastegate_stages = controller(c, "wastegate", n);
         turbos.push(Turbo {
             max_boost: mb,
-            // with an AC1 controller the controller is the cap: keep MAX_BOOST as the wastegate
-            wastegate: if stages.is_empty() { wg } else { mb.max(wg) },
+            wastegate: ei.num(&s, "WASTEGATE").unwrap_or(0.0).max(0.0),
             lag_up: ei.num(&s, "LAG_UP").unwrap_or(0.99),
             lag_dn: ei.num(&s, "LAG_DN").unwrap_or(0.99),
             ref_rpm: ei.num(&s, "REFERENCE_RPM").unwrap_or(3000.0),
@@ -148,6 +161,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             adjustable: ei.num(&s, "COCKPIT_ADJUSTABLE").unwrap_or(0.0) > 0.0,
             level,
             stages,
+            wastegate_stages,
         });
     }
     c.d.torque = torque.clone();
@@ -208,6 +222,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         e.remove(n);
     }
     let any_ctrl = turbos.iter().any(|t| !t.stages.is_empty());
+    let any_wastegate = turbos.iter().any(|t| !t.wastegate_stages.is_empty());
     for (k, t) in turbos.iter().enumerate() {
         let mut m = Msg::default();
         f(&mut m, 1, t.max_boost);
@@ -222,17 +237,23 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         e.push(29, Val::Bytes(format!("{base}\\data\\{id}{k}.turbo").into_bytes()));
         // controllers pair with turbos by index: when any turbo has one,
         // every turbo gets one (a constant MAX_BOOST stage for the others)
-        if !any_ctrl {
-            continue;
+        for (num, what, any, own, value) in [(25u32, "turbo", any_ctrl, &t.stages, t.max_boost), (26, "wastegate", any_wastegate, &t.wastegate_stages, t.wastegate)] {
+            if !any {
+                continue;
+            }
+            let konst = [Stage { input: 17, add: true, lut: vec![(0.0, value)], filter: 0.99, up: None, down: None }];
+            let stages: &[Stage] = if own.is_empty() { &konst } else { own };
+            let (dc, files) = super::ctrl::message(stages, &format!("{base}\\data\\ctrl_{what}{k}_controller"));
+            ctrl_files.extend(files);
+            e.push(num, Val::Msg(dc));
         }
-        let konst = [Stage { input: 17, add: true, lut: vec![(0.0, t.max_boost)], filter: 0.99, up: None, down: None }];
-        let stages: &[Stage] = if t.stages.is_empty() { &konst } else { &t.stages };
-        let (dc, files) = super::ctrl::message(stages, &format!("{base}\\data\\ctrl_turbo{k}_controller"));
-        ctrl_files.extend(files);
-        e.push(25, Val::Msg(dc));
     }
-    if let Some(cap) = turbos.iter().map(|t| if t.wastegate > 0.0 { t.max_boost.min(t.wastegate) } else { t.max_boost }).reduce(f64::max) {
-        f(e, 34, cap);
+    if !turbos.is_empty() {
+        // the most the turbos give together at full setup level
+        let full: Vec<Turbo> = turbos.into_iter().map(|t| Turbo { level: 1.0, ..t }).collect();
+        let most = c.d.boost.iter().flat_map(|p| gears.iter().map(|&g| full.iter().map(|t| t.boost(p.0, g)).sum::<f64>())).fold(0.0f64, f64::max);
+        f(e, 34, most);
+        turbos = full;
     }
     e.fields.sort_by_key(|x| x.num);
     for (p, b) in ctrl_files {
@@ -304,6 +325,20 @@ fn coast_curve(c: &mut Ctx, ei: &crate::ac1::ini::Ini, idle: f64, limiter: f64, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ctrl_turbo<n> stands in for MAX_BOOST and ctrl_wastegate<n> for
+    /// WASTEGATE, neither capped by the ini value: ks_porsche_962c_longtail
+    /// makes 0.5 bar at 2500 rpm where its engine.ini alone reads 0.9.
+    #[test]
+    fn boost_controllers_replace() {
+        let st = |lut: &[(f64, f64)]| vec![Stage { input: 18, add: true, lut: lut.to_vec(), filter: 0.0, up: None, down: None }];
+        let t = Turbo { max_boost: 1.4, ref_rpm: 2000.0, gamma: 1.0, wastegate: 0.9, level: 1.0, ..Default::default() };
+        assert_eq!(t.boost(2500.0, None), 0.9);
+        let w = Turbo { wastegate_stages: st(&[(0.0, 0.5), (3000.0, 0.5), (4000.0, 1.2)]), ..t.clone() };
+        assert_eq!((w.boost(2500.0, None), w.boost(5000.0, None)), (0.5, 1.2));
+        let m = Turbo { stages: st(&[(0.0, 1.8)]), wastegate: 0.0, ..t };
+        assert_eq!(m.boost(2500.0, None), 1.8);
+    }
 
     #[test]
     fn coast_is_ac1s_above_the_idle() {

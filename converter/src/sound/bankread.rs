@@ -77,7 +77,12 @@ impl<'a> R<'a> {
     pub fn arr<T>(&mut self, mut f: impl FnMut(&mut R<'a>) -> Result<T>) -> Result<Vec<T>> {
         let h = self.vcount()?;
         let (n, same) = ((h >> 1) as usize, h & 1 == 1);
-        let mut out = Vec::with_capacity(n);
+        // the count is the file's word: every element takes at least its bytes
+        let mut out = Vec::with_capacity(n.min(self.left()));
+        if same && n > self.left() {
+            // an element holds at least a byte (a zero size would loop on nothing)
+            bail!("array of {n} elements in {} bytes", self.left());
+        }
         if same && n > 0 {
             let sz = self.u16()? as usize;
             for _ in 0..n {
@@ -134,6 +139,14 @@ impl Node {
 }
 
 pub(crate) fn tree(b: &[u8]) -> Result<Vec<Node>> {
+    tree_at(b, 0)
+}
+
+fn tree_at(b: &[u8], depth: usize) -> Result<Vec<Node>> {
+    // the game's and AC1's banks nest 4 deep; the walk is recursive
+    if depth > 32 {
+        bail!("RIFF lists nested too deep");
+    }
     let mut out = Vec::new();
     let mut p = 0;
     while p + 8 <= b.len() {
@@ -148,8 +161,8 @@ pub(crate) fn tree(b: &[u8]) -> Result<Vec<Node>> {
         }
         let body = b.get(p + 8..p + 8 + n).ok_or_else(|| anyhow!("RIFF chunk {} overruns", String::from_utf8_lossy(&id)))?;
         if &id == b"LIST" {
-            let t: [u8; 4] = body[..4].try_into().unwrap();
-            out.push(Node::List(t, tree(&body[4..])?));
+            let t: [u8; 4] = body.get(..4).ok_or_else(|| anyhow!("RIFF LIST of {n} bytes"))?.try_into().unwrap();
+            out.push(Node::List(t, tree_at(&body[4..], depth + 1)?));
         } else {
             out.push(Node::Chunk(id, body.to_vec()));
         }
@@ -516,16 +529,26 @@ pub fn read_meta(data: &[u8]) -> Result<Bank> {
     read_opts(data, false)
 }
 
+/// The bank format version (`FMT ` chunk).
+pub(crate) fn version(top: &[Node]) -> Result<u32> {
+    let b = top.iter().find_map(|n| match n {
+        Node::Chunk(i, b) if i == b"FMT " => Some(b),
+        _ => None,
+    }).ok_or_else(|| anyhow!("bank without FMT"))?;
+    R::new(b).u32().context("FMT")
+}
+
+/// One FSB5 of a bank, as `SNDH` places it.
+pub(crate) fn sndh(data: &[u8], off: u32, size: u32) -> Result<&[u8]> {
+    (off as usize).checked_add(size as usize).and_then(|e| data.get(off as usize..e)).ok_or_else(|| anyhow!("SNDH points outside the bank"))
+}
+
 fn read_opts(data: &[u8], with_samples: bool) -> Result<Bank> {
     if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"FEV " {
         bail!("not an FMOD bank (no RIFF FEV header)");
     }
     let top = tree(&data[12..])?;
-    let fmt = top.iter().find_map(|n| match n {
-        Node::Chunk(i, b) if i == b"FMT " => Some(b.clone()),
-        _ => None,
-    }).ok_or_else(|| anyhow!("bank without FMT"))?;
-    let ver = u32::from_le_bytes(fmt[0..4].try_into().unwrap());
+    let ver = version(&top)?;
     if ver != 0x92 {
         bail!("bank format version {ver:#x} (the reader knows 0x92 = FMOD Studio 2.03)");
     }
@@ -781,7 +804,7 @@ fn read_opts(data: &[u8], with_samples: bool) -> Result<Bank> {
         if !b.is_empty() {
             let v = R::new(b).arr(|s| Ok((s.u32()?, s.u32()?)))?;
             for (off, size) in v {
-                let blob = data.get(off as usize..(off + size) as usize).ok_or_else(|| anyhow!("SNDH points outside the bank"))?;
+                let blob = sndh(data, off, size)?;
                 if blob.len() >= 28 && blob[24..28] != [2, 0, 0, 0] {
                     bk.notes.push(format!("samples are FSB5 codec {:#x} - decoded to PCM16", u32::from_le_bytes(blob[24..28].try_into().unwrap())));
                 }
@@ -797,11 +820,11 @@ pub fn fsb(b: &[u8]) -> Result<Vec<Sample>> {
     if b.len() < 60 || &b[0..4] != b"FSB5" {
         bail!("not an FSB5 blob");
     }
-    let rd = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    let (n, shs, nts, ds, mode) = (rd(8) as usize, rd(12) as usize, rd(16) as usize, rd(20) as usize, rd(24));
+    let info = super::fsb5::parse_blob(b, 0)?;
+    info.check_size()?;
+    let mode = info.mode;
     // compressed banks (the game's are Vorbis): decoded in-house to PCM16, as the AC1 path does
     let decoded = if mode != 2 {
-        let info = super::fsb5::parse_blob(b, 0)?;
         match super::fsb5::decode_blob(b, &info) {
             Ok(d) => Some(d),
             // the in-house Vorbis decoder does not take every stream: the game's own fmod.dll does
@@ -813,35 +836,19 @@ pub fn fsb(b: &[u8]) -> Result<Vec<Sample>> {
     } else {
         None
     };
-    let nt = 60 + shs;
-    let data = nt + nts;
-    let mut hdrs = Vec::with_capacity(n);
-    let mut i = 60;
-    for _ in 0..n {
-        let v = u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
-        i += 8;
-        let rc = ((v >> 1) & 0xf) as u32;
-        let mut ch = [1u32, 2, 6, 8][((v >> 5) & 3) as usize];
-        let off = ((v >> 7) & 0x7ff_ffff) as usize * 32;
-        let frames = (v >> 34) as usize;
+    let nt = info.name_table_start;
+    let mut out = Vec::new();
+    for (k, s) in info.samples.iter().enumerate() {
         let mut sync = Vec::new();
-        let mut more = v & 1;
-        while more != 0 {
-            let z = rd(i);
-            i += 4;
-            more = (z & 1) as u64;
-            let size = ((z >> 1) & 0xff_ffff) as usize;
-            let ty = z >> 25;
-            let p = &b[i..i + size];
-            match ty {
-                14 if size >= 4 => ch = u32::from_le_bytes(p[0..4].try_into().unwrap()),
+        for c in &s.chunks {
+            match c.ctype {
                 5 => {
-                    for c in p.chunks_exact(4) {
+                    for c in c.payload.chunks_exact(4) {
                         sync.push((u32::from_le_bytes(c.try_into().unwrap()), String::new()));
                     }
                 }
                 4 => {
-                    for c in p.chunks_exact(260) {
+                    for c in c.payload.chunks_exact(260) {
                         let nm = &c[4..];
                         let e = nm.iter().position(|&x| x == 0).unwrap_or(256);
                         sync.push((u32::from_le_bytes(c[0..4].try_into().unwrap()), String::from_utf8_lossy(&nm[..e]).into_owned()));
@@ -849,34 +856,26 @@ pub fn fsb(b: &[u8]) -> Result<Vec<Sample>> {
                 }
                 _ => {}
             }
-            i += size;
         }
-        let rate = match rc {
-            0 => 4000, 1 => 8000, 2 => 11000, 3 => 12000, 4 => 16000, 5 => 22050, 6 => 24000, 7 => 32000, 8 => 44100, 9 => 48000, 10 => 96000,
-            _ => 44100,
-        };
-        hdrs.push((rate, ch, off, frames, sync));
-    }
-    let mut out = Vec::with_capacity(n);
-    for (k, (rate, ch, off, frames, sync)) in hdrs.into_iter().enumerate() {
-        let name = if nts == 0 {
+        let name = if info.name_table_size == 0 {
             format!("sample_{k}")
         } else {
-            let o = nt + rd(nt + 4 * k) as usize;
-            let e = b[o..].iter().position(|&x| x == 0).map(|e| o + e).unwrap_or(b.len());
-            String::from_utf8_lossy(&b[o..e]).into_owned()
+            let o = nt + super::fsb5::u32_(b, nt + 4 * k)? as usize;
+            let t = b.get(o..).ok_or_else(|| anyhow!("FSB5 sample {k}: name outside the bank"))?;
+            let e = t.iter().position(|&x| x == 0).unwrap_or(t.len());
+            String::from_utf8_lossy(&t[..e]).into_owned()
         };
-        let len = frames * ch as usize * 2;
-        let s = data + off;
+        let len = s.pcm_len() as usize;
+        let at = info.data_start + s.data_off;
         let pcm = match &decoded {
             Some(d) => {
                 let mut p = d.get(k).cloned().unwrap_or_default();
                 p.resize(len, 0);
                 p
             }
-            None => b.get(s..s + len).ok_or_else(|| anyhow!("FSB5 sample {k} overruns (data {ds})"))?.to_vec(),
+            None => b.get(at..at + len).ok_or_else(|| anyhow!("FSB5 sample {k} overruns (data {})", info.data_size))?.to_vec(),
         };
-        out.push(Sample { name, rate, channels: ch, pcm, sync });
+        out.push(Sample { name, rate: s.rate, channels: s.channels, pcm, sync });
     }
     Ok(out)
 }

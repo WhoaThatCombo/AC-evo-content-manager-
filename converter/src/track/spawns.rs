@@ -247,9 +247,20 @@ fn start_distance(l: &Layout, gates: &[Gate]) -> Option<f32> {
 pub fn build(l: &Layout, g: &Ground) -> Spawns {
     let mut s = Spawns::default();
     let spots = |prefix: &str| -> Vec<Spot> { dedup(numbered(l, prefix).into_iter().map(|(_, d)| snap(g, d.position(), d.forward())).collect()) };
-    let mut grid = spots("AC_START_");
-    let mut pits = spots("AC_PIT_");
-    let hot = spots("AC_HOTLAP_START_");
+    // a place with nothing under it is left out (dm_ahvenisto has one of 36
+    // pits): a car put there gets no load and its session never starts
+    let mut dropped = 0;
+    let mut grounded = |v: Vec<Spot>| -> Vec<Spot> {
+        let on: Vec<Spot> = v.iter().copied().filter(|x| x.snapped).collect();
+        dropped += v.len() - on.len();
+        on
+    };
+    let mut grid = grounded(spots("AC_START_"));
+    let mut pits = grounded(spots("AC_PIT_"));
+    let hot = grounded(spots("AC_HOTLAP_START_"));
+    if dropped > 0 {
+        s.notes.push(format!("{dropped} AC1 spawn(s) have no ground from {REACH} m above to {DROP} m below: left out"));
+    }
     let gates_ac1 = gates(l, g);
     if grid.is_empty() && !pits.is_empty() {
         // free-roam and touge tracks: AC_PIT_n are parking places (a car

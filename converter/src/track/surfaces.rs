@@ -227,6 +227,40 @@ pub fn convert(s: &Surface, fac: &HashMap<Kind, Factory>) -> Converted {
     Converted { key: s.key.clone(), kind, grip, msg: m }
 }
 
+/// The entries a track needs: each surface once per distinct definition
+/// among the layouts that drive on it (`KEY`, then `KEY-2`...).
+#[derive(Default)]
+pub struct PerLayout {
+    by_surface: std::collections::BTreeMap<usize, Vec<Converted>>,
+}
+
+impl PerLayout {
+    /// The surface id of scan surface `s` in layout `layout`.
+    pub fn id(&mut self, scan: &super::scan::Scan, s: usize, layout: usize, fac: &HashMap<Kind, Factory>) -> String {
+        self.id_of(s, &scan.surface_in(s, layout), fac)
+    }
+
+    fn id_of(&mut self, s: usize, def: &Surface, fac: &HashMap<Kind, Factory>) -> String {
+        let list = self.by_surface.entry(s).or_default();
+        let mut c = convert(def, fac);
+        // the first field is the id: compare the rest
+        let rest = |c: &Converted| format!("{:?}", &c.msg.fields[1..]);
+        if let Some(x) = list.iter().find(|x| rest(x) == rest(&c)) {
+            return x.key.clone();
+        }
+        if !list.is_empty() {
+            c.key = format!("{}-{}", def.key, list.len() + 1);
+            c.msg.set_str(1, &c.key);
+        }
+        list.push(c);
+        list[list.len() - 1].key.clone()
+    }
+
+    pub fn entries(&self) -> Vec<Converted> {
+        self.by_surface.values().flatten().cloned().collect()
+    }
+}
+
 /// The SurfaceDefinitionActorData (f50.f109) for the given surfaces.
 pub fn actor_data(entries: &[Converted]) -> Msg {
     let mut d = Msg::default();
@@ -269,5 +303,21 @@ mod tests {
         let k = convert(&s("KERB", "kerb.wav", 0.95), &fac);
         assert_eq!(k.msg.varint(20), Some(5)); // no sin, low vibration -> flat kerb
         assert_eq!(k.msg.str(1).as_deref(), Some("KERB"));
+    }
+
+    #[test]
+    fn one_entry_per_definition() {
+        let fac = factory(None);
+        let mut d = PerLayout::default();
+        let smooth = s("GRASS", "grass.wav", 1.0);
+        let bumpy = Surface { sin_height: 0.03, sin_length: 0.5, ..s("GRASS", "grass.wav", 0.6) };
+        assert_eq!(d.id_of(4, &smooth, &fac), "GRASS");
+        assert_eq!(d.id_of(4, &bumpy, &fac), "GRASS-2");
+        assert_eq!(d.id_of(4, &smooth, &fac), "GRASS");
+        assert_eq!(d.id_of(4, &bumpy, &fac), "GRASS-2");
+        let e = d.entries();
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[1].msg.str(1).as_deref(), Some("GRASS-2"));
+        assert_eq!((e[0].msg.f32(10), e[1].msg.f32(10)), (None, Some(0.03)));
     }
 }

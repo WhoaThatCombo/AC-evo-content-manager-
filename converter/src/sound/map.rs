@@ -633,23 +633,9 @@ fn keep_mods(props: &[Prop], mods: &BTreeMap<Guid, Modu>, inst: bool, master: bo
     }).collect()
 }
 
-/// Rewrite the parameter GUIDs of a trigger code.
-fn remap_code(code: &[u8], f: &dyn Fn(&Guid) -> Guid) -> Vec<u8> {
-    let mut out = Vec::with_capacity(code.len());
-    let mut i = 0;
-    while i + 4 <= code.len() {
-        let t = u32::from_le_bytes(code[i..i + 4].try_into().unwrap());
-        out.extend_from_slice(&code[i..i + 4]);
-        i += 4;
-        if t == 0x11 && i + 16 + 12 <= code.len() {
-            let gp = Guid(code[i..i + 16].try_into().unwrap());
-            out.extend_from_slice(&f(&gp).0);
-            out.extend_from_slice(&code[i + 16..i + 28]);
-            i += 28;
-        }
-    }
-    out.extend_from_slice(&code[i..]);
-    out
+/// Does a sound of `secs` play more than once in its `region` of a timeline loop of `period`, leaving no gap?
+fn repeats(region: f32, period: f32, secs: f32) -> bool {
+    secs > 0.0 && region > 1.05 * secs && region > 0.95 * period
 }
 
 /// The parameters a code tests.
@@ -828,7 +814,10 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
             // the levels go into the bank: on a 0.1 LU grid, so the last bits of FMOD's float mix
             // (its SIMD path differs between CPUs) do not change the bytes
             let lv: Vec<f32> = lv.iter().map(|v| quantize_level(*v)).collect();
-            let (de, di) = ((TARGET_EXT - lv[0]).clamp(-30.0, 30.0), (TARGET_INT - lv[1]).clamp(-30.0, 30.0));
+            // a silent sweep (an engine that needs parameters the game does not set) is left alone; the
+            // other engine event still gets its level
+            let offset = |target: f32, v: f32| if v < -60.0 { 0.0 } else { (target - v).clamp(-30.0, 30.0) };
+            let (de, di) = (offset(TARGET_EXT, lv[0]), offset(TARGET_INT, lv[1]));
             // the horn on its own target (a silent render leaves it at its offset from engine_ext)
             let dh = match lv.get(4) {
                 Some(h) if *h > -60.0 => Some((TARGET_HORN - h).clamp(-30.0, 30.0)),
@@ -854,12 +843,14 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
             if std::env::var_os("ACECONV_SOUND_DEBUG").is_some() {
                 eprintln!("level round {round}: gains ext {:+.1} int {:+.1} -> {:.1} / {:.1}", gains[&Role::EngineExt], gains[&Role::EngineInt], lv[0], lv[1]);
             }
+            let quiet: Vec<&str> = [("ext", lv[0]), ("int", lv[1])].iter().filter(|x| x.1 < -60.0).map(|x| x.0).collect();
+            if !quiet.is_empty() {
+                level_note += &format!(" - engine {} too quiet to set, AC1's own level kept", quiet.join(" and "));
+            }
             if de.abs() < 0.5 && di.abs() < 0.5 && dh.map(|x| x.abs() < 0.5).unwrap_or(true) && !lim_move {
                 break;
             }
-            // a silent sweep (an engine that needs parameters the game does not set) is left alone
-            if lv[0] < -60.0 || lv[1] < -60.0 {
-                level_note += " - too quiet to set, AC1's own level kept";
+            if quiet.len() == 2 {
                 gains = Role::ALL.iter().map(|r| (*r, r.gain())).collect();
                 break;
             }
@@ -957,7 +948,10 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         };
         // faster than the whole range in 50 ms: as good as instant
         let seeks = speed > 0.0 && speed < 20.0 * (p.max - p.min).abs();
-        if seeks || (scale - 1.0).abs() > 1e-3 {
+        // AC1 holds a parameter at its maximum, the game's rpms go on to 25000: past the last sheet the
+        // engine fell silent (a Maxima's sheets end at 7500 rpm, its limiter is at 9000)
+        let past = evo_name(p) == Some("rpms") && o.limiter.is_some_and(|l| l > p.max);
+        if seeks || past || (scale - 1.0).abs() > 1e-3 {
             let fid = seeded(&o.car_id, "follow", &p.id);
             follow.insert(fid, (gp, scale));
             pmap.insert(p.id, fid);
@@ -1340,7 +1334,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
                 i.timeline = f(&i.timeline);
                 i.bus = f(&i.bus);
                 i.ap_param = f(&i.ap_param);
-                i.code = remap_code(&i.code, &f);
+                i.code = ac1bank::remap_code(&i.code, &f);
                 used.extend(code_params(&i.code));
                 if !i.ap_param.is_zero() {
                     used.insert(i.ap_param);
@@ -1433,8 +1427,8 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
             insts: tl.insts.iter().map(|(i, s, l)| (f(i), *s, *l)).collect(),
             markers: tl.markers.iter().map(|m| br::Marker { id: f(&m.id), ..m.clone() }).collect(),
             trans: tl.trans.iter().map(|t| {
-                used.extend(code_params(&remap_code(&t.code, &f)));
-                br::Tran { id: f(&t.id), dest: f(&t.dest), code: remap_code(&t.code, &f), ..t.clone() }
+                used.extend(code_params(&ac1bank::remap_code(&t.code, &f)));
+                br::Tran { id: f(&t.id), dest: f(&t.dest), code: ac1bank::remap_code(&t.code, &f), ..t.clone() }
             }).collect(),
         });
         // parameters: the game's, or the AC1 event's own (re-seeded)
@@ -1566,8 +1560,17 @@ impl Work<'_> {
     fn scatter(&mut self, i: Guid, tl: &br::Timeline, car: &str) -> Option<Guid> {
         let (start, end) = tl.trans.iter().find_map(|tr| tl.markers.iter().find(|m| m.id == tr.dest && m.pos < tr.start).map(|m| (m.pos, tr.start)))?;
         let period = (end - start) as f32 / 48000.0;
-        let pos = tl.insts.iter().find(|x| x.0 == i)?.1;
+        let (_, pos, len) = *tl.insts.iter().find(|x| x.0 == i)?;
         let it = self.insts.get(&i)?;
+        // a sound shorter than its stretch of the timeline is repeated by AC1 until the stretch ends (42
+        // library cars: 0.361 s in a 4 s loop, 0.187 s in 11.9 s); spawned once a period it plays once
+        if let Instrument::Wave { audio, .. } = it {
+            let smp = self.a.bank.waves.get(audio).and_then(|w| self.a.bank.samples.get(*w as usize));
+            let secs = smp.map(|w| w.pcm.len() as f32 / (2 * w.channels.max(1) * w.rate.max(1)) as f32).unwrap_or(0.0);
+            if repeats(len as f32 / 48000.0, period, secs) {
+                return None;
+            }
+        }
         if it.inst().loops != 0 || pos.abs_diff(start) > 48 || !(0.02..=30.0).contains(&period) || matches!(it, Instrument::Scatter { .. }) {
             return None;
         }
@@ -1801,13 +1804,22 @@ mod tests {
     }
 
     #[test]
+    fn limiter_sound_filling_its_loop() {
+        // (region, loop period, sound): the Ford NextGen repeats, Kunos' default and the 350Z restart each pass
+        assert!(repeats(4.0, 4.0, 0.361));
+        assert!(!repeats(0.187, 0.187, 0.187));
+        assert!(!repeats(0.098, 0.102, 0.098));
+        assert!(!repeats(4.0, 4.0, 0.0));
+    }
+
+    #[test]
     fn code_parameters_remapped() {
         let (a, b) = (Guid([1; 16]), Guid([2; 16]));
         let mut c = term(&a, 0x5020, 0.0, 1.0);
         c.extend_from_slice(&0x1002u32.to_le_bytes());
         c.extend(term(&a, 0x5220, 2.0, 3.0));
         c.extend_from_slice(&0x30u32.to_le_bytes());
-        let r = remap_code(&c, &|g: &Guid| if *g == a { b } else { *g });
+        let r = ac1bank::remap_code(&c, &|g: &Guid| if *g == a { b } else { *g });
         assert_eq!(code_params(&r), vec![b, b]);
         assert_eq!(r.len(), c.len());
     }

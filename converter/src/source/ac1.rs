@@ -44,7 +44,7 @@ fn geometry(s: &Ini, sec: &str) -> (Geometry, String) {
     let g = match kind.as_str() {
         "STRUT" => pts(s, sec, STRUT).map(Geometry::Strut),
         "AXLE" => {
-            let n = s.num("AXLE", "LINK_COUNT").unwrap_or(4.0) as usize;
+            let n = (s.num("AXLE", "LINK_COUNT").unwrap_or(4.0) as usize).min(16);
             let links = (0..n).filter_map(|k| Some((ac1_v3(s, "AXLE", &format!("J{k}_CAR"))?, ac1_v3(s, "AXLE", &format!("J{k}_AXLE"))?))).collect();
             Some(Geometry::Axle {
                 links,
@@ -59,31 +59,86 @@ fn geometry(s: &Ini, sec: &str) -> (Geometry, String) {
         }
         _ => pts(s, sec, DWB).map(Geometry::DoubleWishbone),
     };
-    (g.unwrap_or_default(), kind)
+    // never without a layout: the game stops at "Cannot create suspension
+    // type: 0" and closes (nohesi_realistic_bmw_f90_m5cs_vlct, in the game)
+    (g.unwrap_or(Geometry::DoubleWishbone(PLAIN)), kind)
+}
+
+/// The layout of an axle the source has no usable points for (CSP's COSMIC,
+/// a free multibody): plain wishbones between ks_mazda_miata's and stock
+/// road cars', 8 deg KPI, 6 deg caster, the tie rod between the arms so toe
+/// stays put through the travel.
+pub const PLAIN: [[f64; 3]; 8] = [
+    [0.40, 0.115, 0.12], [0.40, 0.115, -0.14], [0.43, -0.105, 0.14], [0.43, -0.105, -0.16],
+    [0.13, 0.125, -0.014], [0.09, -0.11, 0.012], [0.4185, -0.0205, 0.12], [0.1053, -0.0202, 0.12],
+];
+
+/// The rates a COSMIC axle keeps in its `[<sec>_COILOVER_n]`, at the wheel:
+/// spring, bump, rebound, fast bump, fast rebound (0 = not given as a
+/// number). Force and travel both go through the lever, so each counts by the
+/// square of its motion ratio: the unit's lean from upright, and where it
+/// stands on an arm (pivot about 0.45 m, ball joint 0.1 m from the wheel)
+/// when it does not stand on the hub.
+fn coilover_rates(s: &Ini, sec: &str) -> [f64; 5] {
+    let mut out = [0.0; 5];
+    for k in 0..8 {
+        let c = format!("{sec}_COILOVER_{k}");
+        let p = |a: &str, b: &str| ac1_v3(s, &c, a).or_else(|| ac1_v3(s, &c, b));
+        let (Some(top), Some(foot)) = (p("POS_A", "POS0"), p("POS_B", "POS1")) else { continue };
+        let d: Vec<f64> = (0..3).map(|i| top[i] - foot[i]).collect();
+        let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if len < 1e-3 {
+            continue;
+        }
+        let on_hub = s.get(&c, "BODY_B").is_none_or(|b| b.trim().to_uppercase().starts_with("HUB"));
+        let lever = if on_hub { 1.0 } else { ((0.45 - foot[0].abs()) / 0.35).clamp(0.3, 1.0) };
+        let r2 = (lever * d[1] / len).powi(2);
+        for (o, k) in out.iter_mut().zip(["RATE", "DAMP_BUMP", "DAMP_REBOUND", "DAMP_FAST_BUMP", "DAMP_FAST_REBOUND"]) {
+            *o += s.num(&c, k).unwrap_or(0.0).max(0.0) * r2;
+        }
+    }
+    out
 }
 
 fn axle(s: &Ini, sec: &str, frame: &Frame) -> Axle {
     let n = |k: &str| s.num(sec, k);
     let pos = |k: &str, d: f64| n(k).filter(|v| *v > 0.0).unwrap_or(d);
     let (geometry, kind) = geometry(s, sec);
-    let slow_b = pos("DAMP_BUMP", 3000.0);
-    let slow_r = pos("DAMP_REBOUND", 6000.0);
+    let coil = if n("SPRING_RATE").is_none() { coilover_rates(s, sec) } else { [0.0; 5] };
+    let or = |v: f64, d: f64| if v > 0.0 { v } else { d };
+    let slow_b = pos("DAMP_BUMP", or(coil[1], 3000.0));
+    let slow_r = pos("DAMP_REBOUND", or(coil[2], 6000.0));
+    // a third spring can carry the axle alone (tatuusfa1's front: SPRING_RATE
+    // and dampers 0 under HEAVE_FRONT's 80000 N/m): the corner stays at 0,
+    // 1 N/m here as the game divides by it
+    let heave = kind == "DWB" && s.num(&format!("HEAVE_{sec}"), "SPRING_RATE").unwrap_or(0.0) > 0.0;
+    let undamped = heave && n("DAMP_BUMP") == Some(0.0) && n("DAMP_REBOUND") == Some(0.0);
+    let (slow_b, slow_r) = if undamped { (0.0, 0.0) } else { (slow_b, slow_r) };
+    // what AC1 makes of a missing (or 0) value: Damper::load the slow rate
+    // and 0.2 m/s, Suspension::loadINI 500000 N/m. An axle without any
+    // damper / spring of its own (CSP's COSMIC keeps them elsewhere) has the
+    // converter's guesses throughout
+    let (fast, threshold) = if n("DAMP_BUMP").is_some() { (1.0, 0.2) } else { (0.5, 0.1) };
+    let stop_rate = if n("SPRING_RATE").is_some() { 500000.0 } else { 50000.0 };
     Axle {
         geometry,
         kind,
         track: n("TRACK").or(frame.track_width(sec == "FRONT")).unwrap_or(1.5),
-        spring: n("SPRING_RATE").filter(|v| *v > 1000.0).unwrap_or(40000.0),
+        spring: match n("SPRING_RATE") {
+            Some(v) if heave && v < 1000.0 => v.max(1.0),
+            v => v.filter(|v| *v > 1000.0).unwrap_or(if coil[0] > 1000.0 { coil[0].clamp(15000.0, 400000.0) } else { 40000.0 }),
+        },
         progressive: n("PROGRESSIVE_SPRING_RATE").filter(|v| *v > 0.0),
         dampers: Dampers {
             bump: slow_b,
             rebound: slow_r,
-            fast_bump: pos("DAMP_FAST_BUMP", slow_b * 0.5),
-            fast_rebound: pos("DAMP_FAST_REBOUND", slow_r * 0.5),
-            fast_bump_threshold: pos("DAMP_FAST_BUMPTHRESHOLD", 0.1),
-            fast_rebound_threshold: pos("DAMP_FAST_REBOUNDTHRESHOLD", 0.1),
+            fast_bump: pos("DAMP_FAST_BUMP", or(coil[3], slow_b * fast)),
+            fast_rebound: pos("DAMP_FAST_REBOUND", or(coil[4], slow_r * fast)),
+            fast_bump_threshold: pos("DAMP_FAST_BUMPTHRESHOLD", threshold),
+            fast_rebound_threshold: pos("DAMP_FAST_REBOUNDTHRESHOLD", threshold),
         },
         arb: s.num("ARB", sec).unwrap_or(0.0).max(0.0),
-        bump_stop_rate: pos("BUMP_STOP_RATE", 50000.0),
+        bump_stop_rate: pos("BUMP_STOP_RATE", stop_rate),
         bump_stop_up: n("BUMPSTOP_UP").unwrap_or(0.08),
         bump_stop_down: n("BUMPSTOP_DN").unwrap_or(0.08),
         rod_length: n("ROD_LENGTH").unwrap_or(0.0),
@@ -165,7 +220,7 @@ pub fn read(car: &Car, frame: &Frame) -> SourceCar {
     torque.retain(|p| p.0.is_finite() && p.1.is_finite());
     torque.sort_by(|a, b| a.0.total_cmp(&b.0));
     let dt = car.ini("drivetrain.ini");
-    let n = dt.num("GEARS", "COUNT").unwrap_or(0.0) as usize;
+    let n = (dt.num("GEARS", "COUNT").unwrap_or(0.0) as usize).min(32);
     let trac = crate::car::physics::drivetrain::ac1_traction(dt);
     let engine = Engine {
         idle: ei.num("ENGINE_DATA", "MINIMUM").filter(|v| *v > 100.0).unwrap_or(900.0),
@@ -224,6 +279,19 @@ pub fn materials(k: &crate::ac1::kn5::Kn5) -> Vec<Material> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CSP's COSMIC: a layout all the same, and the coilover's rates.
+    #[test]
+    fn cosmic_axles_have_a_layout() {
+        let t = "[FRONT]\nTYPE=COSMIC\n[REAR]\nTYPE=COSMIC\n[FRONT_COILOVER_0]\nRATE=80000\nBODY_B=HUB_L\nPOS_A=0.2, 1, 0\nPOS_B=0.2, 0, 0\nDAMP_BUMP=4000\nDAMP_REBOUND=3000\n\
+                 [REAR_COILOVER_0]\nRATE=180000\nBODY_B=LCA\nPOS0=0.275, 0.2, 0\nPOS1=0.275, -0.1, 0\n";
+        let s = crate::ac1::ini::parse(t);
+        for sec in ["FRONT", "REAR"] {
+            assert_eq!(geometry(&s, sec).0, Geometry::DoubleWishbone(PLAIN));
+        }
+        assert_eq!(coilover_rates(&s, "FRONT"), [80000.0, 4000.0, 3000.0, 0.0, 0.0]);
+        assert!((coilover_rates(&s, "REAR")[0] - 45000.0).abs() < 1.0); // half way along the arm
+    }
 
     #[test]
     fn dwb_points_in_evo_order_and_compounds() {

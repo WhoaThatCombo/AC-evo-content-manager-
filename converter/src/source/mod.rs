@@ -102,7 +102,7 @@ pub enum Geometry {
     Unknown,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Dampers {
     pub bump: f64,
     pub rebound: f64,

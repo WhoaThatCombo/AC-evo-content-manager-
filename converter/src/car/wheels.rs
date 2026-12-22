@@ -37,6 +37,9 @@ pub struct Wheels {
     pub measured_radius: BTreeMap<String, f64>,
     /// written tyre radius per axle (front, rear)
     pub tyre_radius: [f64; 2],
+    /// the materials the rim design's slots name (<BATCH>.material): path,
+    /// kn5 material, slot - what a livery may repaint
+    pub rim_mats: Vec<(String, usize, RimSlot)>,
 }
 
 /// One corner's rim or blur geometry in the wheel frame, by kn5 material.
@@ -508,6 +511,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
     // <BATCH>_<n>.material - the batch name itself is always exact
     let mut mats: BTreeMap<(usize, RimSlot), String> = BTreeMap::new();
     let mut used_names: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut rim_mats = Vec::new();
     let mut rim_paths: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut merged = 0usize;
     // the WHEEL bone sits on the tyre's mid-plane (body::plan): rims relative to it
@@ -563,6 +567,9 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
                     let mm = materials::build_rim(files, tex, t, &k.materials[mi], default_skin.clone(), slot);
                     let path = format!("{base}\\materials\\{name}.material");
                     files.put(&path, mm.encode());
+                    if *n == 1 {
+                        rim_mats.push((path.clone(), mi, slot));
+                    }
                     mats.insert(key, path);
                 }
                 secs.push(Section { name: slot.batch().to_string(), material: mats[&key].clone(), geo: g });
@@ -812,7 +819,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
     }
     notes.push(format!("wheels: tyres {}/{}R{} front, {}/{}R{} rear; rims {} meshes", sizes[0].0, sizes[0].1, sizes[0].2, sizes[1].0, sizes[1].1, sizes[1].2,
         rim_paths.values().map(|p| (!p.0.is_empty()) as usize + (!p.1.is_empty()) as usize).sum::<usize>()));
-    Ok(Wheels { notes, measured_radius: measured, tyre_radius: [f.tyres[0].radius, f.tyres[1].radius] })
+    Ok(Wheels { notes, measured_radius: measured, tyre_radius: [f.tyres[0].radius, f.tyres[1].radius], rim_mats })
 }
 
 /// The radius of a written tyre mesh (LOD0, wheel frame): max over vertices.

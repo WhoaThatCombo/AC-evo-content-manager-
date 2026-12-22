@@ -140,14 +140,14 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
         d.bump_dn[a] = rf_at(&co, &[4, 1]).unwrap_or(0.05);
         let hub = rf_at(&s, &[geo, 1, 3]).unwrap_or(40.0);
         let load = fz[a];
-        d.sag[a] = (load - hub * G).max(load * 0.5) / d.spring[a].max(1000.0);
+        let f = (load - hub * G).max(load * 0.5);
         // the compression that holds the load: corner + the axle's heave
         // spring (heaveSprings[0] front, [1] rear; same collar), progressive
         // rates included
         let hv = s.subs(17).get(a).cloned().unwrap_or_default();
-        let k = d.spring[a].max(1000.0) + rf(&hv, 1).unwrap_or(0.0);
+        let k = (d.spring[a] + rf(&hv, 1).unwrap_or(0.0)).max(1000.0);
         let kp = rf(&co, 2).unwrap_or(0.0) + rf(&hv, 2).unwrap_or(0.0);
-        let f = d.sag[a] * d.spring[a].max(1000.0);
+        d.sag[a] = f / k;
         let c = if kp > 0.0 { (-k + (k * k + 4.0 * kp * f).sqrt()) / (2.0 * kp) } else { f / k };
         d.rest_x[a] = c - d.collar[a];
     }

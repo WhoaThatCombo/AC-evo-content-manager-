@@ -75,7 +75,7 @@ pub fn stock_brands(game: &crate::validate::Game) -> crate::car::brand::Brands {
 pub fn identity(car: &Car, id: Option<&str>, taken: &HashSet<String>, brands: &crate::car::brand::Brands) -> Identity {
     let id = id.map(|s| s.to_string()).unwrap_or_else(|| crate::ids::car_id(&car.folder, taken));
     let stem = id.strip_prefix("ks_").unwrap_or(&id).to_string();
-    let display = car.ui("name").unwrap_or_else(|| car.folder.clone());
+    let display = car.ui("name").map(|n| crate::ids::display_name(&n)).filter(|n| !n.is_empty()).unwrap_or_else(|| car.folder.clone());
     let b = crate::car::brand::resolve(car.ui("brand").as_deref(), car.ui("name").as_deref(), brands);
     let (brand, brand_name, brand_display, stock_brand) = (b.key, b.name, b.label, b.stock);
     let year = car.ui("year").and_then(|y| y.parse::<f64>().ok()).map(|y| y as u32).filter(|y| (1880..=2100).contains(y))

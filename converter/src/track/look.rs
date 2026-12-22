@@ -167,8 +167,14 @@ fn prop(scan: &Scan, g: usize, name: &str) -> Option<f32> {
     scan.material(g).prop(name).map(|p| p.value)
 }
 
-fn prop4(scan: &Scan, g: usize, name: &str) -> Option<[f32; 4]> {
-    scan.material(g).prop(name).map(|p| p.v4)
+/// The kn5's own ksEmissive of material `g` (a colour: the file keeps it in the
+/// three-float value; AC1 adds it to the light, so 1 is as bright as white
+/// daylight ambient) -> hue, brightness in the unit of `csp_colour`. Values
+/// under 1 are a colour trim on terrain and asphalt (Zandvoort 0.02..0.2),
+/// and grounds take none: neither glows.
+fn constant_emissive(e: [f32; 3]) -> Option<([f32; 3], f32)> {
+    let peak = e.iter().fold(0f32, |a, b| a.max(*b));
+    (peak >= 1.0).then(|| (e.map(|x| x.max(0.0) / peak), peak / 255.0))
 }
 
 /// Perceptual roughness from the AC1 Blinn-Phong exponent and level (ours):
@@ -281,14 +287,17 @@ impl Conditions {
     }
 }
 
-/// CSP colour "r, g, b[, mult]" (0..255 or 0..1) -> linear colour, brightness.
+/// CSP colour "r, g, b[, mult]" -> linear colour, brightness (peak x mult
+/// / 255). The two ways authors write one are the same unit: `255, 243, 212,
+/// 0.065` is 16.6 and `0.61, 0.61, 0.49, 10` is 6.1 (the library's lights:
+/// median product 10.9 written the first way, 10 the second). Taking the
+/// second for a colour of 0..1 made those lights 255 times too bright.
 pub fn csp_colour(v: &str) -> Option<([f32; 3], f32)> {
     let n = ini::nums_of(v);
     if n.len() < 3 {
         return None;
     }
-    let scale = if n[..3].iter().any(|x| *x > 1.0) { 255.0 } else { 1.0 };
-    let c = [n[0] / scale, n[1] / scale, n[2] / scale].map(|x| x.max(0.0) as f32);
+    let c = [n[0], n[1], n[2]].map(|x| (x / 255.0).max(0.0) as f32);
     let mult = n.get(3).copied().unwrap_or(1.0).max(0.0) as f32;
     let peak = c.iter().fold(0f32, |a, b| a.max(*b));
     if peak <= 0.0 {
@@ -393,12 +402,12 @@ pub fn assign(scan: &Scan) -> Looks {
     let names: Vec<Vec<String>> = (0..scan.meshes.len()).map(|mi| names_of(scan, mi)).collect();
     // AC1 constant emissive (ksEmissive in the kn5 itself: always lit)
     for (mi, m) in scan.meshes.iter().enumerate() {
-        if let Some(e) = prop4(scan, m.material, "ksEmissive").map(|v| [v[0], v[1], v[2]]).or_else(|| prop(scan, m.material, "ksEmissive").map(|v| [v; 3])) {
-            let peak = e.iter().fold(0f32, |a, b| a.max(*b));
-            if peak > 0.001 && drawn[m.material] {
-                let v = Variant { emissive: Some(([e[0] / peak, e[1] / peak, e[2] / peak], emissive_intensity(peak))), why: "kn5 ksEmissive".into(), ..Default::default() };
-                of_mesh[mi] = add(v, &mut variants);
-            }
+        if !drawn[m.material] || matches!(shade[m.material], Shade::Road(_)) || class[m.material].grassy {
+            continue;
+        }
+        if let Some((col, lvl)) = scan.material(m.material).prop("ksEmissive").and_then(|p| constant_emissive(p.v3)) {
+            let v = Variant { emissive: Some((col, emissive_intensity(lvl))), why: "kn5 ksEmissive".into(), ..Default::default() };
+            of_mesh[mi] = add(v, &mut variants);
         }
     }
     let csp = scan.csp.as_ref().map(|c| &c.1);
@@ -515,7 +524,19 @@ mod tests {
         assert!(name_match("a, b*", "BOX") && name_match("{x}", "x"));
         let (c, l) = csp_colour("255, 192, 128, 0.045").unwrap();
         assert!((c[0] - 1.0).abs() < 1e-6 && (l - 0.045).abs() < 1e-6);
+        // a colour of 0..1 with a large multiplier is the same unit
+        let (c, l) = csp_colour("0.61, 0.61, 0.49, 10").unwrap();
+        assert!((c[0] - 1.0).abs() < 1e-6 && (l - 6.1 / 255.0).abs() < 1e-6);
         assert!(roughness_of(0.0, 10.0) > 0.85 && roughness_of(0.5, 200.0) < 0.4);
         assert!((emissive_intensity(0.5) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn kn5_emissive() {
+        // Laguna Seca's lamps glow red; Zandvoort's terrain trim does not
+        let (c, l) = constant_emissive([30.0, 10.0, 10.0]).unwrap();
+        assert!((c[1] - 1.0 / 3.0).abs() < 1e-6 && (l - 30.0 / 255.0).abs() < 1e-6);
+        assert!(constant_emissive([0.2, 0.0, 0.0]).is_none() && constant_emissive([0.0, 0.0, -0.2]).is_none());
+        assert!(constant_emissive([0.0; 3]).is_none());
     }
 }

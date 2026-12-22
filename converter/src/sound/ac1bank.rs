@@ -18,6 +18,7 @@ use crate::det::HashMap;
 
 use super::bankread::{self as br, Bank, Bus, Curve, Ctrl, Effect, Event, Inst, Instrument, Layout, Marker, Modu, Node, PVal, Param, Prop, Timeline,
     Tran, R};
+use super::ac1nest::{inline, EvInst, Side};
 use super::bankwrite::prj::Guid;
 
 /// A 1.08 bank in the 2.03 model.
@@ -143,7 +144,8 @@ fn term(gp: &Guid, tag: u32, lo: f32, hi: f32) -> Vec<u8> {
 
 /// Trigger code with a sheet range in front of the instrument's own conditions (2.03 form).
 pub fn with_sheet(gp: &Guid, lo: f32, hi: f32, pmax: f32, cond: &[u8]) -> Vec<u8> {
-    let tag = if hi >= pmax { 0x5020 } else { 0x5220 };
+    // (a sheet of no length holds its one point)
+    let tag = if hi >= pmax || hi <= lo { 0x5020 } else { 0x5220 };
     let mut v = term(gp, tag, lo, hi);
     if !cond.is_empty() {
         v.extend_from_slice(&0x1002u32.to_le_bytes());
@@ -153,16 +155,36 @@ pub fn with_sheet(gp: &Guid, lo: f32, hi: f32, pmax: f32, cond: &[u8]) -> Vec<u8
     v
 }
 
+/// A sheet placement as a condition.
+pub(super) fn term_of(gp: &Guid, start: f32, len: f32, pmax: f32) -> Vec<u8> {
+    with_sheet(gp, start, start + len, pmax, &[])
+}
+
+/// Trigger code with its parameters replaced.
+pub(super) fn remap_code(code: &[u8], f: &dyn Fn(&Guid) -> Guid) -> Vec<u8> {
+    let mut out = Vec::with_capacity(code.len());
+    let mut i = 0;
+    while i + 4 <= code.len() {
+        let t = u32::from_le_bytes(code[i..i + 4].try_into().unwrap());
+        out.extend_from_slice(&code[i..i + 4]);
+        i += 4;
+        if t == 0x11 && i + 16 + 12 <= code.len() {
+            let gp = Guid(code[i..i + 16].try_into().unwrap());
+            out.extend_from_slice(&f(&gp).0);
+            out.extend_from_slice(&code[i + 16..i + 28]);
+            i += 28;
+        }
+    }
+    out.extend_from_slice(&code[i..]);
+    out
+}
+
 pub fn read(data: &[u8]) -> Result<Ac1Bank> {
     if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"FEV " {
         bail!("not an FMOD bank (no RIFF FEV header)");
     }
     let top = br::tree(&data[12..])?;
-    let fmt = top.iter().find_map(|n| match n {
-        Node::Chunk(i, b) if i == b"FMT " => Some(b.clone()),
-        _ => None,
-    }).ok_or_else(|| anyhow!("bank without FMT"))?;
-    let ver = u32::from_le_bytes(fmt[0..4].try_into().unwrap());
+    let ver = br::version(&top)?;
     if ver != FORMAT && ver != FORMAT_OLD {
         bail!("bank format version {ver:#x} (the AC1 reader knows {FORMAT:#x} = FMOD Studio 1.08 and {FORMAT_OLD:#x})");
     }
@@ -215,11 +237,14 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
     }
     for it in items(proj, b"SEFX") {
         let mut r = R::new(chunk(it, b"SEFB")?);
-        let (id, ret, level) = (r.guid()?, r.guid()?, r.f32()?);
+        // guid, u32 channel mode, guid return bus, f32 level, u8
+        let id = r.guid()?;
+        r.u32()?;
+        let (ret, level) = (r.guid()?, r.f32()?);
         bk.effects.insert(id, Effect::Send { id, ret, level, props: br::prps(it)? });
         bk.effb.insert(id, (0, [100.0, 0.0, -80.0, 0.0]));
     }
-    for l in [b"SCFX", b"VCAS", b"PRIS", b"EVIS", b"EFIS", b"SNAS"] {
+    for l in [b"SCFX", b"VCAS", b"PRIS", b"EFIS", b"SNAS"] {
         let n = items(proj, l).len();
         if n > 0 {
             bk.notes.push(format!("{} items not modelled ({n})", String::from_utf8_lossy(l)));
@@ -328,7 +353,10 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         bk.params.insert(id, Param { id, flags, ptype, name, min, max, init, labels: Vec::new(), props: br::prps(it)? });
     }
     // ---- parameter layouts: PMLB {guid layout (= parameter), guid parameter, guid event, [guid instrument, f32 start, f32 length]}
-    let mut placed: HashMap<Guid, (Guid, f32, f32)> = HashMap::default();
+    // an instrument on several sheets plays only where the cursors are inside all of them (AC1's
+    // runtime: the BMW M4 GT3's transmission, on throttle 0.1 .. 1 and 30 .. 123 km/h, is silent
+    // when either is outside)
+    let mut on: HashMap<Guid, Vec<(Guid, f32, f32)>> = HashMap::default();
     let mut event_insts: HashMap<Guid, Vec<Guid>> = HashMap::default();
     for it in items(proj, b"PMLS") {
         let mut r = R::new(chunk(it, b"PMLB")?);
@@ -338,7 +366,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         let pl = r.arr(|s| Ok((s.guid()?, s.f32()?, s.f32()?)))?;
         let ctrls = it.chunk(b"CTRO").map(|b| R::new(b).guids()).transpose()?.unwrap_or_default();
         for (i, s, l) in &pl {
-            placed.insert(*i, (gp, *s, *l));
+            on.entry(*i).or_default().push((gp, *s, *l));
             event_insts.entry(ev).or_default().push(*i);
         }
         bk.layouts.insert(id.xor(&ev), Layout { id: id.xor(&ev), gp, insts: pl.iter().map(|x| x.0).collect(), global: false, ctrls });
@@ -414,19 +442,46 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         i.props = br::prps(it)?;
         bk.instruments.insert(id, Instrument::Scatter { id, poly, total, tmin, tmax, steal: steal.clamp(2, 3), rate, sound, inst: i });
     }
-    // sheet placement -> the first trigger term
+    let mut evs = BTreeMap::new();
+    for it in items(proj, b"EVIS") {
+        let mut r = R::new(chunk(it, b"EVIB")?);
+        let (id, event) = (r.guid()?, r.guid()?);
+        r.f32()?;
+        let links = r.arr(|s| {
+            let l = (s.u32()?, s.guid()?);
+            s.f32()?;
+            Ok(l)
+        })?;
+        let mut i = inst(chunk(it, b"INST")?, old).with_context(|| format!("event instrument {id}"))?;
+        i.props = br::prps(it)?;
+        evs.insert(id, EvInst { event, links, inst: i });
+    }
+    // sheet placement -> the first trigger term, the other sheets as conditions
+    let mut placed: HashMap<Guid, (Guid, f32, f32)> = HashMap::default();
     let mut cond = HashMap::default();
     for ins in bk.instruments.values_mut() {
         let id = ins.id();
         let i = match ins {
             Instrument::Wave { inst, .. } | Instrument::Multi { inst, .. } | Instrument::Scatter { inst, .. } => inst,
         };
+        let mut at = on.remove(&id).unwrap_or_default();
+        // (a gear event's `state` sheet says which way the shift goes: `map` looks for it)
+        let main = at.iter().position(|x| bk.params.get(&x.0).is_some_and(|p| p.name == "state")).or(at.len().checked_sub(1));
+        let main = main.map(|k| at.remove(k));
+        for (gp, s, l) in &at {
+            let pmax = bk.params.get(gp).map(|p| p.max).unwrap_or(f32::MAX);
+            if !i.code.is_empty() {
+                i.code.extend_from_slice(&0x1002u32.to_le_bytes());
+            }
+            i.code.extend(term_of(gp, *s, *l, pmax));
+        }
         if !i.code.is_empty() {
             cond.insert(id, i.code.clone());
         }
-        if let Some((gp, s, l)) = placed.get(&id) {
-            let pmax = bk.params.get(gp).map(|p| p.max).unwrap_or(f32::MAX);
-            i.code = with_sheet(gp, *s, s + l, pmax, &i.code);
+        if let Some((gp, s, l)) = main {
+            let pmax = bk.params.get(&gp).map(|p| p.max).unwrap_or(f32::MAX);
+            i.code = with_sheet(&gp, s, s + l, pmax, &i.code);
+            placed.insert(id, (gp, s, l));
         }
     }
     // ---- modulators: MODU {guid, guid target, u32 property, u32 type, u16 size, data}
@@ -462,6 +517,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         };
         bk.mods.insert(id, Modu { id, target, prop, typ, a, b: bb, data: data.iter().flat_map(|x| x.to_le_bytes()).collect() });
     }
+    inline(&mut bk, &mut Side { event_insts: &mut event_insts, placed: &mut placed, cond: &mut cond, curve_param: &mut curve_param, on: &on }, &evs);
     // ---- samples: WAV {guid, {u32 FSB, u32 index, u32}}; SNDH = [(offset, size)] per FSB5
     let mut fsbs: Vec<(u32, u32)> = Vec::new();
     if let Some(b) = proj.chunk(b"SNDH") {
@@ -472,7 +528,7 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
     let mut base = Vec::new();
     let mut codec = 2;
     for (off, size) in &fsbs {
-        let blob = data.get(*off as usize..(*off + *size) as usize).ok_or_else(|| anyhow!("SNDH points outside the bank"))?;
+        let blob = br::sndh(data, *off, *size)?;
         if blob.len() >= 28 {
             let c = u32::from_le_bytes(blob[24..28].try_into().unwrap());
             // one codec for the bank only when every FSB has it (else PCM16)
@@ -481,13 +537,14 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
         base.push(bk.samples.len() as u32);
         bk.samples.extend(br::fsb(blob).context("bank FSB5")?);
     }
+    nesting(&bk.instruments)?;
     for it in items(proj, b"WAVS") {
         if let Node::Chunk(_, b) = it {
             let mut r = R::new(b);
             let id = r.guid()?;
             let (f, idx) = r.sub(|s| Ok((s.u32()?, s.u32()?)))?;
             let b0 = base.get(f as usize).copied().ok_or_else(|| anyhow!("audio file {id}: FSB {f} missing"))?;
-            bk.waves.insert(id, b0 + idx);
+            bk.waves.insert(id, b0.saturating_add(idx));
         }
     }
     // ---- event buses (2.03 EVTB lists them): every group / return bus whose output chain reaches the event's master bus
@@ -542,6 +599,23 @@ pub fn read(data: &[u8]) -> Result<Ac1Bank> {
     fold_base_volume(&mut bk);
     let _ = Prop::default();
     Ok(Ac1Bank { bank: bk, curve_param, seek, codec, event_insts, sheet: placed, cond })
+}
+
+/// Playlists and scatterers may hold each other a few levels deep; one that
+/// holds itself would be followed for ever.
+fn nesting(ins: &BTreeMap<Guid, Instrument>) -> Result<()> {
+    let mut at: std::collections::BTreeSet<Guid> = ins.keys().copied().collect();
+    for _ in 0..16 {
+        at = at.iter().filter_map(|g| ins.get(g)).flat_map(|i| match i {
+            Instrument::Wave { .. } => Vec::new(),
+            Instrument::Multi { sounds, .. } => sounds.iter().map(|s| s.0).collect(),
+            Instrument::Scatter { sound, .. } => vec![*sound],
+        }).collect();
+        if at.is_empty() {
+            return Ok(());
+        }
+    }
+    bail!("instruments nested in a loop")
 }
 
 /// FMOD 1.08 applies an instrument's volume twice: once as the instrument's own gain and once as its
@@ -731,6 +805,58 @@ mod tests {
         assert_eq!(fader_db(c.pts[1].1), -80.0);
         assert_eq!(bk.instruments[&g(1)].inst().volume, -8.5);
         assert_eq!(bk.instruments[&g(2)].inst().volume, -14.0);
+    }
+
+    #[test]
+    fn made_up_banks_are_errors() {
+        let riff = |body: &[u8]| [b"RIFF\0\0\0\0FEV ", body].concat();
+        // a LIST too short for its type, an FMT too short for its version
+        assert!(read(&riff(b"LIST\x02\0\0\0ab")).is_err());
+        assert!(read(&riff(b"FMT \x02\0\0\0ab")).is_err());
+        // lists nested without end
+        let mut b = Vec::new();
+        for _ in 0..2000 {
+            b = [&b"LIST"[..], &(b.len() as u32 + 4).to_le_bytes(), b"PROJ", &b].concat();
+        }
+        assert!(read(&riff(&b)).is_err());
+        // a playlist that holds itself
+        let g = |n: u8| Guid([n; 16]);
+        let inst = br::Inst { timeline: Guid::ZERO, volume: 0.0, pitch: 0.0, loops: 0, cutoff: 0, prob: 100.0, dmin: 0.0, dmax: 0.0, ap_param: Guid::ZERO, ap_root: 0.0,
+            ap_min: 0.0, max_voices: 0, bus: Guid::ZERO, fmt: 0, steal: 0, tl_off: 0, start_off: 0.0, code: Vec::new(), props: Vec::new() };
+        let multi = |a: u8, b: u8| (g(a), Instrument::Multi { id: g(a), mode: 0, sounds: vec![(g(b), 100.0)], inst: inst.clone() });
+        assert!(nesting(&BTreeMap::from([multi(1, 2), multi(2, 1)])).is_err());
+        assert!(nesting(&BTreeMap::from([multi(1, 2), multi(2, 3)])).is_ok());
+    }
+
+    /// A bank of one send and one sound on two sheets.
+    #[test]
+    fn sends_and_sheets() {
+        let ck = |id: &[u8; 4], b: &[u8]| [&id[..], &(b.len() as u32).to_le_bytes(), b, &[0u8; 1][..b.len() % 2]].concat();
+        let ls = |t: &[u8; 4], b: &[u8]| ck(b"LIST", &[&t[..], b].concat());
+        let g = |n: u8| Guid([n; 16]);
+        let f = |v: f32| v.to_le_bytes();
+        // SEFB: guid, u32 channel mode, guid return bus, f32 level, u8
+        let send = [&g(1).0[..], &3u32.to_le_bytes(), &g(2).0, &f(-4.5), &[0]].concat();
+        let par = |id: u8, name: &str, max: f32| {
+            let b = [&g(id).0[..], &[0], &0u32.to_le_bytes(), &(name.len() as u16).to_le_bytes(), name.as_bytes(), &f(0.0), &f(max), &f(0.0), &f(0.0), &f(0.0), &[0; 3]].concat();
+            ls(b"PARM", &ck(b"PRMB", &b))
+        };
+        let sheet = |p: u8, s: f32, l: f32| ls(b"PMLO", &ck(b"PMLB", &[&g(p).0[..], &g(p).0, &g(9).0, &[3, 0, 24, 0], &g(5).0, &f(s), &f(l)].concat()));
+        // timeline .. cutoff, u8, probability .. u32, autopitch, max voices, {bus, format, u32}, stealing, offsets
+        let inst = [&[0u8; 32][..], &[0], &f(100.0), &[0; 16], &[0; 24], &[0; 4], &[24, 0], &g(4).0, &[3, 0, 0, 0], &[0; 4], &[0; 16]].concat();
+        let wave = ls(b"WAIT", &[ck(b"WAIB", &[g(5).0, g(6).0].concat()), ck(b"INST", &inst)].concat());
+        let proj = [ls(b"SEFX", &ls(b"SEFF", &ck(b"SEFB", &send))), ls(b"PMLS", &[sheet(7, 1000.0, 500.0), sheet(8, 0.1, 0.9)].concat()),
+            ls(b"PRMS", &[par(7, "rpms", 8000.0), par(8, "throttle", 1.0)].concat()), ls(b"WAIS", &wave)].concat();
+        let bank = [b"RIFF\0\0\0\0FEV ".to_vec(), ck(b"FMT ", &[0x50, 0, 0, 0, 0x50, 0, 0, 0]), ls(b"PROJ", &proj)].concat();
+        let b = read(&bank).unwrap();
+        match &b.bank.effects[&g(1)] {
+            Effect::Send { ret, level, .. } => assert_eq!((*ret, *level), (g(2), -4.5)),
+            x => panic!("{x:?}"),
+        }
+        // both sheets have to hold: one places the sound, the other is a condition
+        assert_eq!(b.sheet[&g(5)].0, g(8));
+        assert_eq!(b.cond[&g(5)], term_of(&g(7), 1000.0, 500.0, 8000.0));
+        assert_eq!(b.bank.instruments[&g(5)].inst().code, with_sheet(&g(8), 0.1, 1.0, 1.0, &b.cond[&g(5)]));
     }
 
     #[test]

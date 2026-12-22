@@ -75,10 +75,16 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             let mut cl_at = 0.0;
             let mut cd_at = 0.0;
             for (key, field, lo) in [("LUT_AOA_CL", 7u32, "aoa_cl"), ("LUT_AOA_CD", 8, "aoa_cd"), ("LUT_GH_CL", 9, "gh_cl"), ("LUT_GH_CD", 10, "gh_cd")] {
-                let Some(v) = a.get(&sec, key).filter(|v| !v.trim().is_empty()) else { continue };
-                let l = c.lut(v);
+                let mut l = a.get(&sec, key).filter(|v| !v.trim().is_empty()).map(|v| c.lut(v)).unwrap_or_default();
                 if l.is_empty() {
-                    continue;
+                    if field > 8 {
+                        continue;
+                    }
+                    // the angle curves are not optional: the game loads both
+                    // by path and closes on an empty one (a lift-only wing,
+                    // nohesi_realistic_bmw_f90_m5cs_vlct WING_3; all 246
+                    // stock wings have both). AC1 takes a missing one as 0
+                    l = vec![(-90.0, 0.0), (90.0, 0.0)];
                 }
                 if field == 7 {
                     cl_at = pbx::lerp_lut(&l, angle);
@@ -99,10 +105,10 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             if angle != 0.0 {
                 f(&mut w, 13, angle);
             }
-            if vertical {
-                if let Some(y) = a.num(&sec, "YAW_CL_GAIN") {
-                    f(&mut w, 14, y);
-                }
+            // both games use it on the horizontal wings only (the stock
+            // F2004's FRONT -0.15 is AC1's)
+            if let Some(y) = a.num(&sec, "YAW_CL_GAIN").filter(|y| *y != 0.0) {
+                f(&mut w, 14, y);
             }
             for (field, kind) in [(15u32, "CD"), (16, "CL")] {
                 for z in ["FRONT", "REAR", "LEFT", "RIGHT"] {
@@ -318,7 +324,10 @@ pub fn setup_wings(a: &Ini, s: &Ini) -> ([Option<SetupWing>; 2], Vec<(String, St
 }
 
 /// AC1 aero.ini [DYNAMIC_CONTROLLER_n] (INPUT) -> WingControllerData.Input
-/// (CarData.proto). None: EVO has no such input.
+/// (CarData.proto). None: EVO has no such input, or none that works:
+/// SUS_TRAVEL_LR / _RR (7, 8) are in the schema, but the game reads them off
+/// a suspension that is not there and closes on the first physics step
+/// (ks_porsche_908_lh in the game, RVA 0x27A50B5; no stock car uses them).
 fn ctl_input(v: &str) -> Option<i64> {
     Some(match v.trim().to_uppercase().as_str() {
         "BRAKE" => 1,
@@ -327,8 +336,6 @@ fn ctl_input(v: &str) -> Option<i64> {
         "LONG" | "LONGG" | "LONG_G" | "LONGITUDINAL_G" => 4,
         "STEER" => 5,
         "SPEED_KMH" | "SPEED" => 6,
-        "SUS_TRAVEL_LR" => 7,
-        "SUS_TRAVEL_RR" => 8,
         _ => return None,
     })
 }
@@ -565,19 +572,20 @@ mod tests {
     #[test]
     fn unknown_inputs_and_negative_limits() {
         // j8_honda_nsx_tuned: INPUT=HEADLIGHTS (CSP); ks_porsche_908_lh:
-        // DOWN_LIMIT=-10; SUS_TRAVEL_RR / LATG map to their EVO inputs
+        // DOWN_LIMIT=-10, INPUT=SUS_TRAVEL_RR (closes the game)
         let ini = "[WING_1]\n[DYNAMIC_CONTROLLER_0]\nWING=1\nCOMBINATOR=ADD\nINPUT=HEADLIGHTS\nLUT=(|0=0|1=10|)\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=0\n\
-            [DYNAMIC_CONTROLLER_1]\nWING=1\nCOMBINATOR=ADD\nINPUT=SUS_TRAVEL_RR\nLUT=(|0=0|1=10|)\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=-10\n\
+            [DYNAMIC_CONTROLLER_1]\nWING=1\nCOMBINATOR=ADD\nINPUT=BRAKE\nLUT=(|0=0|1=10|)\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=-10\n\
             [DYNAMIC_CONTROLLER_2]\nWING=1\nCOMBINATOR=ADD\nINPUT=LATG\nLUT=missing.lut\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=0\n\
             [DYNAMIC_CONTROLLER_3]\nWING=1\nCOMBINATOR=ADD\nINPUT=RPM\nLUT=(|0=0|1=10|)\nFILTER=0.9\nUP_LIMIT=10\nDOWN_LIMIT=0\n";
         let mut notes = Vec::new();
         let (m, _) = ctl(ini, "WING_1", &mut notes);
         assert_eq!(m.len(), 1);
-        assert_eq!((m[0].varint(2), m[0].f32(5)), (Some(8), Some(-10.0)));
+        assert_eq!((m[0].varint(2), m[0].f32(5)), (Some(1), Some(-10.0)));
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert!(notes[0].contains("INPUT=HEADLIGHTS"));
         assert!(notes[1].contains("missing.lut"));
         assert!(notes[2].contains("INPUT=RPM"));
+        assert_eq!(ctl_input("SUS_TRAVEL_LR"), None);
         assert_eq!(ctl_input("LATG"), Some(3));
         assert_eq!(ctl_input("long"), Some(4));
     }

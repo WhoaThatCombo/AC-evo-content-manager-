@@ -26,7 +26,7 @@
 //! level that holds the path parses and re-encodes byte-identically, and a
 //! texture is only repointed when ALL its referrers can be rewritten.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use crate::det::HashMap;
 use std::path::Path;
@@ -322,9 +322,10 @@ impl Base {
                 }
             }
         }
-        let tmp = p.with_extension("bin.part");
-        if std::fs::write(&tmp, &b).is_ok() {
-            let _ = std::fs::rename(&tmp, p);
+        // named after this process: two of them may save at once
+        let tmp = p.with_extension(format!("part{}", std::process::id()));
+        if std::fs::write(&tmp, &b).is_err() || std::fs::rename(&tmp, p).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 
@@ -647,36 +648,64 @@ pub fn read_dir(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 }
 
 /// A folder-relative path from an untrusted source (a package manifest) that
-/// stays inside the folder: no root, drive, `:` (drive / alternate stream),
-/// NUL, empty, `.` or `..` component.
+/// stays inside the folder: no root, drive, empty, `.` or `..` component, and
+/// every component a name Windows stores as written ([`safe_name`]).
 pub fn safe_rel(p: &str) -> bool {
-    !p.is_empty()
-        && !p.starts_with(['/', '\\'])
-        && p.split(['/', '\\']).all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains([':', '\0']))
+    !p.is_empty() && p.split(['/', '\\']).all(safe_name)
 }
 
-/// Write a map from `read_dir` back out (into a fresh folder, swapped in).
+/// One file or folder name Windows keeps as it is: not a device (`CON`,
+/// `nul.txt`, `COM1.dds`), no trailing dot or space (dropped, so `a.` is `a`
+/// and `.. ` is `..`), no `:` (drive, alternate stream), wildcard or control
+/// character.
+pub fn safe_name(c: &str) -> bool {
+    let stem = c.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.starts_with(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '\u{b9}', '\u{b2}', '\u{b3}']));
+    !c.is_empty()
+        && !c.ends_with(['.', ' '])
+        && !c.contains(['<', '>', ':', '"', '|', '?', '*', '/', '\\'])
+        && !c.chars().any(|x| x.is_control())
+        && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        && !numbered("COM")
+        && !numbered("LPT")
+}
+
+/// Write a map from `read_dir` back out: built beside `dst`, then renamed
+/// into place. `dst` must be new or empty - a wrong argument must not cost
+/// the user a folder - and a failure leaves nothing behind.
 pub fn write_dir(dst: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
     // refuse the whole set before touching the disk
     if let Some(k) = files.keys().find(|k| !safe_rel(k)) {
         anyhow::bail!("unsafe path in package: {k:?}");
     }
-    let tmp = dst.with_extension("part");
+    if dst.exists() && !std::fs::read_dir(dst).is_ok_and(|mut d| d.next().is_none()) {
+        anyhow::bail!("{} already exists and is not an empty folder", dst.display());
+    }
+    // `x.v2` -> `x.v2.part` (with_extension would name another track's `x.part`)
+    let mut tmp = dst.file_name().context("no folder name to write to")?.to_os_string();
+    tmp.push(".part");
+    let tmp = dst.with_file_name(tmp);
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
-    for (k, v) in files {
-        let p = tmp.join(k.replace('\\', "/"));
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
+    let r = (|| -> Result<()> {
+        std::fs::create_dir_all(&tmp)?;
+        for (k, v) in files {
+            let p = tmp.join(k.replace('\\', "/"));
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::write(&p, v).with_context(|| format!("write {}", p.display()))?;
         }
-        std::fs::write(&p, v)?;
+        if dst.exists() {
+            std::fs::remove_dir(dst)?;
+        }
+        std::fs::rename(&tmp, dst).with_context(|| format!("rename to {}", dst.display()))
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
     }
-    if dst.exists() {
-        std::fs::remove_dir_all(dst)?;
-    }
-    std::fs::rename(&tmp, dst)?;
-    Ok(())
+    r
 }
 
 #[cfg(test)]
@@ -685,11 +714,12 @@ mod tests {
 
     #[test]
     fn safe_rel_rejects_escapes() {
-        for ok in ["a.kspkg", r"tracks\x\a.bin", "a/b/c.json", "x..y"] {
+        for ok in ["a.kspkg", r"tracks\x\a.bin", "a/b/c.json", "x..y", "console.txt", "com10.dds", "caf\u{e9}/\u{8eca}.dds"] {
             assert!(safe_rel(ok), "{ok}");
         }
         for bad in ["", "..", "../x", r"a\..\..\x", "a/./b", "/etc/x", r"\x", r"\\srv\s\x",
-                    "C:/x", "C:x", "a/b:c", "a\0b", "a//b", "a/"] {
+                    "C:/x", "C:x", "a/b:c", "a\0b", "a//b", "a/", "x/CON", "nul.txt", "a/com1.dds/b", "Lpt9",
+                    "a./b", "a/.. /b", "a ", "a?b", "a\nb"] {
             assert!(!safe_rel(bad), "{bad:?}");
         }
         let d = std::env::temp_dir().join(format!("aceconv_safe_rel_{}", std::process::id()));
@@ -697,6 +727,23 @@ mod tests {
         m.insert("../evil.txt".to_string(), b"x".to_vec());
         assert!(write_dir(&d, &m).is_err());
         assert!(!d.with_extension("part").exists());
+    }
+
+    #[test]
+    fn write_dir_keeps_what_is_there() {
+        let d = std::env::temp_dir().join(format!("aceconv_write_dir.v2_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let m = BTreeMap::from([("a\\b.txt".to_string(), b"x".to_vec())]);
+        write_dir(&d, &m).unwrap(); // an empty folder is taken over
+        assert!(write_dir(&d, &m).is_err(), "a folder with files in it stays");
+        assert_eq!(std::fs::read(d.join("a").join("b.txt")).unwrap(), b"x");
+        std::fs::remove_dir_all(&d).unwrap();
+        // two names that cannot both exist: the half-written folder goes
+        let m = BTreeMap::from([("a".to_string(), vec![]), ("a\\b".to_string(), vec![])]);
+        assert!(write_dir(&d, &m).is_err());
+        let mut part = d.file_name().unwrap().to_os_string();
+        part.push(".part");
+        assert!(!d.with_file_name(part).exists() && !d.exists());
     }
 
     #[test]

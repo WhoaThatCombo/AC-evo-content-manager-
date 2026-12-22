@@ -500,6 +500,39 @@ fn check_audio(files: &BTreeMap<String, Vec<u8>>, id: &str, r: &mut Report) {
     }
 }
 
+pub(crate) const BAD_NAME: &str = "Windows allows no folder of that name, and the game closes when it makes one for the telemetry";
+
+pub(crate) const NO_LAYOUT: &str = "the suspension has no layout (wishbones, strut, axle or links) - the game closes when it builds the car";
+
+/// The `.suspension` files that hold none of the layouts (f2 wishbones, f3
+/// strut, f4 live axle, f5 multi-link).
+pub(crate) fn no_layout(files: &BTreeMap<String, Vec<u8>>) -> Vec<&String> {
+    files.iter().filter(|(k, b)| k.to_lowercase().ends_with(".suspension") && !b.is_empty())
+        .filter(|(_, b)| Msg::parse(b).is_ok_and(|m| (2..=5).all(|n| m.get(n).is_none()))).map(|(k, _)| k).collect()
+}
+
+pub(crate) const NO_CURVE: &str = "the wing has no lift or no drag curve - the game closes when it builds the car";
+
+/// The `.wing` files without a lift (f7) or drag (f8) angle curve.
+pub(crate) fn no_curve(files: &BTreeMap<String, Vec<u8>>) -> Vec<&String> {
+    files.iter().filter(|(k, b)| k.to_lowercase().ends_with(".wing") && !b.is_empty())
+        .filter(|(_, b)| Msg::parse(b).is_ok_and(|m| (7..=8).any(|n| m.str(n).is_none_or(|s| s.is_empty())))).map(|(k, _)| k).collect()
+}
+
+pub(crate) const TRAVEL_WING: &str = "a wing controller on suspension travel (input 7 / 8) - the game closes on the car's first physics step";
+
+/// The `.wing` files with a controller (f17) on input (f2) 7 or 8.
+pub(crate) fn travel_wing(files: &BTreeMap<String, Vec<u8>>) -> Vec<&String> {
+    files.iter().filter(|(k, _)| k.to_lowercase().ends_with(".wing"))
+        .filter(|(_, b)| Msg::parse(b).is_ok_and(|m| m.subs(17).iter().any(|c| matches!(c.varint(2), Some(7 | 8))))).map(|(k, _)| k).collect()
+}
+
+/// The car's screen name (CarData f1.f2).
+pub(crate) fn car_name(files: &BTreeMap<String, Vec<u8>>, id: &str) -> Option<String> {
+    let want = format!("content\\cars\\{id}\\data\\cardata.car");
+    files.iter().find(|(k, _)| k.eq_ignore_ascii_case(&want)).and_then(|(_, b)| Msg::parse(b).ok()).and_then(|m| m.sub(1)).and_then(|m| m.str(2))
+}
+
 /// A converted car package.
 pub fn car(kspkg: &Path, game: &Game) -> Result<Report> {
     let mut r = Report::default();
@@ -512,6 +545,18 @@ pub fn car(kspkg: &Path, game: &Game) -> Result<Report> {
     }
     if !files.keys().any(|k| k.eq_ignore_ascii_case(&format!("content\\cars\\{id}\\{id}.actor"))) {
         r.err(format!("no {id}.actor"));
+    }
+    for p in no_layout(&files) {
+        r.err(format!("{p}: {NO_LAYOUT}"));
+    }
+    for p in no_curve(&files) {
+        r.err(format!("{p}: {NO_CURVE}"));
+    }
+    for p in travel_wing(&files) {
+        r.err(format!("{p}: {TRAVEL_WING}"));
+    }
+    if let Some(n) = car_name(&files, &id).filter(|n| n.contains(crate::ids::forbidden)) {
+        r.err(format!("the car is named {n:?}: {BAD_NAME}"));
     }
     check_refs(&files, &format!("content\\cars\\{id}\\").to_lowercase(), game, &mut r);
     check_audio(&files, &id, &mut r);

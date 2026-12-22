@@ -265,6 +265,16 @@ AC1's fmodstudio64.dll (1.08.12), which `tools/fmodrender.py --rt ac1` renders o
   marker, else a region (the loop at the end of AC1's horn: a marker back to a marker at 0).
 * PMLB: guid layout (= the parameter), guid parameter, guid event, [guid instrument, f32 start, f32 length]: sheet
   placement lives here, not in the instrument's trigger code (code length 0 on every AC1 car bank seen).
+  An instrument on several sheets plays only while every one of them holds (AC1's runtime: the M4 GT3's transmission,
+  throttle 0.1 .. 1 and 30 .. 123 km/h, is silent outside either; 126 of 422 car banks have such instruments, mostly
+  rpms + throttle). 2.03 keeps one sheet per instrument: the others become conditions of its trigger code.
+* SEFB (send): guid, u32 channel mode, guid return bus, f32 level, u8 (41 bytes).
+* EVIB (event instrument, 15 library cars: the engine layers of the Integra DC2 and the Civic EK9, turbo spools): guid,
+  guid event, f32 100, [u32 property key, guid nested parameter, f32 initial]. The PRPS entry and CTRL whose property is
+  the key drive that parameter, the curve's y being its range as 0 .. 1. `src/sound/ac1nest.rs` copies the nested event
+  into the event that plays it. An effect automated along the nested timeline for its first second only keeps the last value.
+* AC1's runtime holds a parameter at its maximum; the game's `rpms` runs to 25000. An event whose rpm range ends below the
+  car's limiter (nohesi_nissan_maxima_2jz: 7500 of 9000) gets a parameter of its own that follows rpms and stops there.
 * PRMB: guid, u8, u32 type (0 game, 1 distance, 2 event cone angle, 4 direction), str name, f32 min, f32 max,
   f32 initial, f32 velocity, f32 seek speed, [guid], u8.
 * CTRL: guid, guid target, guid driving parameter, guid curve, u32 property. CURV, MAP: as 2.03. An instrument's
@@ -310,7 +320,7 @@ The same lists as 0x50, with these item differences (read from the two banks aga
 * INST (111 bytes): ends after the stealing word (no timeline / start offset, no trigger code).
 * WAIB: guid, u32 0, guid audio. WAV: guid, {u32 FSB index, u32 sample index}.
 * PEFB: guid, u32 mode, str identifier, str name (no trailing u8). TRNB: 22 more bytes after the conditions.
-* The MGA bank has one event instrument (EVIS), which is not modelled.
+* The MGA bank has one event instrument (EVIS); it plays a snapshot (reverb) and is left out.
 
 ## 13. The car sound stage
 `src/sound/map.rs` (+ `slots.rs`, `render.rs`): AC1 event -> EVO role, re-pointed at the game's parameters and buses,
@@ -325,7 +335,8 @@ decompiled by `mkfmod` onto the game's mixer, built by `bankwrite`, written as `
   game's `limiter` parameter [0.5, 1] (AC1 loops it on its timeline - 249 of 399 installed banks, 75 under 1 s, the
   Kunos default 0.187 s - restarting a shorter sound each pass: a non-looping instrument at the loop start becomes a
   scatterer spawning it once per period, one voice; a looping instrument played its sounds back to back, the 350Z's
-  ~78 ms pops at 12.9 a second where AC1's 0.102 s loop gives 10.0); gearbox = AC1 `gear_int` (else `gear_ext`) with its `state` sheet split onto
+  ~78 ms pops at 12.9 a second where AC1's 0.102 s loop gives 10.0; a sound shorter than its stretch of the timeline,
+  0.361 s in 4 s, is repeated by AC1 to fill it and stays a looping instrument, 42 library cars); gearbox = AC1 `gear_int` (else `gear_ext`) with its `state` sheet split onto
   `gear_up` / `gear_dn` [0.5, 1]; backfire = AC1 `backfire_ext` (else `_int`) on a `throttle_position` lift: with a
   sounds.ini [BACKFIRE], into [0, MAXGAS] between MINRPM and MAXRPM, the instruments' own probabilities, VOLUME_OUT as
   a gain (20 log10); without, [0, 0.25) above half the AC1 limiter rpm, 60 % of the time (OURS); persistent like the

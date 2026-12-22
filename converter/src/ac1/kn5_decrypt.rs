@@ -232,6 +232,9 @@ pub fn geometry_check(path: &std::path::Path) -> Result<(u32, Option<GeoCheck>)>
 // ── sidecar ──────────────────────────────────────────────────────────
 
 fn read_sidecar(data: &[u8], start: usize, end: usize) -> Result<HashMap<String, Vec<u8>>> {
+    if start > end {
+        bail!("the CSP envelope starts past its own end (damaged file)");
+    }
     let mut map = HashMap::default();
     let mut pos = start;
     while pos < end {
@@ -264,7 +267,8 @@ fn aes_decrypt(ciphertext: &[u8], iv: &[u8], k_raw: u32, car_key: &str) -> Resul
     use aes::cipher::{BlockDecryptMut, KeyIvInit};
     type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
-    let id = k_raw ^ u32::from_le_bytes(iv[..4].try_into().unwrap());
+    let iv4 = iv.get(..4).ok_or_else(|| anyhow::anyhow!("AES IV of {} bytes", iv.len()))?;
+    let id = k_raw ^ u32::from_le_bytes(iv4.try_into().unwrap());
     let raw_key_mat = KEY_TABLE.get(&id)
         .ok_or_else(|| anyhow::anyhow!("key id 0x{id:08X} not in static store"))?;
 
@@ -297,10 +301,18 @@ fn xor_in_place(dst: &mut [u8], src: &[u8]) {
 }
 
 fn try_zlib_decompress(data: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = flate2::read::ZlibDecoder::new(data);
     let mut out = Vec::new();
-    decoder.read_to_end(&mut out).ok()?;
-    Some(out)
+    flate2::read::ZlibDecoder::new(data).take(MAX_TEXTURE + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= MAX_TEXTURE).then_some(out)
+}
+
+/// Largest texture an entry may inflate to: 16384 x 16384 RGBA8 with mips is
+/// 1.4 GB, and a few MB of zlib could otherwise fill the memory.
+const MAX_TEXTURE: u64 = 1536 << 20;
+
+/// The key word of a `.k` entry.
+fn key_word(b: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?))
 }
 
 // ── textures ─────────────────────────────────────────────────────────
@@ -327,7 +339,7 @@ fn decrypt_textures(
         let Some(cipher) = sidecar.get(&format!("tex.{name}.x")) else { continue };
         let Some(d_blob) = sidecar.get(&format!("tex.{name}.d")) else { continue };
 
-        let k_raw = u32::from_le_bytes(k_bytes[..4].try_into().unwrap_or([0; 4]));
+        let Some(k_raw) = key_word(k_bytes) else { continue };
         let aes_out = match aes_decrypt(cipher, iv, k_raw, car_key) {
             Ok(v) => v,
             Err(_) => continue,
@@ -378,7 +390,7 @@ fn decrypt_vertex_masks(
             0.03
         };
 
-        let k_raw = u32::from_le_bytes(k_bytes[..4].try_into().unwrap_or([0; 4]));
+        let Some(k_raw) = key_word(k_bytes) else { continue };
         let mask = match aes_decrypt(cipher, iv, k_raw, car_key) {
             Ok(v) => v,
             Err(_) => continue,
@@ -401,7 +413,7 @@ fn resolve_salt(sidecar: &HashMap<String, Vec<u8>>, candidates: &[String]) -> Op
         if !sidecar.contains_key(&ki) || !sidecar.contains_key(&kx) || !sidecar.contains_key(&kd) {
             continue;
         }
-        let k_raw = u32::from_le_bytes(sidecar[k][..4].try_into().ok()?);
+        let Some(k_raw) = key_word(&sidecar[k]) else { continue };
         let iv = &sidecar[&ki];
         let cipher = &sidecar[&kx];
         let d_blob = &sidecar[&kd];
@@ -436,9 +448,7 @@ fn resolve_salt(sidecar: &HashMap<String, Vec<u8>>, candidates: &[String]) -> Op
     for salt in candidates {
         let mut ok = 0usize;
         for name in &ver_names {
-            let k_raw = u32::from_le_bytes(
-                sidecar[&format!("ver.{name}.k")][..4].try_into().unwrap_or([0; 4]),
-            );
+            let Some(k_raw) = key_word(&sidecar[&format!("ver.{name}.k")]) else { break };
             match aes_decrypt(
                 &sidecar[&format!("ver.{name}.x")],
                 &sidecar[&format!("ver.{name}.i")],
@@ -487,78 +497,78 @@ fn parse_kn5_body(buf: &[u8]) -> Result<Kn5Body> {
         bail!("not a KN5 body");
     }
     let mut pos = 6usize;
-    let version = ri32(buf, &mut pos);
+    let version = ri32(buf, &mut pos)?;
     if version > 5 { pos += 4; }
 
     let tex_section_start = pos;
-    let tex_count = ri32(buf, &mut pos) as usize;
-    let mut textures = Vec::with_capacity(tex_count);
+    let tex_count = count(buf, &mut pos)?;
+    let mut textures = Vec::new();
     for _ in 0..tex_count {
-        let active = ri32(buf, &mut pos);
+        let active = ri32(buf, &mut pos)?;
         if active == 0 {
             textures.push(TexEntry { active, name: String::new(), body_offset: 0, body_length: 0 });
             continue;
         }
         let name = rstring(buf, &mut pos)?;
-        let body_length = ru32(buf, &mut pos) as usize;
+        let body_length = ru32(buf, &mut pos)? as usize;
         let body_offset = pos;
-        pos += body_length;
+        skip(buf, &mut pos, body_length)?;
         textures.push(TexEntry { active, name, body_offset, body_length });
     }
     let tex_section_end = pos;
 
-    let mat_count = ri32(buf, &mut pos) as usize;
+    let mat_count = count(buf, &mut pos)?;
     for _ in 0..mat_count {
-        skip_string(buf, &mut pos);
-        skip_string(buf, &mut pos);
-        pos += 6;
-        let prop_count = ri32(buf, &mut pos) as usize;
-        for _ in 0..prop_count { skip_string(buf, &mut pos); pos += 40; }
-        let map_count = ri32(buf, &mut pos) as usize;
-        for _ in 0..map_count { skip_string(buf, &mut pos); pos += 4; skip_string(buf, &mut pos); }
+        skip_string(buf, &mut pos)?;
+        skip_string(buf, &mut pos)?;
+        skip(buf, &mut pos, 6)?;
+        for _ in 0..count(buf, &mut pos)? { skip_string(buf, &mut pos)?; skip(buf, &mut pos, 40)?; }
+        for _ in 0..count(buf, &mut pos)? { skip_string(buf, &mut pos)?; skip(buf, &mut pos, 4)?; skip_string(buf, &mut pos)?; }
     }
 
     let mut meshes = Vec::new();
-    read_node(buf, &mut pos, &mut meshes)?;
+    read_node(buf, &mut pos, &mut meshes, 0)?;
     let body_end = pos;
 
     Ok(Kn5Body { tex_section_start, tex_section_end, body_end, textures, meshes })
 }
 
-fn read_node(buf: &[u8], pos: &mut usize, meshes: &mut Vec<MeshEntry>) -> Result<()> {
-    let class = ri32(buf, pos);
+fn read_node(buf: &[u8], pos: &mut usize, meshes: &mut Vec<MeshEntry>, depth: usize) -> Result<()> {
+    if depth > super::kn5::MAX_DEPTH {
+        bail!("nodes nested too deep");
+    }
+    let class = ri32(buf, pos)?;
     let name = rstring(buf, pos)?;
-    let child_count = ri32(buf, pos) as usize;
-    *pos += 1; // active
+    let child_count = count(buf, pos)?;
+    skip(buf, pos, 1)?; // active
     match class {
         0 => {}
-        1 => { *pos += 64; }
+        1 => skip(buf, pos, 64)?,
         2 => {
-            *pos += 3;
-            let vert_count = ru32(buf, pos) as usize;
+            skip(buf, pos, 3)?;
+            let vert_count = ru32(buf, pos)? as usize;
             let vertex_buffer_offset = *pos;
-            *pos += vert_count * 44;
-            let idx_count = ru32(buf, pos) as usize;
+            skip(buf, pos, vert_count * 44)?;
+            let idx_count = ru32(buf, pos)? as usize;
             meshes.push(MeshEntry { name, vertex_buffer_offset, vertex_count: vert_count, stride: 44, index_offset: *pos, index_count: idx_count });
-            *pos += idx_count * 2;
-            *pos += 4 + 4 + 4 + 4 + 12 + 4 + 1;
+            skip(buf, pos, idx_count * 2)?;
+            skip(buf, pos, 4 + 4 + 4 + 4 + 12 + 4 + 1)?;
         }
         3 => {
-            *pos += 3;
-            let bone_count = ru32(buf, pos) as usize;
-            for _ in 0..bone_count { skip_string(buf, pos); *pos += 64; }
-            let vert_count = ru32(buf, pos) as usize;
+            skip(buf, pos, 3)?;
+            for _ in 0..count(buf, pos)? { skip_string(buf, pos)?; skip(buf, pos, 64)?; }
+            let vert_count = ru32(buf, pos)? as usize;
             let vertex_buffer_offset = *pos;
-            *pos += vert_count * 76;
-            let idx_count = ru32(buf, pos) as usize;
+            skip(buf, pos, vert_count * 76)?;
+            let idx_count = ru32(buf, pos)? as usize;
             meshes.push(MeshEntry { name, vertex_buffer_offset, vertex_count: vert_count, stride: 76, index_offset: *pos, index_count: idx_count });
-            *pos += idx_count * 2;
-            *pos += 4 + 4 + 8;
+            skip(buf, pos, idx_count * 2)?;
+            skip(buf, pos, 4 + 4 + 8)?;
         }
         _ => bail!("unknown node class {class} at 0x{:X}", *pos - 4),
     }
     for _ in 0..child_count {
-        read_node(buf, pos, meshes)?;
+        read_node(buf, pos, meshes, depth + 1)?;
     }
     Ok(())
 }
@@ -709,22 +719,24 @@ fn inv_f(b: &mut [u8], o: usize) {
 
 // ── binary helpers ───────────────────────────────────────────────────
 
-fn ri32(b: &[u8], p: &mut usize) -> i32 {
-    let v = i32::from_le_bytes(b[*p..*p + 4].try_into().unwrap());
-    *p += 4; v
+/// The next `n` bytes; an error when the body ends before them.
+fn take<'a>(b: &'a [u8], p: &mut usize, n: usize) -> Result<&'a [u8]> {
+    let s = b.get(*p..*p + n).ok_or_else(|| anyhow::anyhow!("KN5 body truncated at 0x{p:X} (+{n})"))?;
+    *p += n;
+    Ok(s)
 }
-fn ru32(b: &[u8], p: &mut usize) -> u32 {
-    let v = u32::from_le_bytes(b[*p..*p + 4].try_into().unwrap());
-    *p += 4; v
-}
+fn skip(b: &[u8], p: &mut usize, n: usize) -> Result<()> { take(b, p, n).map(|_| ()) }
+fn ri32(b: &[u8], p: &mut usize) -> Result<i32> { Ok(i32::from_le_bytes(take(b, p, 4)?.try_into().unwrap())) }
+fn ru32(b: &[u8], p: &mut usize) -> Result<u32> { Ok(u32::from_le_bytes(take(b, p, 4)?.try_into().unwrap())) }
+/// An element count (negative = none, as `kn5::parse` reads it).
+fn count(b: &[u8], p: &mut usize) -> Result<usize> { Ok(ri32(b, p)?.max(0) as usize) }
 fn rstring(b: &[u8], p: &mut usize) -> Result<String> {
-    let n = ru32(b, p) as usize;
-    let s = std::str::from_utf8(&b[*p..*p + n])?.to_string();
-    *p += n; Ok(s)
+    let n = ru32(b, p)? as usize;
+    Ok(std::str::from_utf8(take(b, p, n)?)?.to_string())
 }
-fn skip_string(b: &[u8], p: &mut usize) {
-    let n = u32::from_le_bytes(b[*p..*p + 4].try_into().unwrap()) as usize;
-    *p += 4 + n;
+fn skip_string(b: &[u8], p: &mut usize) -> Result<()> {
+    let n = ru32(b, p)? as usize;
+    skip(b, p, n)
 }
 fn wi32(w: &mut Cursor<Vec<u8>>, v: i32) { w.write_all(&v.to_le_bytes()).unwrap(); }
 fn wu32(w: &mut Cursor<Vec<u8>>, v: u32) { w.write_all(&v.to_le_bytes()).unwrap(); }
@@ -1094,3 +1106,39 @@ static KEYS: &[(u32, [u8; 32])] = &[
     (0xFE60A4CF, [0xE9,0x2D,0x77,0x2D,0x42,0xD4,0x76,0x14,0x46,0xD8,0x75,0x3E,0x42,0x92,0xA3,0xE6,0x08,0xBD,0xA0,0x18,0x32,0x93,0x0E,0xE8,0x90,0x0F,0xF5,0x05,0x5F,0x89,0x88,0x4E]),
     (0xFEEDD8B4, [0x80,0xE1,0x38,0x67,0x98,0x89,0xC9,0xC0,0x10,0xCC,0x71,0x30,0xD5,0x06,0xE5,0x0A,0xF4,0x1B,0xC1,0x83,0x7A,0xDA,0xBF,0x72,0xC8,0x90,0x08,0xEA,0xE8,0x29,0xD2,0xF7]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Body + sidecar entries + tail, cut and damaged: errors, never a panic.
+    #[test]
+    fn damaged_envelopes_are_errors() {
+        let mut body = b"sc6969".to_vec();
+        for v in [5i32, -1, 1] {
+            body.extend(v.to_le_bytes());
+        }
+        body.extend([0u8; 35]); // the material, an empty root node
+        let mut b = body.clone();
+        for (n, d) in [("tex.a.k", &[1u8, 2][..]), ("tex.a.i", &[3]), ("tex.a.x", &[0; 16]), ("tex.a.d", &[0; 4]), ("ver.m.k", &[1]), ("ver.m.i", &[]), ("ver.m.x", &[])] {
+            b.extend((n.len() as u32).to_le_bytes());
+            b.extend(n.as_bytes());
+            b.extend((d.len() as u32).to_le_bytes());
+            b.extend(d);
+        }
+        let end = b.len() as u32;
+        for off in [body.len() as u32, 0, 3, end, end + 1, u32::MAX] {
+            for ver in [1u32, 3] {
+                let mut f = b.clone();
+                f.extend(MAGIC);
+                f.extend(off.to_le_bytes());
+                f.extend(ver.to_le_bytes());
+                // (starting at its end = nothing encrypted: the body as it is)
+                assert!(off == end || decrypt(&f, &["a".into()], None).is_err(), "offset {off}");
+            }
+        }
+        for n in 0..body.len() {
+            assert!(parse_kn5_body(&body[..n]).is_err());
+        }
+    }
+}

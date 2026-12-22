@@ -764,20 +764,29 @@ pub(crate) fn free_bytes(_: &Path) -> Option<u64> {
 }
 
 /// The generated donor's folder: ACECONV_DONOR_DIR, else
-/// %LOCALAPPDATA%\aceconv\donor when that drive has room (~150 MB
-/// written, 2 GB free required).
+/// %LOCALAPPDATA%\aceconv\donor.
 pub fn cache_dir() -> Result<PathBuf> {
     if let Some(d) = std::env::var_os("ACECONV_DONOR_DIR") {
         return Ok(PathBuf::from(d));
     }
-    let d = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow!("LOCALAPPDATA is not set; set ACECONV_DONOR_DIR"))?)
-        .join("aceconv").join("donor");
-    if let Some(free) = free_bytes(&d) {
-        if free < 2 << 30 {
-            bail!("only {} MB free for the generated donor at {}; set ACECONV_DONOR_DIR to a folder on a roomier drive", free >> 20, d.display());
-        }
+    Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow!("LOCALAPPDATA is not set; set ACECONV_DONOR_DIR"))?)
+        .join("aceconv").join("donor"))
+}
+
+/// Held while a generated cache folder is built and swapped in, so a second
+/// conversion started at the same time waits and then finds it done, instead
+/// of building its own and replacing the folder the first one is reading.
+/// The system releases it when the process ends, however it ends.
+pub(crate) fn build_lock(dir: &Path) -> Result<std::fs::File> {
+    let mut n = dir.file_name().unwrap_or_default().to_os_string();
+    n.push(".lock");
+    let p = dir.with_file_name(n);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
     }
-    Ok(d)
+    let f = std::fs::File::options().create(true).truncate(false).write(true).open(&p).with_context(|| format!("open {}", p.display()))?;
+    f.lock().with_context(|| format!("lock {}", p.display()))?;
+    Ok(f)
 }
 
 /// (donor zip, refmats dir), generating the donor from `content` on first
@@ -786,17 +795,27 @@ pub fn ensure(content: &Path) -> Result<(PathBuf, PathBuf)> {
     let dir = cache_dir()?;
     let want = stamp(content)?;
     let zp = dir.join(DONOR_ZIP);
-    let fresh = std::fs::read_to_string(dir.join("stamp.txt")).map(|s| s == want).unwrap_or(false)
+    let fresh = || std::fs::read_to_string(dir.join("stamp.txt")).map(|s| s == want).unwrap_or(false)
         && zp.is_file() && dir.join("refmats").join("simple_refmat.material").is_file();
-    if !fresh {
+    let _lock = if fresh() { None } else { Some(build_lock(&dir)?) };
+    if !fresh() {
+        // ~150 MB are written; a donor already there needs no room
+        if let Some(free) = free_bytes(&dir).filter(|_| std::env::var_os("ACECONV_DONOR_DIR").is_none()) {
+            if free < 2 << 30 {
+                bail!("only {} MB free for the generated donor at {}; set ACECONV_DONOR_DIR to a folder on a roomier drive", free >> 20, dir.display());
+            }
+        }
         eprintln!("building the donor car from {} -> {}", content.display(), dir.display());
-        // build beside the target, then swap in (another process may race us)
+        // build beside the target, then swap in
         let parent = dir.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(parent)?;
         let tmp = parent.join(format!("donor.tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp)?;
-        make(content, &tmp)?;
+        if let Err(e) = make(content, &tmp) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
         let _ = std::fs::remove_dir_all(&dir);
         if std::fs::rename(&tmp, &dir).is_err() {
             let _ = std::fs::remove_dir_all(&tmp);

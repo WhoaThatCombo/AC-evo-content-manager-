@@ -342,6 +342,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     std::fs::create_dir_all(out.join("containers"))?;
     std::fs::create_dir_all(out.join("ui"))?;
     let (display, layout_names) = names(&scan);
+    let display = Some(crate::ids::display_name(&display)).filter(|n| !n.is_empty()).unwrap_or_else(|| scan.folder.clone());
     // the name keys the container rows (f10): never one another track has
     // (an AC1 Kunos track is named like its EVO twin, "Brands Hatch")
     let table: Option<Msg> = pkg.as_ref().and_then(|p| p.find("system\\tracks.table").and_then(|e| p.read(e).ok())).and_then(|b| Msg::parse(&b).ok());
@@ -385,7 +386,9 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     // the dynamic-track frame, shared by every layout (one per .track)
     let frame = super::gameplay::frame(&scan, &kinds);
     let mut presets = 0usize;
-    // the first layout's ground, kept for the vegetation stage
+    // the ground of every layout, kept for the vegetation stage: plants and
+    // the grass carpet are placed once and must keep off each layout's road
+    // (over half of cash_auroracryopticon's road is not in its first layout)
     let mut ground0: Option<Ground> = None;
     for (li, l) in scan.layouts.iter().enumerate() {
         let g = Ground::build(&scan, li, track_flags.clone());
@@ -453,7 +456,8 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
         report.push(format!("  layout {:?}: ground {} tris, grid {}, pits {}, hotlap {}, gates {}", l.name, g.triangle_count(),
             work.last().unwrap().spawns.grid.len(), work.last().unwrap().spawns.pits.len(), work.last().unwrap().spawns.hotlap.len(), work.last().unwrap().spawns.gates.len()));
         if li == 0 {
-            ground0 = Some(g);
+            let more = scan.meshes.iter().any(|m| m.layouts & 1 == 0 && matches!(m.role, Role::Physics { .. }));
+            ground0 = Some(if more { Ground::build_of(&scan, scan.all_layouts(), track_flags.clone()) } else { g });
         }
     }
     // two AC1 layout folders may slug to the same stem
@@ -514,6 +518,9 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     let mut b = SceneBuilder::new(&id);
     let all = scan.all_layouts();
     let mut used_surfaces: BTreeSet<usize> = BTreeSet::new();
+    // a surface another layout defines differently is an entry of its own
+    let fac = surfaces::factory(pkg.as_ref());
+    let mut defs = surfaces::PerLayout::default();
     for w in &mo.meshes {
         let mut e = meshes::entity(w, &scan);
         if looks.variants.get(w.variant as usize).and_then(|x| x.start_light).is_some() {
@@ -528,7 +535,11 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
         } else {
             for (li, lw) in work.iter().enumerate() {
                 if w.layouts & (1 << li) != 0 {
-                    b.add(Some(&format!("layout_{}", lw.stem)), e.clone());
+                    let mut e = e.clone();
+                    if let GroupRole::Drawn(s) | GroupRole::Collider(s) = w.role {
+                        e.actor.1.set_str(2, &defs.id(&scan, s, li, &fac));
+                    }
+                    b.add(Some(&format!("layout_{}", lw.stem)), e);
                 }
             }
         }
@@ -590,8 +601,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     let mut e = Entity::new("track_info", "Track Info", 111, info);
     e.distance_override = Some(100000.0);
     b.add(None, e);
-    let fac = surfaces::factory(pkg.as_ref());
-    let conv: Vec<surfaces::Converted> = used_surfaces.iter().map(|&s| surfaces::convert(&scan.surfaces[s], &fac)).collect();
+    let conv = defs.entries();
     b.add(None, Entity::new("surfaces", "Surface Def", 109, surfaces::actor_data(&conv)));
     let ground_min = work.iter().map(|w| w.ground_min).fold(f32::INFINITY, f32::min);
     let mut gs = Msg::default();

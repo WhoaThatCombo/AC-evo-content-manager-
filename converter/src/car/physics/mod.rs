@@ -97,6 +97,8 @@ pub struct Derived {
     pub default_compound: usize,
     pub brake_torque: f64,
     pub front_bias: f64,
+    /// an electronic brake balance sets the front share (ctrl_ebb.ini / [EBB])
+    pub ebb: bool,
     /// sum of wing CL x area (positive = downforce) and CD x area, m^2
     pub cl_area: f64,
     pub cd_area: f64,
@@ -104,6 +106,8 @@ pub struct Derived {
     pub collar: [f64; 2],
     pub bump_up: [f64; 2],
     pub bump_dn: [f64; 2],
+    /// the corner stops' Force at their 0.01 m Reference (N)
+    pub bump_force: [f64; 2],
     pub sag: [f64; 2],
     pub rest_x: [f64; 2],
     /// the static alignment per axle (align.rs): the setup's camber / toe

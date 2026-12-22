@@ -507,6 +507,80 @@ fn design_slot(slot: &str, material: &str, pickers: bool, oems: &[String]) -> Ms
     s
 }
 
+/// The material of a livery whose default twin a later stage changed after
+/// `materials::build` (lights::write's function masks and lamp colours,
+/// leds::write's LEDs, the interior windscreen's own template): the finished
+/// default `done` with only what differs between the two plain builds,
+/// `plain` (default) and `skin`, carried over. Written from the plain build,
+/// a skin that shipped any texture of a lamp's material switched the lamp
+/// off (ks_mazda_miata: a per-skin metal_detail.dds, no headlamps on 19 of
+/// its 20 liveries).
+fn restyle(done: &Msg, plain: &Msg, skin: &Msg) -> Msg {
+    use crate::io::material::{get_slot, set_slot};
+    let mut out = done.clone();
+    // another shader (a lens AC1 draws opaque in one skin only): the props
+    // and slots do not match up
+    if plain.str(1) != skin.str(1) {
+        return out;
+    }
+    let entries = |m: &Msg, num: u32| -> Vec<(String, Msg)> {
+        m.subs(num).into_iter().filter_map(|s| Some((s.str(1)?, s))).collect()
+    };
+    let find = |v: &[(String, Msg)], n: &str| v.iter().find(|x| x.0 == n).map(|x| x.1.encode());
+    let (pp, dp) = (entries(plain, 4), entries(done, 4));
+    for (n, s) in entries(skin, 4) {
+        let was = find(&pp, &n);
+        if was.as_deref() != Some(&s.encode()[..]) && was.is_some() && was == find(&dp, &n) {
+            if let Some(i) = out.idx(4).into_iter().find(|&i| match &out.fields[i].val {
+                Val::Bytes(b) => Msg::parse(b).ok().and_then(|x| x.str(1)).as_deref() == Some(n.as_str()),
+                Val::Msg(x) => x.str(1).as_deref() == Some(n.as_str()),
+                _ => false,
+            }) {
+                out.fields[i].val = Val::Msg(s);
+            }
+        }
+    }
+    let ds: Vec<String> = entries(done, 5).into_iter().map(|x| x.0).collect();
+    for (n, _) in entries(skin, 5) {
+        let (a, b) = (get_slot(plain, &n), get_slot(skin, &n));
+        if a == b {
+            continue;
+        }
+        let to = b.unwrap_or_default();
+        for slot in &ds {
+            // the same slot, or one the stage pointed at the same map (an
+            // LED's emissive)
+            let now = get_slot(done, slot);
+            if now == a && (*slot == n || (a.is_some() && get_slot(plain, slot) != a)) {
+                set_slot(&mut out, slot, &to);
+            }
+        }
+    }
+    materials::sync_blend(&mut out);
+    out
+}
+
+/// Replace the paths `map` names (ignoring case) anywhere in `m`.
+fn repath(m: &mut Msg, map: &[(String, String)]) {
+    for f in m.fields.iter_mut() {
+        match &mut f.val {
+            Val::Msg(x) => repath(x, map),
+            Val::Bytes(b) => {
+                if let Some((_, to)) = map.iter().find(|(from, _)| b.eq_ignore_ascii_case(from.as_bytes())) {
+                    *b = to.as_bytes().to_vec();
+                } else if let Some(mut x) = Some(&*b).filter(|b| !b.is_empty() && !b.starts_with(b"content")).and_then(|b| Msg::parse(b).ok()) {
+                    let before = x.encode();
+                    repath(&mut x, map);
+                    if x.encode() != before {
+                        f.val = Val::Msg(x);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub struct Section<'a> {
     pub name: &'a str,
     pub kind: Kind,
@@ -520,11 +594,12 @@ pub struct Out {
     pub liveries: usize,
 }
 
-/// Write the liveries. `sections`: what the body / wheel stages wrote;
+/// Write the liveries. `sections`: what the body stage wrote, `rims`
+/// the rim design's materials (`Wheels::rim_mats`);
 /// `paint_tmpl`: the donor's layered paint material (before the body stage
 /// replaced it).
 #[allow(clippy::too_many_arguments)]
-pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: &[Section], tex: &mut Tex, t: &Templates, paint_tmpl: Option<Msg>, fin: &Finishes) -> Result<Out> {
+pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: &[Section], rims: &[(String, usize, materials::RimSlot)], tex: &mut Tex, t: &Templates, paint_tmpl: Option<Msg>, fin: &Finishes) -> Result<Out> {
     let base = ident.base();
     let (id, stem) = (ident.id.as_str(), ident.stem.as_str());
     let mut notes = Vec::new();
@@ -553,6 +628,8 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
     let paint_samples = paint_secs.first().map(|ps| surface_samples(k, ps.material)).unwrap_or_default();
     let skinnable: Vec<&Section> = sections.iter().filter(|s| s.kind != Kind::Mirror && !s.path.contains("common_assets")).collect();
     let default = skins.first();
+    // (livery index, default rim material -> the livery's own)
+    let mut rim_liveries: Vec<(usize, Vec<(String, String)>)> = Vec::new();
     let mut visuals: Vec<String> = Vec::new();
     let mut colours: Vec<String> = Vec::new();
     let n_liv = skins.len().max(1);
@@ -586,10 +663,41 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
             let sk = skin.unwrap();
             let d = fin.of(Some(&sk.folder), s.material);
             let inp = MatIn { kind: s.kind, m, interior: s.interior, skin: Some((sk.folder.as_str(), sk.dir.clone())), finish: d.finish, metallic: d.metallic };
-            let mm = materials::build(files, tex, t, &inp);
+            let mut mm = materials::build(files, tex, t, &inp);
+            // what the later stages made of the default livery's material
+            // (lamp masks and colours, LEDs, the windscreen) stays
+            if let (Some(d), Some(done)) = (default, files.get(s.path).and_then(|b| Msg::parse(b).ok())) {
+                let f = fin.of(Some(&d.folder), s.material);
+                let inp = MatIn { kind: s.kind, m, interior: s.interior, skin: Some((d.folder.as_str(), d.dir.clone())), finish: f.finish, metallic: f.metallic };
+                let plain = materials::build(files, tex, t, &inp);
+                if plain.encode() != done.encode() {
+                    mm = restyle(&done, &plain, &mm);
+                }
+            }
             let p = format!("{base}\\skins\\{}\\{}.material", materials::slug(&sk.folder), s.name);
             files.put(&p, mm.encode());
             slots.push((s.name.to_string(), p, s.kind == Kind::Paint));
+        }
+        // rims the livery paints its own way (77 of the 399 fleet cars:
+        // ks_toyota_supra_mkiv_tuned's 10 of 13)
+        if let (Some(sk), Some(d)) = (skin.filter(|_| li > 0), default) {
+            let mut map = Vec::new();
+            for (path, mi, slot) in rims {
+                let m = &k.materials[*mi];
+                if signature(m, sk, tex, &mut sig_cache) == signature(m, d, tex, &mut sig_cache) {
+                    continue;
+                }
+                let mm = materials::build_rim(files, tex, t, m, Some((sk.folder.as_str(), sk.dir.clone())), *slot).encode();
+                if files.get(path) == Some(&mm) {
+                    continue;
+                }
+                let p = format!("{base}\\skins\\{}\\rims\\{}.material", materials::slug(&sk.folder), slot.batch());
+                files.put(&p, mm);
+                map.push((path.clone(), p));
+            }
+            if !map.is_empty() {
+                rim_liveries.push((i, map));
+            }
         }
         // paint first: the visual preset's first state carries the colour
         slots.sort_by_key(|x| !x.2);
@@ -833,6 +941,39 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
         }
         files.put(&p, f.encode());
     }
+    // the liveries with rims of their own: a rim design each on the same
+    // rim meshes, named by the livery's visual and final state. Stock does
+    // the same (ks_mazda_mx5_na's rim_mx5na_1_6jx14.rimmesh lists two rim
+    // designs, the black one on skins\\rim_14_alloy_fl_black materials)
+    if let Some(d) = files.find_ci(&rimdesign).filter(|_| !rim_liveries.is_empty()).and_then(|p| files.get(&p)).and_then(|b| Msg::parse(b).ok()) {
+        let mut designs = Vec::new();
+        for (i, map) in &rim_liveries {
+            let p = format!("{base}\\skins\\rimdesign_{stem}_{i}_livery.design");
+            let mut map = map.clone();
+            let mut d = d.clone();
+            d.set_str(2, &format!("{stem} rim design {i}"));
+            repath(&mut d, &map);
+            files.put(&p, d.encode());
+            let name = skins.get(i - 1).map_or("", |s| s.display.as_str());
+            loc.push((format!("{stem}_rim_design_{i}"), name.to_string()));
+            map.push((rimdesign.clone(), p.clone()));
+            designs.push(p);
+            for f in [format!("{base}\\presets\\preset_{stem}_visual_{i}.visualcarpreset"), format!("{base}\\presets\\{id}_preset_{stem}_mech_1_preset_{stem}_visual_{i}.carfinalstate")] {
+                let mut m = read(files, &f)?;
+                repath(&mut m, &map);
+                files.put(&f, m.encode());
+            }
+        }
+        for p in files.under(&format!("{base}\\skins")).into_iter().filter(|p| p.to_lowercase().ends_with(".rimmesh")) {
+            let mut m = read(files, &p)?;
+            let at = m.fields.iter().rposition(|f| f.num <= 10).map_or(0, |x| x + 1);
+            for (j, d) in designs.iter().enumerate() {
+                m.fields.insert(at + j, crate::io::pb::Field { num: 10, val: bytes(d) });
+            }
+            files.put(&p, m.encode());
+        }
+        notes.push(format!("skins: {} liveries with rims of their own", rim_liveries.len()));
+    }
     // localisation
     let lp = format!("{base}\\uiresources\\localization\\en.cars.loc");
     if let Some(key) = files.find_ci(&lp) {
@@ -909,6 +1050,51 @@ mod tests {
             println!("{folder}: main {} shine {:?}", m.name, ac1_shine(&tex, m, &surface_samples(&k, main), None));
         }
         Some((car.skins.iter().map(|s| (s.clone(), f.of(Some(s), main))).collect(), f.notes))
+    }
+
+    #[test]
+    fn repath_reaches_nested_paths() {
+        let st = ml_state("content\\a\\EXT_RIM.material", None);
+        let mut e = Msg::default();
+        e.set_str(1, "RIM");
+        e.push(2, Val::Bytes(st.encode()));
+        let mut m = Msg::default();
+        m.push(20, Val::Bytes(e.encode()));
+        repath(&mut m, &[("content\\A\\EXT_RIM.material".into(), "content\\b.material".into())]);
+        let m = Msg::parse(&m.encode()).unwrap();
+        let e = m.sub(20).unwrap();
+        assert_eq!(e.str(1).as_deref(), Some("RIM"));
+        assert_eq!(e.sub(2).unwrap().str(1).as_deref(), Some("content\\b.material"));
+    }
+
+    /// A livery keeps what the lamp / LED stages did to the default material
+    /// and takes only its own textures and values.
+    #[test]
+    fn restyle_keeps_the_stage_work() {
+        use crate::io::material::{get_prop, get_slot, set_prop, set_slot};
+        let mut plain = Msg::default();
+        plain.set_str(1, "VehicleLight");
+        set_slot(&mut plain, "Base_BaseColorMap", "a.texture");
+        set_slot(&mut plain, "FunctionMask1", "");
+        set_slot(&mut plain, "Base_EmissiveMap", "");
+        set_prop(&mut plain, "LowBeamColor", &[1.0, 1.0, 1.0, 0.0]);
+        set_prop(&mut plain, "Base_Roughness", &[0.5]);
+        let mut done = plain.clone();
+        set_slot(&mut done, "FunctionMask1", "mask.texture");
+        set_slot(&mut done, "Base_EmissiveMap", "a.texture");
+        set_prop(&mut done, "LowBeamColor", &[1.0, 0.7, 0.4, 0.0]);
+        // only an unused texture differs: the plain builds are the same
+        assert_eq!(restyle(&done, &plain, &plain).encode(), done.encode());
+        let mut skin = plain.clone();
+        set_slot(&mut skin, "Base_BaseColorMap", "b.texture");
+        set_prop(&mut skin, "Base_Roughness", &[0.2]);
+        set_prop(&mut skin, "LowBeamColor", &[0.5, 0.5, 0.5, 0.0]);
+        let r = restyle(&done, &plain, &skin);
+        assert_eq!(get_slot(&r, "Base_BaseColorMap").as_deref(), Some("b.texture"));
+        assert_eq!(get_slot(&r, "Base_EmissiveMap").as_deref(), Some("b.texture"));
+        assert_eq!(get_slot(&r, "FunctionMask1").as_deref(), Some("mask.texture"));
+        assert_eq!(get_prop(&r, "Base_Roughness", 1).unwrap(), vec![0.2]);
+        assert_eq!(get_prop(&r, "LowBeamColor", 4).unwrap()[1], 0.7);
     }
 
     #[test]

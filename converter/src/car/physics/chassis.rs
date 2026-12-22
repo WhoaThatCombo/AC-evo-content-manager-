@@ -82,7 +82,8 @@
 
 use anyhow::Result;
 
-use super::pbx::{self, at, f};
+use super::ctrl;
+use super::pbx::{self, at, f, i};
 use super::{ac1_v3, Ctx, KG_PER_LITRE};
 use crate::ac1::ini::Ini;
 use crate::io::pb::{Msg, Val};
@@ -216,21 +217,45 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
     let base = c.base.clone();
     c.d.brake_temps = temps.is_some();
     let mut curves: Vec<(String, Vec<u8>)> = Vec::new();
+    // AC1's electronic brake balance: ctrl_ebb.ini's output is the front
+    // share every step in place of FRONT_SHARE (54 fleet cars), an [EBB]
+    // section the front axle's load share x a multiplier of 1.1 or more.
+    // EVO's (20261209 FUN_142535110): ebbMode 2 takes the controller's
+    // output, 1 the load share. The controller goes in controllersEbb (16),
+    // the list the game copies the selected one from (stock ks_ferrari_296_gtb:
+    // mode 2, one entry); its single controllerEbb (8) is never loaded.
+    let ebb = ctrl::read_unknown_at_0(c, "ctrl_ebb.ini", "EBB").filter(|s| !s.is_empty());
+    let ebb_msg = ebb.as_ref().map(|s| ctrl::message(s, &format!("{base}\\data\\ctrl_ebb_controller")));
+    c.d.ebb = ebb.is_some() || bi.has("EBB");
+    // steer_brake_controller.ini (torque vectoring: + N m on the right rear
+    // brake, - on the left, both games) -> steerBrakeController (9)
+    let steer_brake = ctrl::read_unknown_at_0(c, "steer_brake_controller.ini", "steer brake").filter(|s| !s.is_empty());
+    let steer_msg = steer_brake.as_ref().map(|s| ctrl::message(s, &format!("{base}\\data\\steer_brake_controller")));
     let b = at(&mut c.cd, &[5])?;
     f(b, 1, torque);
     f(b, 2, bias);
     f(b, 3, handbrake);
     pbx::b(b, 4, bi.num("DATA", "COCKPIT_ADJUSTABLE").unwrap_or(0.0) > 0.0);
     f(b, 5, bi.num("DATA", "ADJUST_STEP").filter(|v| *v > 0.0).unwrap_or(0.5));
-    // no electronic brake balance carried (AC1 [EBB] / ctrl_ebb.ini: none
-    // in the fleet): empty controllers, EBB off
     for n in [8u32, 9, 14] {
         b.set(n, Val::Msg(Msg::default()));
     }
-    b.remove(16);
-    b.remove(10);
-    b.remove(11);
-    b.remove(15);
+    for n in [10u32, 11, 15, 16] {
+        b.remove(n);
+    }
+    if let Some((m, files)) = ebb_msg {
+        i(b, 10, 2);
+        b.push(16, Val::Msg(m));
+        curves.extend(files);
+    } else if bi.has("EBB") {
+        i(b, 10, 1);
+        f(b, 11, bi.num("EBB", "FRONT_SHARE_MULTIPLIER").unwrap_or(0.0).max(1.1));
+        f(b, 15, 10.0);
+    }
+    if let Some((m, files)) = steer_msg {
+        b.set(9, Val::Msg(m));
+        curves.extend(files);
+    }
     // discs: inline records only (no shared .brakes compound files)
     for n in [6u32, 7, 12, 13] {
         b.remove(n);
@@ -245,6 +270,7 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
             b.set(6 + k as u32, Val::Msg(disc_record(path.as_deref())));
         }
     }
+    b.fields.sort_by_key(|x| x.num);
     for (p, data) in curves {
         c.put(&p, data);
     }
@@ -252,6 +278,13 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
         let fmt = |p: &Option<Vec<(f64, f64)>>| p.as_ref().map(|p| format!("{} points, {:.2} .. {:.2}", p.len(), p.iter().map(|x| x.1).fold(f64::MAX, f64::min), p.iter().map(|x| x.1).fold(f64::MIN, f64::max))).unwrap_or_else(|| "none".into());
         c.note(format!("physics: brake temperatures (AC1 [TEMPS_xx]): stock road disc record, perf curve front {} / rear {}", fmt(&a[0]), fmt(&a[1])));
     }
+    if let Some(s) = &ebb {
+        c.note(format!("physics: electronic brake balance from ctrl_ebb.ini ({} stages) in place of FRONT_SHARE", s.len()));
+    }
+    if let Some(s) = &steer_brake {
+        c.note(format!("physics: steer brake from steer_brake_controller.ini ({} stages)", s.len()));
+    }
+    rear_steer(c)?;
     let ci = c.ini("car.ini").clone();
     let lock = ci.num("CONTROLS", "STEER_LOCK").filter(|v| *v > 30.0).unwrap_or(450.0);
     let ratio = ci.num("CONTROLS", "STEER_RATIO").filter(|v| v.abs() > 1.0).unwrap_or(14.0);
@@ -264,6 +297,35 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
     f(k, 3, ratio);
     f(k, 4, ci.num("CONTROLS", "LINEAR_STEER_ROD_RATIO").unwrap_or(0.002));
     f(k, 5, ci.num("CONTROLS", "STEER_ASSIST").unwrap_or(1.0));
+    Ok(())
+}
+
+/// AC1's rear-wheel steering (ctrl_4ws.ini: the shift in m of both rear tie
+/// rods) -> SteeringSystemData (CarData 6) controllers, evaluated and
+/// applied alike (EVO 20261209 FUN_14268cb40 hands it to both rear
+/// suspensions' setSteerLengthOffset as the front rack's, unscaled). Same
+/// sign: AC1 ks_mazda_rx7_spirit_r's -0.0008 .. 0.0005 table is stock
+/// ks_mazda_rx7_fd's, and with the arm ahead of the axle a positive shift
+/// turns against the fronts in both (AC1 991, arm +0.26 m; stock RS 6, arm
+/// -0.17 m, negative). Not on a rear axle whose geometry is the template's.
+fn rear_steer(c: &mut Ctx) -> Result<()> {
+    let mut m = Msg::default();
+    let stages = ctrl::read_unknown_at_0(c, "ctrl_4ws.ini", "rear steer").unwrap_or_default();
+    if stages.is_empty() {
+        m.set(1, Val::Msg(Msg::default()));
+    } else if super::setup::steer_arm(&c.src.axles[1].geometry).is_none() || !matches!(c.src.axles[1].kind.as_str(), "DWB" | "STRUT") {
+        c.note("physics: ctrl_4ws.ini on a rear axle without AC1's own steering links: no rear steer");
+        m.set(1, Val::Msg(Msg::default()));
+    } else {
+        let (ctl, files) = ctrl::message(&stages, &format!("{}\\data\\ctrl_4ws_controller", c.base));
+        m.set(1, Val::Msg(ctl));
+        for (p, b) in files {
+            c.put(&p, b);
+        }
+        c.note(format!("physics: rear-wheel steering from ctrl_4ws.ini ({} stages)", stages.len()));
+    }
+    c.cd.set(6, Val::Msg(m));
+    c.cd.fields.sort_by_key(|x| x.num);
     Ok(())
 }
 

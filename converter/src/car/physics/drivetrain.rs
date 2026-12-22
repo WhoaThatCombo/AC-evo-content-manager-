@@ -34,9 +34,9 @@
 //!   clutch carries that controller at half the torque (two wheel clutches
 //!   share the one AC1 centre clutch); without it each clutch gets a preload
 //!   of min(CENTRE_RAMP_TORQUE, CENTRE_MAX_TORQUE) / 2 (OURS).
-//! - ctrl_single_lock.ini (AC1's electronic diff lock): the driven axle's
-//!   lock controller, rear (f5) or front (f8) by type; an AWD car's
-//!   ctrl_awd_center_lock.ini: the FourWD centre lock controller (f7).
+//! - ctrl_single_lock.ini (AC1's electronic diff lock, read on RWD only):
+//!   the rear lock controller (f5); an AWD car's ctrl_awd_center_lock.ini:
+//!   the FourWD centre lock controller (f7).
 //! - For the four-wheel types `differential_data` repeats the rear diff and
 //!   the setup screen edits it (stock R8 V10: setup diff = rear diff).
 //! - Locks are 0..1 on both sides (power = coast = 1 -> Spool); preload N m.
@@ -161,7 +161,10 @@ fn lock3(dt: &Ini, sec: &str, pre: &str, d: Lock) -> Lock {
 /// Every differential the car gets, from drivetrain.ini (+ ctrl files).
 pub fn diffs(c: &mut Ctx, dt: &Ini, trac: &str) -> Diffs {
     let single = lock3(dt, "DIFFERENTIAL", "", [0.0, 0.0, 0.0]);
-    let single_lock = super::ctrl::read(c, "ctrl_single_lock.ini", "diff lock").unwrap_or_default();
+    // AC1 opens ctrl_single_lock.ini on a rear-driven car only
+    // (Drivetrain::initControllers); ks_porsche_cayenne / _macan (AWD2) have
+    // one it never reads
+    let single_lock = if evo_traction(trac) == 0 { super::ctrl::read(c, "ctrl_single_lock.ini", "diff lock").unwrap_or_default() } else { Vec::new() };
     match trac {
         "AWD" | "4WD" => {
             let rear = lock3(dt, "AWD", "REAR_DIFF_", single);
@@ -246,7 +249,7 @@ fn write_drivetrain(c: &mut Ctx, tt: u8, ds: &Diffs) -> Result<()> {
             ce.fields.sort_by_key(|x| x.num);
         }
         w.fields.sort_by_key(|x| x.num);
-        // lock controllers: the donor's are emptied; AC1's single lock goes on the driven axle
+        // lock controllers: the donor's are emptied; AC1's single lock goes on the rear one
         for k in [5u32, 6, 7, 8] {
             d.set(k, Val::Msg(Msg::default()));
         }
@@ -255,7 +258,7 @@ fn write_drivetrain(c: &mut Ctx, tt: u8, ds: &Diffs) -> Result<()> {
         d.remove(45);
         if !ds.single_lock.is_empty() {
             let (m, fl) = super::ctrl::message(&ds.single_lock, &format!("{base}\\data\\ctrl_single_lock_controller"));
-            d.set(if tt == 1 { 8 } else { 5 }, Val::Msg(m));
+            d.set(5, Val::Msg(m));
             files.extend(fl);
         }
         if !ds.centre_lock.is_empty() {
@@ -285,7 +288,7 @@ fn write_drivetrain(c: &mut Ctx, tt: u8, ds: &Diffs) -> Result<()> {
     put_files(c, files);
     if let Some((pre, st)) = &ds.clutches {
         c.note(if st.is_empty() {
-            format!("physics: AWD2 -> AWD, front clutches with {pre:.0} N m each (no ctrl_awd2.ini)")
+            format!("physics: AWD2 -> AWD, front clutches with {pre:.0} N m each (no ctrl_awd2.ini controller to carry)")
         } else {
             format!("physics: AWD2 -> AWD, front clutches driven by ctrl_awd2.ini ({} stages, half torque each)", st.len())
         });

@@ -65,7 +65,9 @@ pub struct Mesh<'a> {
     /// 11 (or 19 when skinned) f32 per vertex, little-endian, unaligned
     pub stride: usize,
     pub vertex_bytes: &'a [u8],
-    pub index_bytes: &'a [u8],
+    /// borrowed from the file, or a copy without the triangles that name a
+    /// vertex the mesh does not have
+    pub index_bytes: std::borrow::Cow<'a, [u8]>,
     pub material_id: i32,
     pub layer: i32,
     pub lod_in: f32,
@@ -200,11 +202,29 @@ pub fn parse(b: &[u8]) -> Result<Kn5<'_>> {
         }
         materials.push(Material { name, shader, blend_mode, alpha_tested, depth_mode, props, textures: tex });
     }
-    let root = node(&mut r).context("kn5 node tree")?;
+    let root = node(&mut r, materials.len(), 0).context("kn5 node tree")?;
     Ok(Kn5 { version, textures, materials, root })
 }
 
-fn node<'a>(r: &mut R<'a>) -> Result<Node<'a>> {
+/// Deepest node nesting accepted (the deepest installed car or track is far
+/// below it): the tree is walked recursively, and a made-up file must not
+/// run the stack out.
+pub const MAX_DEPTH: usize = 256;
+
+/// The triangles whose three vertices exist. A mesh naming a vertex past its
+/// own vertex buffer would be read out of bounds.
+fn sound_triangles(index: &[u8], vertices: usize) -> std::borrow::Cow<'_, [u8]> {
+    let ok = |c: &[u8]| (u16::from_le_bytes([c[0], c[1]]) as usize) < vertices;
+    if index.chunks_exact(2).all(ok) {
+        return index.into();
+    }
+    index.chunks_exact(6).filter(|t| t.chunks_exact(2).all(ok)).flatten().copied().collect::<Vec<u8>>().into()
+}
+
+fn node<'a>(r: &mut R<'a>, materials: usize, depth: usize) -> Result<Node<'a>> {
+    if depth > MAX_DEPTH {
+        bail!("nodes nested deeper than {MAX_DEPTH}");
+    }
     let ty = r.i32()?;
     let name = r.str()?;
     let children = r.i32()?.max(0) as usize;
@@ -226,8 +246,11 @@ fn node<'a>(r: &mut R<'a>) -> Result<Node<'a>> {
             let stride = if ty == 3 { 19 } else { 11 };
             let vertex_bytes = r.take(vertex_count * stride * 4)?;
             let ic = r.i32()?.max(0) as usize;
-            let index_bytes = r.take(ic * 2)?;
+            let index_bytes = sound_triangles(r.take(ic * 2)?, vertex_count);
             let material_id = r.i32()?;
+            if materials > 0 && material_id >= 0 && material_id as usize >= materials {
+                bail!("mesh {name} uses material {material_id} of {materials}");
+            }
             let layer = r.i32()?;
             let lod_in = r.f32()?;
             let lod_out = r.f32()?;
@@ -243,9 +266,10 @@ fn node<'a>(r: &mut R<'a>) -> Result<Node<'a>> {
         }
         _ => NodeKind::Other,
     };
-    let mut kids = Vec::with_capacity(children);
+    // the count is the file's word: room for no more nodes than it can hold
+    let mut kids = Vec::with_capacity(children.min((r.b.len() - r.o) / 13));
     for _ in 0..children {
-        kids.push(node(r)?);
+        kids.push(node(r, materials, depth + 1)?);
     }
     Ok(Node { kind, name, active, children: kids })
 }
@@ -285,4 +309,78 @@ pub fn xform(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
         p[0] * m[1] + p[1] * m[5] + p[2] * m[9] + m[13],
         p[0] * m[2] + p[1] * m[6] + p[2] * m[10] + m[14],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn i(b: &mut Vec<u8>, v: i32) {
+        b.extend(v.to_le_bytes());
+    }
+    fn s(b: &mut Vec<u8>, t: &str) {
+        i(b, t.len() as i32);
+        b.extend(t.as_bytes());
+    }
+    /// version 5, no textures, one material
+    fn head() -> Vec<u8> {
+        let mut b = b"sc6969".to_vec();
+        i(&mut b, 5);
+        i(&mut b, 0);
+        i(&mut b, 1);
+        s(&mut b, "m");
+        s(&mut b, "ksPerPixel");
+        b.extend([0, 0]);
+        for _ in 0..3 {
+            i(&mut b, 0);
+        }
+        b
+    }
+    fn dummy(b: &mut Vec<u8>, kids: i32) {
+        i(b, 1);
+        s(b, "n");
+        i(b, kids);
+        b.push(1);
+        b.extend([0u8; 64]);
+    }
+    fn mesh(b: &mut Vec<u8>, index: &[u16], material: i32) {
+        i(b, 2);
+        s(b, "tri");
+        i(b, 0);
+        b.extend([1, 1, 1, 0]);
+        i(b, 3);
+        b.extend([0u8; 3 * 44]);
+        i(b, index.len() as i32);
+        b.extend(index.iter().flat_map(|x| x.to_le_bytes()));
+        i(b, material);
+        b.extend([0u8; 12 + 16]);
+        b.push(1);
+    }
+
+    #[test]
+    fn made_up_counts_are_errors() {
+        // a child count of 2^31 - 1: an error, not 240 GB asked for up front
+        let mut b = head();
+        dummy(&mut b, i32::MAX);
+        assert!(parse(&b).is_err());
+        // nodes nested past any model: an error, not a stack overflow
+        let mut b = head();
+        for _ in 0..200_000 {
+            dummy(&mut b, 1);
+        }
+        dummy(&mut b, 0);
+        assert!(format!("{:#}", parse(&b).err().unwrap()).contains("nested"));
+    }
+
+    #[test]
+    fn meshes_point_inside_themselves() {
+        let mut b = head();
+        mesh(&mut b, &[0, 1, 2, 0, 1, 7, 2, 1, 0], 0);
+        let k = parse(&b).unwrap();
+        let NodeKind::Mesh(m) = &k.root.kind else { panic!() };
+        assert_eq!((0..m.index_count()).map(|i| m.index(i)).collect::<Vec<_>>(), [0, 1, 2, 2, 1, 0]);
+        let mut b = head();
+        mesh(&mut b, &[0, 1, 2], 4);
+        assert!(parse(&b).is_err(), "material 4 of 1");
+    }
 }

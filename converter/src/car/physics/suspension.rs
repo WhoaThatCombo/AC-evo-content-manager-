@@ -39,11 +39,15 @@
 //!   ks_ferrari_f2004's front 26 mm.
 //!   The body mesh stays on the CoG (`bodyMeshOffset` = GRAPHICS_OFFSET), so
 //!   it sits over the wheels as AC1 shows it.
-//! - Travel (OURS): bump / droop room at rest = AC1's (BUMPSTOP_UP - y,
-//!   BUMPSTOP_DN + y), capped at 0.09 / 0.05 m (stock p90 / p50), at least
-//!   |x| + 1.5 cm (x the coilover's rest travel) so the rest pose is inside
-//!   the stops whether the game measures the ranges from rest or from the
-//!   design position.
+//! - Travel: the ranges are measured from the design position in the
+//!   coilover's own travel (up acts at x > range, down at x < -range: many
+//!   stock ranges are negative), as AC1's stops are, so AC1's go over as
+//!   they are (`stops_of`): in bump whichever it meets first of BUMPSTOP_UP
+//!   and the corner's packer (PACKER_RANGE - ROD_LENGTH; the packer comes
+//!   first on 387 of the fleet's axles, abarth500's front 35 mm against 75).
+//!   OURS: at most 0.09 / 0.05 m of bump / droop from the rest (from the
+//!   design position when the car rests short of it), and the rest itself
+//!   at least STOP_CLEAR inside.
 //! - Alignment (align.rs): AC1's camber / toe at its own rest become the
 //!   setup's targets; the basic data's static camber / toe_out_linear (and
 //!   the setup's) are what gives them at the converted car's rest (the same
@@ -61,7 +65,8 @@
 //!   corner collar is solved for corner + heave spring together.
 //! - CSP's COSMIC (36 fleet cars, both axles) is a free multibody (bodies,
 //!   hinges, coilovers between any two) with no EVO counterpart: it keeps
-//!   the drawn pose and the template's geometry.
+//!   the drawn pose, takes its coilovers' rates at the wheel and gets plain
+//!   wishbones (`source::ac1::PLAIN`).
 
 use anyhow::Result;
 
@@ -72,6 +77,9 @@ use crate::ac1::ini::Ini;
 use crate::io::pb::{Msg, Val};
 use crate::source::{Axle, Geometry};
 
+/// The least travel left at rest before a stop (m): the setup's collars
+/// hold the rest with the springs alone, so it must not sit on a stop.
+const STOP_CLEAR: f64 = 0.005;
 /// Travel caps (OURS): the stock p90 of bumpStopUp Range and the p50 of
 /// bumpStopDown Range (0.09 / 0.045 m). AC1 BUMPSTOP_DN is often a far hard
 /// limit (0.16 m on ks_mazda_miata's rear) that lets the wheel hang into
@@ -90,6 +98,32 @@ fn pts_msg(p: &[[f64; 3]]) -> Msg {
         m.set(k as u32 + 1, pbx::v3(*v));
     }
     m
+}
+
+/// AC1's bump and droop stops in the coilover's travel from design (m, the
+/// droop one positive; infinite = none): a wishbone's BUMPSTOP_UP / DN (0 =
+/// none) and packer, a strut's packer on the strut and stops on the hub
+/// height (never none: 0 stops at design), a live axle's stops only, none on
+/// a multi-link; another TYPE's as the source has them.
+fn stops_of(si: &Ini, sec: &str, ax: &Axle, kin: Option<&Kin>, rack: f64) -> (f64, f64) {
+    let n = |k: &str| si.num(sec, k).unwrap_or(0.0);
+    let some = |v: f64| if v != 0.0 { v } else { f64::INFINITY };
+    let packer = some(n("PACKER_RANGE")) - ax.rod_length;
+    match ax.kind.as_str() {
+        "DWB" => (some(n("BUMPSTOP_UP")).min(packer), some(n("BUMPSTOP_DN"))),
+        "STRUT" => {
+            let at = |y: f64| align::spring_at(kin, y, rack, &mut [0.0; 6]).map_or(y, |v| v.0);
+            (at(n("BUMPSTOP_UP")).min(packer), -at(-n("BUMPSTOP_DN")))
+        }
+        "AXLE" => (some(n("BUMPSTOP_UP")), some(n("BUMPSTOP_DN"))),
+        "ML" => (f64::INFINITY, f64::INFINITY),
+        _ => (ax.bump_stop_up, ax.bump_stop_down),
+    }
+}
+
+/// The coilover's stop ranges from AC1's, at the rest travel `x`.
+fn stop_ranges((up, dn): (f64, f64), x: f64) -> (f64, f64) {
+    (up.min(BUMP_MAX + x.max(0.0)).max(x + STOP_CLEAR), dn.min(DROOP_MAX - x.min(0.0)).max(-x + STOP_CLEAR))
 }
 
 /// AC1's springs of one corner as its rest sees them (suspensions.ini
@@ -177,9 +211,9 @@ pub fn heave_of(si: &Ini, sec: &str, y: f64, rod: f64) -> Option<Heave> {
     Some(Heave {
         k: n("SPRING_RATE"),
         progressive: n("PROGRESSIVE_SPRING_RATE"),
-        up: up.0.max(y + 0.015),
+        up: up.0.max(y + STOP_CLEAR),
         up_force: up.1 * HEAVE_STOP_REF,
-        dn: dn.max(-y + 0.015),
+        dn: dn.max(-y + STOP_CLEAR),
         dn_force: 500000.0 * HEAVE_STOP_REF,
         damp: [b, r, or(n("DAMP_FAST_BUMP"), b), or(n("DAMP_FAST_REBOUND"), r), or(n("DAMP_FAST_BUMPTHRESHOLD"), 0.2), or(n("DAMP_FAST_REBOUNDTHRESHOLD"), 0.2)],
     })
@@ -347,14 +381,19 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             ));
         }
         let x = t;
-        let up = (ax.bump_stop_up - y).clamp(0.01, BUMP_MAX).max(x.abs() + 0.015);
-        let dn = (ax.bump_stop_down + y).clamp(0.01, DROOP_MAX).max(x.abs() + 0.015);
+        let ac1_stops = stops_of(&si, sec, ax, kin.as_ref(), rack);
+        let (up, dn) = stop_ranges(ac1_stops, x);
+        let bump_force = ax.bump_stop_rate * 0.01;
+        if ac1_stops.0 < x + STOP_CLEAR {
+            c.note(format!("physics: {sec} rests on AC1's packer / bump stop ({:+.1} mm travel, stop at {:+.1}); the springs hold it here", x * 1000.0, ac1_stops.0 * 1000.0));
+        }
         c.d.spring[a] = k;
-        c.d.sag[a] = sag;
+        c.d.sag[a] = sag * k / kc;
         c.d.rest_x[a] = x;
         c.d.collar[a] = collar;
         c.d.bump_up[a] = up;
         c.d.bump_dn[a] = dn;
+        c.d.bump_force[a] = bump_force;
         let pickup = ci.num("RIDE", if a == 0 { "PICKUP_FRONT_HEIGHT" } else { "PICKUP_REAR_HEIGHT" }).unwrap_or(-0.3);
         let ride = |y: f64| ride_mm(radius, tdef, by, y, pickup);
         c.d.target_height_mm[a] = ride(y).round();
@@ -375,7 +414,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             let b = co.msg_mut(num)?;
             f(b, 1, range);
             f(b, 2, 0.01);
-            f(b, 3, ax.bump_stop_rate * 0.01);
+            f(b, 3, bump_force);
             f(b, 4, 1.5);
             f(b, 5, 0.02);
             pbx::fo(b, 6, template_damped.then_some(damping));
@@ -427,6 +466,9 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             )),
             None => c.note(format!("physics: {sec} {} alignment not solved: STATIC_CAMBER / TOE_OUT as they are", ax.kind)),
         }
+        if ax.geometry == Geometry::DoubleWishbone(crate::source::ac1::PLAIN) {
+            c.note(format!("physics: {sec} suspension TYPE={} has no counterpart in the game: plain wishbones with the car's own spring and damper rates", ax.kind));
+        }
         geos.push(geometry(c, ax, al, sec));
         c.note(format!(
             "physics: {sec} {} k {k:.0} N/m, sag {:.3} m, rest x {:+.3} m, collar {collar:.3} m, bump {up:.3} / droop {dn:.3} m, ride target {:.0} mm",
@@ -435,6 +477,23 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     }
     c.d.track = track;
     let arb = [axles[0].arb, axles[1].arb];
+    // an active bar (ctrl_arb_front / _rear.ini): the controller's output is
+    // the rate every step in place of the file's, in both games (AC1
+    // AntirollBar::step, EVO 20261209 FUN_142697a20); ks_mclaren_p1 has
+    // FRONT=0 / REAR=0 and 78000 N/m from its controllers
+    let mut arb_ctrl = [Msg::default(), Msg::default()];
+    for (a, side) in ["front", "rear"].into_iter().enumerate() {
+        let st = super::ctrl::read_unknown_at_0(c, &format!("ctrl_arb_{side}.ini"), "anti-roll bar").unwrap_or_default();
+        if st.is_empty() {
+            continue;
+        }
+        let (m, files) = super::ctrl::message(&st, &format!("{}\\data\\ctrl_arb_{side}_controller", c.base));
+        for (p, b) in files {
+            c.put(&p, b);
+        }
+        arb_ctrl[a] = m;
+        c.note(format!("physics: {side} anti-roll bar rate from ctrl_arb_{side}.ini ({} stages) in place of {:.0} N/m", st.len(), arb[a]));
+    }
     let sp = at(&mut c.cd, &[2])?;
     f(sp, 2, c.d.wheelbase);
     f(sp, 3, c.d.cg_front);
@@ -452,10 +511,10 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             sp.push(17, Val::Msg(heave_coilover(&coil[a], c.d.heave[a].as_ref())?));
         }
     }
-    for (num, v) in [(18u32, arb[0]), (19, arb[1])] {
+    for ((num, v), ctl) in [(18u32, arb[0]), (19, arb[1])].into_iter().zip(arb_ctrl) {
         let a = sp.msg_mut(num)?;
         f(a, 1, v.max(0.0));
-        a.set(2, Val::Msg(Msg::default()));
+        a.set(2, Val::Msg(ctl));
     }
     // flex bars (twist beams) are the donor's: the source has none
     for num in [24u32, 25] {
@@ -471,6 +530,25 @@ pub fn write(c: &mut Ctx) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The layout for sources without one: the wheel neither steers itself
+    /// nor leans much over the travel.
+    #[test]
+    fn plain_wishbones_behave() {
+        let kin = Kin::new(&Geometry::DoubleWishbone(crate::source::ac1::PLAIN), 0.0).unwrap();
+        let mut u = [0.0; 6];
+        let at = |y: f64, u: &mut [f64; 6]| { let p = kin.pose(y, 0.0, u).unwrap(); (p.toe(), p.camber()) };
+        let (t0, c0) = at(0.0, &mut u);
+        for y in [0.03, 0.06, 0.03, -0.03, -0.06] {
+            let (t, c) = at(y, &mut u);
+            println!("{y:+.2} toe {:+.3} camber {:+.3}", t - t0, c - c0);
+            assert!((t - t0).abs() < 0.15 && (c - c0).abs() < 2.5, "{y}: toe {} camber {}", t - t0, c - c0);
+        }
+        let p = kin.pose(0.0, 0.0, &mut [0.0; 6]).unwrap();
+        let (caster, kpi) = kin.axis_angles(&p);
+        println!("caster {caster} kpi {kpi}");
+        assert!((4.0..8.0).contains(&caster) && (6.0..12.0).contains(&kpi), "{caster} {kpi}");
+    }
 
     /// AC1 ks_mazda_miata (suspensions.ini, car.ini, tyres.ini): AC1's own
     /// rest is 6.3 mm into droop at the front (sag 129 mm < ROD_LENGTH
@@ -560,6 +638,32 @@ mod tests {
         // no section / a zero rate: none (AC1 skips a zero rate)
         assert!(heave_of(&crate::ac1::ini::parse("[HEAVE_FRONT]\nSPRING_RATE=0\n"), "FRONT", 0.0, 0.0).is_none());
         assert!(heave_of(&si, "SIDE", 0.0, 0.0).is_none());
+    }
+
+    /// The stops count from design, not from the rest. ks_toyota_ae86's
+    /// front rests 44.3 mm into bump with 100 mm to its stop: measured from
+    /// the rest the range came out 59 mm and left 15. abarth500's front meets
+    /// its packer (0.115 - 0.08) before BUMPSTOP_UP 0.075.
+    #[test]
+    fn stops_from_design() {
+        let ini = "[A]\nPACKER_RANGE=0.115\nBUMPSTOP_UP=0.075\nBUMPSTOP_DN=0\n[B]\nBUMPSTOP_UP=0.100\nBUMPSTOP_DN=0.045\nPACKER_RANGE=0.180\n";
+        let si = crate::ac1::ini::parse(ini);
+        let ax = |kind: &str, rod: f64| Axle { kind: kind.into(), rod_length: rod, ..Default::default() };
+        let (up, dn) = stops_of(&si, "A", &ax("DWB", 0.08), None, 0.0);
+        assert!((up - 0.035).abs() < 1e-12 && dn.is_infinite(), "{up} {dn}");
+        // a live axle has no packer
+        assert_eq!(stops_of(&si, "A", &ax("AXLE", 0.08), None, 0.0).0, 0.075);
+        // (a strut without its linkage: the hub height)
+        let s = stops_of(&si, "B", &ax("STRUT", 0.08), None, 0.0);
+        assert!((s.0 - 0.1).abs() < 1e-12 && s.1 == 0.045, "{s:?}");
+        let r = stop_ranges(s, 0.0443);
+        assert!((r.0 - 0.1).abs() < 1e-12 && r.1 == 0.045, "{r:?}");
+        // resting 30 mm into droop: the caps count from there
+        let r = stop_ranges((0.2, 0.2), -0.03);
+        assert!((r.0 - 0.09).abs() < 1e-12 && (r.1 - 0.08).abs() < 1e-12, "{r:?}");
+        // a stop the rest sits on moves just clear of it
+        let r = stop_ranges((0.02, f64::INFINITY), 0.03);
+        assert!((r.0 - 0.035).abs() < 1e-12 && r.1 == 0.05, "{r:?}");
     }
 
     /// AC1's live axle (ks_toyota_ae86 [REAR]: PACKER_RANGE 0.12,

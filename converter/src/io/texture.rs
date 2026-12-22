@@ -133,6 +133,10 @@ pub fn decode_dds(b: &[u8]) -> Result<Image> {
     let fourcc = &b[84..88];
     let bits = u32le(b, 88);
     let mut off = 128;
+    // the size is the file's word and the pixels are allocated from it
+    if w == 0 || h == 0 || w > 32768 || h > 32768 || w as u64 * h as u64 > 1 << 28 {
+        bail!("DDS of {w} x {h}");
+    }
     if pf_flags & 0x20 != 0 {
         // palette-indexed: AC1's own renderer cannot load these either
         bail!("palette-indexed DDS (unreadable in AC1 too)");
@@ -143,6 +147,9 @@ pub fn decode_dds(b: &[u8]) -> Result<Image> {
         kind = format!("RGB{bits}");
     }
     if kind == "DX10" {
+        if b.len() < 148 {
+            bail!("DDS truncated");
+        }
         let dxgi = u32le(b, 128);
         off = 148;
         kind = match dxgi {
@@ -184,6 +191,9 @@ pub fn decode_dds(b: &[u8]) -> Result<Image> {
             // legacy uncompressed (incl. 8/16-bit luminance): decode through
             // the header's bit masks
             let bpp = (bits / 8).max(1) as usize;
+            if bpp > 4 {
+                bail!("{kind} DDS");
+            }
             let mut masks = [u32le(b, 92), u32le(b, 96), u32le(b, 100), if pf_flags & 1 != 0 { u32le(b, 104) } else { 0 }];
             if pf_flags & 0x20000 != 0 {
                 // luminance: one mask drives R, G and B
@@ -200,7 +210,7 @@ pub fn decode_dds(b: &[u8]) -> Result<Image> {
                 }
                 let shift = m.trailing_zeros();
                 let max = m >> shift;
-                (((v & m) >> shift) * 255 / max) as u8
+                (((v & m) >> shift) as u64 * 255 / max as u64) as u8
             };
             let mut px = Vec::with_capacity(wu * hu * 4);
             for p in data[..n].chunks_exact(bpp) {
@@ -415,21 +425,18 @@ const CACHE_VERSION: u64 = 2;
 const CACHE_CAP: u64 = 40 << 30;
 static CACHE_DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
-/// Turn the encode cache on (`dir`) for this process; ACECONV_TEXCACHE
-/// overrides it (`0` = off). Encoding is deterministic, so a cached texture
+/// The encode cache's folder: ACECONV_TEXCACHE (unset or `0` = off), read at
+/// the first encode (nothing called the setter this replaces: batch runs set
+/// the variable and every texture was encoded again). Encoding is deterministic, so a cached texture
 /// is byte-identical to a fresh one: converting the same car / track again
 /// skips the BC7 work.
-pub fn set_cache_dir(dir: Option<std::path::PathBuf>) {
-    let d = match std::env::var("ACECONV_TEXCACHE") {
-        Ok(v) if v == "0" => None,
-        Ok(v) if !v.is_empty() => Some(std::path::PathBuf::from(v)),
-        _ => dir,
-    };
-    if let Some(d) = &d {
-        let _ = std::fs::create_dir_all(d);
-        prune_cache(d);
-    }
-    let _ = CACHE_DIR.set(d);
+fn cache_dir() -> Option<&'static std::path::Path> {
+    CACHE_DIR.get_or_init(|| {
+        let d = std::env::var_os("ACECONV_TEXCACHE").filter(|v| !v.is_empty() && v != "0").map(std::path::PathBuf::from)?;
+        let _ = std::fs::create_dir_all(&d);
+        prune_cache(&d);
+        Some(d)
+    }).as_deref()
 }
 
 /// oldest first past CACHE_CAP (hits touch their file)
@@ -503,26 +510,32 @@ fn cache_read(p: &std::path::Path) -> Option<Paged> {
     let first = (0..n).map(|i| u(2 + i)).collect::<Option<Vec<_>>>()?;
     let count = (0..n).map(|i| u(2 + n + i)).collect::<Option<Vec<_>>>()?;
     let out = b.get((2 + 2 * n) * 4..)?.to_vec();
+    // every page is whole: anything else is a file cut short
+    if out.len() as u64 != count.iter().map(|&c| c as u64).sum::<u64>() * PAGE as u64 {
+        return None;
+    }
     // a hit is recent use: keep it past the next prune
     let _ = std::fs::File::options().write(true).open(p).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     Some(Paged { levels, first, count, out })
 }
 
 fn cache_write(p: &std::path::Path, e: &Paged) {
-    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+    // one name per write: two threads may encode the same image at once
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = p.with_extension(format!("tmp{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut b = Vec::with_capacity(8 + 8 * e.first.len() + e.out.len());
     for v in [e.levels as u32, e.first.len() as u32].iter().chain(&e.first).chain(&e.count) {
         b.extend_from_slice(&v.to_le_bytes());
     }
     b.extend_from_slice(&e.out);
-    if std::fs::write(&tmp, &b).is_ok() && std::fs::rename(&tmp, p).is_err() {
+    if std::fs::write(&tmp, &b).is_err() || std::fs::rename(&tmp, p).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
 
 /// The paged mips of one image, through the disk cache when one is set.
 fn paged_cached(img: &Image, fmt: Fmt, srgb: bool, key: u64) -> Paged {
-    let file = CACHE_DIR.get().and_then(|d| d.as_ref()).map(|d| d.join(format!("{key:016x}.tex")));
+    let file = cache_dir().map(|d| d.join(format!("{key:016x}.tex")));
     if let Some(e) = file.as_ref().and_then(|p| cache_read(p)) {
         return e;
     }
@@ -693,6 +706,24 @@ mod tests {
                 assert_eq!(imp.varint(13), h.varint(3));
             }
         }
+    }
+
+    #[test]
+    fn made_up_dds_sizes_are_errors() {
+        let dds = |w: u32, h: u32, dx10: bool| {
+            let mut b = b"DDS ".to_vec();
+            b.resize(128, 0);
+            b[12..16].copy_from_slice(&h.to_le_bytes());
+            b[16..20].copy_from_slice(&w.to_le_bytes());
+            b[80] = 4;
+            b[84..88].copy_from_slice(if dx10 { b"DX10" } else { b"DXT1" });
+            b
+        };
+        // 65536 x 65536 wrapped to an empty image in 32 bits
+        for (w, h) in [(65536, 65536), (u32::MAX, 1), (0, 4), (32768, 32768)] {
+            assert!(decode_dds(&dds(w, h, false)).is_err(), "{w} x {h}");
+        }
+        assert!(decode_dds(&dds(4, 4, true)).is_err(), "no DX10 header");
     }
 
     #[test]

@@ -75,7 +75,16 @@ pub fn write(out: &Path, files: &mut [(String, Vec<u8>)]) -> Result<()> {
         }
     }
     let tmp = out.with_extension("kspkg.part");
-    let f = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+    let r = write_to(&tmp, files).and_then(|()| std::fs::rename(&tmp, out).with_context(|| format!("rename to {}", out.display())));
+    if r.is_err() {
+        // (a full disk, a path too long for a record)
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn write_to(tmp: &Path, files: &mut [(String, Vec<u8>)]) -> Result<()> {
+    let f = std::fs::File::create(tmp).with_context(|| format!("create {}", tmp.display()))?;
     let mut w = std::io::BufWriter::with_capacity(8 << 20, f);
     let mut recs: Vec<[u8; BUCKET]> = Vec::new();
     let mut dirs = BTreeSet::new();
@@ -113,8 +122,6 @@ pub fn write(out: &Path, files: &mut [(String, Vec<u8>)]) -> Result<()> {
     xor(&mut table);
     w.write_all(&table)?;
     w.flush()?;
-    drop(w);
-    std::fs::rename(&tmp, out).with_context(|| format!("rename to {}", out.display()))?;
     Ok(())
 }
 
@@ -141,7 +148,7 @@ pub fn read_each(pkg: &Path, filter: &str, mut each: impl FnMut(&str, Vec<u8>) -
     let mut table = map[map.len() - TABLE..].to_vec();
     xor(&mut table);
     let want = filter.to_ascii_lowercase();
-    let mut n = 0;
+    let (mut n, mut total) = (0, 0u64);
     for r in table.chunks_exact(BUCKET) {
         let kind = u16::from_le_bytes([r[228], r[229]]);
         let size = u32::from_le_bytes(r[240..244].try_into().unwrap()) as usize;
@@ -154,7 +161,12 @@ pub fn read_each(pkg: &Path, filter: &str, mut each: impl FnMut(&str, Vec<u8>) -
         if !path.to_ascii_lowercase().contains(&want) {
             continue;
         }
-        let Some(src) = map.get(off..off + size) else { bail!("{path}: past end of package") };
+        let Some(src) = map.get(off..off.saturating_add(size)) else { bail!("{path}: past end of package") };
+        // a made-up table can name the same gigabyte 262144 times
+        total += size as u64;
+        if total > 4 * map.len() as u64 {
+            bail!("{}: its entries overlap (not a real package)", pkg.display());
+        }
         let mut data = src.to_vec();
         if kind != 0 {
             xor(&mut data);
@@ -213,7 +225,7 @@ impl Pkg {
     }
 
     pub fn read(&self, e: &Entry) -> Result<Vec<u8>> {
-        let Some(src) = self.map.get(e.off..e.off + e.size) else { bail!("{}: past end of package", e.path) };
+        let Some(src) = self.map.get(e.off..e.off.saturating_add(e.size)) else { bail!("{}: past end of package", e.path) };
         let mut data = src.to_vec();
         if e.kind != 0 {
             xor(&mut data);
@@ -224,7 +236,7 @@ impl Pkg {
     /// The stored bytes of an entry without a copy: plaintext for a
     /// `.texturemips` (kind 0), still XOR'd for everything else.
     pub fn raw(&self, e: &Entry) -> Option<&[u8]> {
-        self.map.get(e.off..e.off + e.size)
+        self.map.get(e.off..e.off.saturating_add(e.size))
     }
 
     pub fn is_plain(e: &Entry) -> bool {
