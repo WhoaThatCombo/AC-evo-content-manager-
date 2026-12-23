@@ -27,7 +27,9 @@ fn main() -> anyhow::Result<()> {
                 let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 let one = || -> anyhow::Result<String> {
                     let mut car = aceconv::ac1::car::Car::open(p)?;
-                    script::apply(&mut car);
+                    for n in script::apply(&mut car) {
+                        eprintln!("{name}: {n}");
+                    }
                     let ident = identity::identity(&car, None, &Default::default(), &Default::default());
                     let mut d = Files::default();
                     for (k, v) in &pd {

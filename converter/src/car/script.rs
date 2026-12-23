@@ -19,13 +19,15 @@
 //! - `ac.overrideTurboBoost` -> [TURBO_0].
 //!
 //! The sandbox has no files, no processes, no network and no loading of code
-//! but the car's own data files, and stops at a time and a memory limit.
+//! but the car's own data files, and stops at a limit of work and of memory.
 //! A script is measured, never copied: none of its text reaches the package.
 
 use anyhow::{anyhow, bail, Result};
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ac1::ini::Ini;
@@ -48,7 +50,14 @@ pub const LOW: f64 = 4.0;
 /// Forces smaller than this (N) are not worth a wing.
 const SMALL: f64 = 100.0;
 /// Limits of one car's script.
-const TIME: Duration = Duration::from_secs(60);
+/// (the work is counted, not timed: on a busy or a slow PC a minute was not
+/// enough, and the car went over without its script. The clock is for a
+/// script that hangs in one long call.)
+const TIME: Duration = Duration::from_secs(900);
+/// Lua instructions, all of a car's runs together, by the thousand (the
+/// T-180s, the longest known, take 1.4 million).
+const WORK: u64 = 14_000_000;
+const EVERY: u32 = 20_000;
 const MEMORY: usize = 128 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,13 +169,20 @@ struct Source<'a> {
     setup: Vec<(String, f64)>,
 }
 
+/// What one car's script has used of its limits.
+struct Spent {
+    work: AtomicU64,
+    end: Instant,
+}
+
 impl Host {
-    fn new(s: &Source, end: Instant) -> Result<Host> {
+    fn new(s: &Source, spent: &Arc<Spent>) -> Result<Host> {
         let e = |e: mlua::Error| anyhow!("{}", e.to_string().lines().next().unwrap_or("").trim());
         let lua = Lua::new_with(StdLib::MATH | StdLib::STRING | StdLib::TABLE | StdLib::COROUTINE, LuaOptions::default()).map_err(e)?;
         lua.set_memory_limit(MEMORY).map_err(e)?;
-        lua.set_global_hook(HookTriggers::new().every_nth_instruction(20_000), move |_, _| {
-            if Instant::now() > end {
+        let spent = spent.clone();
+        lua.set_global_hook(HookTriggers::new().every_nth_instruction(EVERY), move |_, _| {
+            if spent.work.fetch_add(EVERY as u64 / 1000, Ordering::Relaxed) > WORK || Instant::now() > spent.end {
                 return Err(mlua::Error::RuntimeError("the script takes too long".into()));
             }
             Ok(VmState::Continue)
@@ -324,20 +340,20 @@ pub fn measure(folder: &str, data: &BTreeMap<String, String>, inis: &dyn Fn(&str
             Some((n.to_string(), lines.get(d.max(0.0) as usize).copied().unwrap_or(d)))
         }).collect(),
     };
-    let end = Instant::now() + TIME;
+    let spent = Arc::new(Spent { work: AtomicU64::new(0), end: Instant::now() + TIME });
     let mut out = Measured::default();
     // a script instance keeps heat, wear and spool: each point gets its own
     let at: Vec<(f64, f64)> = GAS.iter().flat_map(|&g| SPEEDS.iter().map(move |&v| (g, v))).collect();
-    let all: Result<Vec<Push>> = at.par_iter().map(|&(g, v)| Host::new(&src, end)?.hold(HOLD, v, g, 1.0, 0.0)).collect();
+    let all: Result<Vec<Push>> = at.par_iter().map(|&(g, v)| Host::new(&src, &spent)?.hold(HOLD, v, g, 1.0, 0.0)).collect();
     out.grid = all?.chunks(SPEEDS.len()).map(|c| c.to_vec()).collect();
     let full = out.grid[GAS.len() - 1].clone();
-    let h = Host::new(&src, end)?;
+    let h = Host::new(&src, &spent)?;
     h.hold(HOLD, 300.0, 1.0, 1.0, 0.0)?;
     for y in HEIGHTS {
         out.heights.push(h.hold(0.3, 300.0, 1.0, 1.0, y)?);
     }
     // spool-up: idle, then the pedal down
-    let h = Host::new(&src, end)?;
+    let h = Host::new(&src, &spent)?;
     let from = h.hold(HOLD, 150.0, 0.0, 1.0, 0.0)?.f[2];
     let to = full[MID].f[2];
     if to - from > SMALL {
@@ -355,7 +371,7 @@ pub fn measure(folder: &str, data: &BTreeMap<String, String>, inis: &dyn Fn(&str
     names.sort();
     let mut best: Option<(f64, String)> = None;
     for n in names {
-        let h = Host::new(&src, end)?;
+        let h = Host::new(&src, &spent)?;
         h.press(&n, true).ok();
         let d = h.hold(HOLD, 150.0, 1.0, 1.0, 0.0)?.f[2] - to;
         if d > SMALL && best.as_ref().is_none_or(|b| d > b.0) {
@@ -364,7 +380,7 @@ pub fn measure(folder: &str, data: &BTreeMap<String, String>, inis: &dyn Fn(&str
     }
     if let Some((_, n)) = best {
         let row: Result<Vec<Push>> = SPEEDS.par_iter().map(|&v| {
-            let h = Host::new(&src, end)?;
+            let h = Host::new(&src, &spent)?;
             h.press(&n, true).ok();
             h.hold(HOLD, v, 1.0, 1.0, 0.0)
         }).collect();
@@ -380,7 +396,7 @@ pub fn measure(folder: &str, data: &BTreeMap<String, String>, inis: &dyn Fn(&str
         };
         let rods = [f, r];
         let all: Result<Vec<_>> = STEER_AT.par_iter().map(|&v| {
-            let d = Host::new(&src, end)?.corner(v, 1.0, &rods, &c)?;
+            let d = Host::new(&src, &spent)?.corner(v, 1.0, &rods, &c)?;
             Ok((v, d[0], d[1]))
         }).collect();
         out.steer = all?;
@@ -688,7 +704,7 @@ mod tests {
     #[test]
     fn a_script_stays_in_its_box() {
         for bad in ["io.open('x', 'w')", "os.execute('x')", "os.remove('x')", "require('../../x')", "load('return 1')()", "dofile('x')",
-            "local t = {} while true do t[#t + 1] = ('x'):rep(1000000) end", "error('no')", "function script.update() script.update() end", "x = = 1"] {
+            "local t = {} while true do t[#t + 1] = ('x'):rep(1000000) end", "while true do end", "error('no')", "function script.update() script.update() end", "x = = 1"] {
             assert!(run(bad).is_err(), "{bad}");
         }
         // LuaJIT's names are there
