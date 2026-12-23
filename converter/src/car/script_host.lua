@@ -367,7 +367,7 @@ function HOST.tick(dt, speed, gas, clutch, h, radius, load, steer, side, yaw, sl
   speed = math.max(speed, 0.01)
   for _, c in ipairs { car, cphys } do
     c.gas, c.speedKmh = gas, speed * 3.6
-    c.localVelocity:set(side, 0, speed)
+    c.localVelocity:set(-side, 0, speed)  -- AC's x is the car's left
     c.localAngularVelocity:set(0, -yaw, 0)
     c.position.y = h
   end

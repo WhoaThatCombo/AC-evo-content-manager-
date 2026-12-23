@@ -315,7 +315,14 @@ pub fn measure(folder: &str, data: &BTreeMap<String, String>, inis: &dyn Fn(&str
         offset: car.nums("BASIC", "GRAPHICS_OFFSET").get(1).copied().unwrap_or(0.0),
         lock: car.num("CONTROLS", "STEER_LOCK").unwrap_or(450.0),
         radius: [rf, rf, rr, rr],
-        setup: setup.names().filter_map(|n| Some((n.to_string(), setup.num(n, "DEFAULT").or(n.starts_with("CUSTOM_SCRIPT_ITEM").then_some(0.0))?))).collect(),
+        // an item with a LUT counts its lines: DEFAULT is a line's number (the
+        // T-180s' "Steering Range" 3 is `180|2`)
+        setup: setup.names().filter_map(|n| {
+            let d = setup.num(n, "DEFAULT").or(n.starts_with("CUSTOM_SCRIPT_ITEM").then_some(0.0))?;
+            let lines: Vec<f64> = setup.get(n, "LUT").and_then(|f| data.get(&f.trim().to_lowercase()))
+                .map(|t| t.lines().filter_map(|l| crate::ac1::ini::num_of(l.split_once('|')?.1)).collect()).unwrap_or_default();
+            Some((n.to_string(), lines.get(d.max(0.0) as usize).copied().unwrap_or(d)))
+        }).collect(),
     };
     let end = Instant::now() + TIME;
     let mut out = Measured::default();
@@ -425,6 +432,12 @@ fn over_speed(f: &dyn Fn(f64) -> f64) -> Vec<(f64, f64)> {
 /// The road-wheel angle (deg) at full lock of a car whose script steers: its
 /// own is a servo's, up to 180; this leaves a slide room to be caught.
 const SCRIPT_LOCK: f64 = 25.0;
+/// The most the rears turn against the fronts at full lock (rad), up to 40
+/// km/h and from 80 km/h on. The T-180s' own servos go to 10 deg at any speed,
+/// but they answer the car's yaw every step; EVO's table does not, and on
+/// evoview's pad the Mach 6 spun with 10 deg at 120 km/h and holds 2 - 3 g
+/// from 80 to 160 with 4.6.
+const REAR_MOST: [f64; 2] = [0.18, 0.08];
 /// A driven-by-script car's one forward gear: this many rpm at 800 km/h.
 const TOP_RPM: f64 = 10_000.0;
 
@@ -600,7 +613,7 @@ fn steer(car: &mut crate::ac1::car::Car, m: &Measured, notes: &mut Vec<String>) 
     if m.steer.is_empty() || car.data.contains_key("ctrl_4ws.ini") {
         return;
     }
-    let half: Vec<(f64, f64)> = m.steer.iter().map(|(v, f, r)| (*v, ((f - r) / 2.0).clamp(0.0, 0.18))).collect();
+    let half: Vec<(f64, f64)> = m.steer.iter().map(|(v, f, r)| (*v, ((f - r) / 2.0).clamp(0.0, REAR_MOST[(*v > 60.0) as usize]))).collect();
     let high = half.last().map_or(0.0, |p| p.1);
     if high < 0.01 {
         return;

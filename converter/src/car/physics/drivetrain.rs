@@ -32,8 +32,8 @@
 //!   AWD; front / rear diffs = [AWD2] FRONT_ / REAR_DIFF_*; two front clutches.
 //!   With ctrl_awd2.ini (its output is the centre lock torque in N m) each
 //!   clutch carries that controller at half the torque (two wheel clutches
-//!   share the one AC1 centre clutch); without it each clutch gets a preload
-//!   of min(CENTRE_RAMP_TORQUE, CENTRE_MAX_TORQUE) / 2 (OURS).
+//!   share the one AC1 centre clutch); without it each gets a constant one
+//!   of min(4 x CENTRE_RAMP_TORQUE, CENTRE_MAX_TORQUE) / 2 (OURS).
 //! - ctrl_single_lock.ini (AC1's electronic diff lock, read on RWD only):
 //!   the rear lock controller (f5); an AWD car's ctrl_awd_center_lock.ini:
 //!   the FourWD centre lock controller (f7).
@@ -185,7 +185,17 @@ pub fn diffs(c: &mut Ctx, dt: &Ini, trac: &str) -> Diffs {
             let max = dt.num("AWD2", "CENTRE_MAX_TORQUE").unwrap_or(ramp).max(0.0);
             let clutches = match super::ctrl::read(c, "ctrl_awd2.ini", "AWD2 centre") {
                 Some(st) if !st.is_empty() => (0.0, super::ctrl::scaled(&st, 0.5)),
-                _ => (ramp.min(max) / 2.0, Vec::new()),
+                // the game switches a clutch on only when it has a controller
+                // (20261209 FUN_1425459b0; every stock one has): with a
+                // preload alone 30 fleet cars stayed rear-driven. AC1's
+                // torque is `ramp` a rad/s between the axles up to `max`;
+                // the game's clutch, lock x dw / (|dw| + 1), gives that at
+                // 3 rad/s with a lock of 4 x ramp
+                _ => {
+                    let lock = (4.0 * ramp).min(max) / 2.0;
+                    let konst = super::ctrl::Stage { input: 17, add: true, lut: vec![(0.0, lock)], filter: 0.0, up: None, down: None };
+                    (lock, if lock > 0.0 { vec![konst] } else { Vec::new() })
+                }
             };
             Diffs {
                 main: rear,
@@ -287,7 +297,7 @@ fn write_drivetrain(c: &mut Ctx, tt: u8, ds: &Diffs) -> Result<()> {
     }
     put_files(c, files);
     if let Some((pre, st)) = &ds.clutches {
-        c.note(if st.is_empty() {
+        c.note(if st.is_empty() || *pre > 0.0 {
             format!("physics: AWD2 -> AWD, front clutches with {pre:.0} N m each (no ctrl_awd2.ini controller to carry)")
         } else {
             format!("physics: AWD2 -> AWD, front clutches driven by ctrl_awd2.ini ({} stages, half torque each)", st.len())

@@ -185,7 +185,7 @@ pub fn compounds(t: &Ini, fz: [f64; 2], luts: &dyn Fn(&str) -> Vec<(f64, f64)>) 
         let tyre = |a: Ac1Tyre, sec: &str| {
             let law = match a.dy {
                 crate::ac1::tyre::Law::Power { .. } => "DY_REF / FZ0 / LS_EXPY",
-                crate::ac1::tyre::Law::Curve(_) => "DY_CURVE (mu by load; DY_REF is 0)",
+                crate::ac1::tyre::Law::Curve(_) => "DY_CURVE (mu by load)",
                 _ => "DY0 + DY1 x Fz (no FZ0)",
             };
             Tyre {

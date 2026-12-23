@@ -63,8 +63,8 @@ pub struct Ac1Tyre {
 pub enum Law {
     Power { d: f64, ls: f64, fz0: f64 },
     Linear { d0: f64, d1: f64 },
-    /// CSP's DY_CURVE / DX_CURVE: peak mu against load (N), for files whose
-    /// DY_REF / DX_REF are zero (ma_t180_augury, ohyeah2389_t180_mach6)
+    /// CSP's DY_CURVE / DX_CURVE: peak mu against load (N); DY_REF / DX_REF
+    /// are zero or dummies beside it (ma_t180_augury, nohesi_realistic_*)
     Curve(Vec<(f64, f64)>),
 }
 
@@ -116,15 +116,15 @@ impl Ac1Tyre {
         })
     }
 
-    /// A DY_CURVE / DX_CURVE (CSP: peak mu by load) stands in for a power
-    /// law whose DY_REF / DX_REF is zero: with D = 0 the fit divided by a
-    /// zero force and wrote NaN into the .tyre (game-check "phys-nan").
+    /// A DY_CURVE / DX_CURVE (CSP: peak mu by load) stands in for the power
+    /// law wherever there is one: DY_REF / DX_REF are 0 beside it (D = 0: the
+    /// fit divided by a zero force, NaN in the .tyre, game-check "phys-nan")
+    /// or a dummy (nohesi_realistic_*: 0.5, "not used" - half the grip).
     pub fn with_curves(mut self, dy: Vec<(f64, f64)>, dx: Vec<(f64, f64)>) -> Ac1Tyre {
-        let flat = |l: &Law, fz0: f64| l.mu(fz0) <= 0.05 + 1e-9;
-        if dy.len() >= 2 && flat(&self.dy, self.fz0) {
+        if dy.len() >= 2 {
             self.dy = Law::Curve(dy);
         }
-        if dx.len() >= 2 && flat(&self.dx, self.fz0) {
+        if dx.len() >= 2 {
             self.dx = Law::Curve(dx);
         }
         self
@@ -227,6 +227,9 @@ mod tests {
         assert!(fy.is_finite() && (fy / 3000.0 - 1.835).abs() < 1e-3, "{fy}");
         assert!(fx.is_finite());
         // a real DY_REF keeps its power law
-        assert!(matches!(miata().with_curves(vec![(0.0, 9.0), (1.0, 9.0)], vec![]).dy, Law::Power { .. }));
+        // beside a DY_REF too: 24 fleet cars have a dummy there (0.5, 1.0);
+        // a curve whose file is missing leaves the power law
+        assert_eq!(miata().with_curves(vec![(0.0, 1.3), (9000.0, 1.3)], vec![]).dy.mu(3000.0), 1.3);
+        assert!(matches!(miata().with_curves(vec![], vec![]).dy, Law::Power { .. }));
     }
 }
