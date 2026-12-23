@@ -47,7 +47,7 @@ pub fn input_code(name: &str) -> Option<u64> {
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stage {
     pub input: u64,
     pub add: bool,

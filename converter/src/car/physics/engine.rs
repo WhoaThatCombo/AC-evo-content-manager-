@@ -84,7 +84,7 @@ fn steady(stages: &[Stage], rpm: f64, gear: Option<f64>) -> f64 {
     v.max(0.0)
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Turbo {
     max_boost: f64,
     wastegate: f64,
@@ -143,7 +143,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     // turbos
     let mut turbos = Vec::new();
     let level = ei.num("ENGINE_DATA", "DEFAULT_TURBO_ADJUSTMENT").filter(|v| *v > 0.0).map(|v| if v <= 1.0 { v } else { v / 100.0 }).unwrap_or(1.0).min(1.0);
-    for n in 0..8 {
+    for n in 0..64 {
         let s = format!("TURBO_{n}");
         if !ei.has(&s) {
             continue;
@@ -164,6 +164,12 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             wastegate_stages,
         });
     }
+    let read = turbos.len();
+    let turbos = few_enough(turbos);
+    if turbos.len() < read {
+        c.note(format!("physics: {read} turbos: twins put together as {}", turbos.len()));
+    }
+    let mut turbos = turbos;
     c.d.torque = torque.clone();
     c.d.idle = idle;
     c.d.limiter = limiter;
@@ -268,6 +274,31 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
+/// More turbos than any stock car's: the ks_ferrari_488_gtb has ten, a pair
+/// a gear (its last, for 5th up, had been left behind: no boost there). Two
+/// that are the same in everything are one with twice the pressure, exactly:
+/// the spool runs on the throttle and the revs alone.
+fn few_enough(t: Vec<Turbo>) -> Vec<Turbo> {
+    const MOST: usize = 8;
+    if t.len() <= MOST {
+        return t;
+    }
+    let mut out: Vec<(Turbo, f64)> = Vec::new();
+    for t in t {
+        match out.iter_mut().find(|o| o.0 == t) {
+            Some(o) => o.1 += 1.0,
+            None => out.push((t, 1.0)),
+        }
+    }
+    out.into_iter().map(|(t, k)| Turbo {
+        max_boost: t.max_boost * k,
+        wastegate: t.wastegate * k,
+        stages: super::ctrl::scaled(&t.stages, k),
+        wastegate_stages: super::ctrl::scaled(&t.wastegate_stages, k),
+        ..t
+    }).collect()
+}
+
 /// EVO EngineData `minimum` for AC1's idle (MINIMUM): under it the game's
 /// engine has no torque of its own, so it sits well below the idle, as on
 /// stock cars (about half: mx5_na 500 under 1050, f2004 2000 under 4000).
@@ -338,6 +369,26 @@ mod tests {
         assert_eq!((w.boost(2500.0, None), w.boost(5000.0, None)), (0.5, 1.2));
         let m = Turbo { stages: st(&[(0.0, 1.8)]), wastegate: 0.0, ..t };
         assert_eq!(m.boost(2500.0, None), 1.8);
+    }
+
+    #[test]
+    fn ten_turbos_become_five_of_the_same_boost() {
+        let of = |gear: f64| Turbo {
+            max_boost: 1.4, wastegate: 0.69, ref_rpm: 1500.0, gamma: 2.5, level: 1.0,
+            stages: vec![
+                Stage { input: 18, add: true, lut: vec![(0.0, 0.0), (6000.0, 1.28)], filter: 0.99, up: Some(10000.0), down: Some(0.0) },
+                Stage { input: 7, add: false, lut: vec![(gear - 1.0, 0.0), (gear, 0.5), (gear + 1.0, 0.0)], filter: 0.99, up: Some(10000.0), down: Some(0.0) },
+            ],
+            ..Default::default()
+        };
+        let all: Vec<Turbo> = (1..=5).flat_map(|g| [of(g as f64), of(g as f64)]).collect();
+        let few = few_enough(all.clone());
+        assert_eq!(few.len(), 5);
+        let sum = |t: &[Turbo], g: f64| t.iter().map(|t| t.boost(5000.0, Some(g))).sum::<f64>();
+        for g in 1..=5 {
+            assert!((sum(&all, g as f64) - sum(&few, g as f64)).abs() < 1e-9 && sum(&few, g as f64) > 1.0);
+        }
+        assert_eq!(few_enough(all[..6].to_vec()).len(), 6);
     }
 
     #[test]
