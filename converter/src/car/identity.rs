@@ -290,6 +290,10 @@ pub fn apply(files: &mut Files, ident: &Identity, car: &Car) -> Result<Vec<Strin
     m.set_str(4, &ident.display);
     m.set_varint(5, ident.year as u64);
     m.set_str(10, &ident.brand_name);
+    // is_ai_drivable: without it the game lists no such car for its AI
+    // drivers ("No Ai car found of type"). Every converted car has the
+    // .aicardata they need (physics/ai.rs)
+    m.set_varint(9, 1);
     files.put(&mc, m.encode());
     // the brand string of the presets, designs and rims (the clone wrote the key)
     for p in files.under(&base) {

@@ -682,6 +682,9 @@ fn check_brand(files: &BTreeMap<String, Vec<u8>>, id: &str, game: &Game, r: &mut
     let Some(name) = Msg::parse(mc).ok().and_then(|m| m.str(10)).filter(|s| !s.is_empty()) else {
         return r.err("brand: the .moddedcarcontent has no brand (f10)".into());
     };
+    if !Msg::parse(mc).ok().and_then(|m| m.varint(9)).is_some_and(|v| v == 1) {
+        r.warn("ai: is_ai_drivable (.moddedcarcontent f9) is not set: the game offers the car to no AI driver".into());
+    }
     let key = ui_id(&name);
     let local = format!("{base}uiresources\\branding\\");
     if let Some(p) = low.keys().find(|p| p.starts_with(&local)) {
