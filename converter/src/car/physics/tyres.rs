@@ -228,8 +228,7 @@ pub fn fit_one(files: &crate::files::Files, base: &str, game: Option<&crate::io:
     Ok((t, Fitted { path: String::new(), rate: 0.0, class, template: path, sctm: fit, before, err, err_before }))
 }
 
-fn build(c: &mut Ctx, a: &mut Tyre, fz: f64, file: &str, class: &'static str) -> Result<Fitted> {
-    let (t, mut out) = fit_one(c.files, &c.base, c.game.as_ref(), a, fz, class)?;
+fn build(c: &mut Ctx, a: &Tyre, file: &str, class: &'static str, (t, mut out): (Template, Fitted)) -> Result<Fitted> {
     let fit = out.sctm;
     let dir = format!("{}\\tyres\\{class}", c.base);
     // the source's grip-by-temperature curve replaces the template's
@@ -315,15 +314,28 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let mut physic: Vec<(String, String)> = Vec::new();
     let mut fits: Vec<[Fitted; 2]> = Vec::new();
     let slug = |s: &str| s.to_lowercase().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect::<String>();
-    for (k, comp) in comps.iter_mut().enumerate() {
-        let [fa, ra] = &mut comp.tyres;
-        let (mf, _) = source_mu(fa, fz[0]);
-        let (mr, _) = source_mu(ra, fz[1]);
-        // one class per compound (both axles), from the weight-averaged target mu
-        let class = class_of(&fa.name, GRIP_K * (mf * cg + mr * (1.0 - cg)));
+    // one class per compound (both axles), from the weight-averaged target mu
+    let mus: Vec<_> = comps.iter().map(|comp| {
+        let (mf, mr) = (source_mu(&comp.tyres[0], fz[0]).0, source_mu(&comp.tyres[1], fz[1]).0);
+        (mf, mr, class_of(&comp.tyres[0].name, GRIP_K * (mf * cg + mr * (1.0 - cg))))
+    }).collect();
+    // the fits, a second or two each and none needing another: side by side
+    // (they were nearly all of the physics stage, one after the other)
+    let mut fitted = {
+        use rayon::prelude::*;
+        let (files, base, game) = (&*c.files, c.base.as_str(), c.game.as_ref());
+        let jobs: Vec<(&mut Tyre, f64, &'static str)> = comps.iter_mut().zip(&mus).flat_map(|(comp, m)| {
+            let [f, r] = &mut comp.tyres;
+            [(f, fz[0], m.2), (r, fz[1], m.2)]
+        }).collect();
+        jobs.into_par_iter().map(|(t, z, class)| fit_one(files, base, game, t, z, class)).collect::<Vec<_>>()
+    }.into_iter();
+    for (k, comp) in comps.iter().enumerate() {
+        let [fa, ra] = &comp.tyres;
+        let (mf, mr, class) = mus[k];
         let stem = c.stem.clone();
-        let ff = build(c, fa, fz[0], &format!("{stem}_{k}_{}_front.tyre", slug(&fa.short)), class)?;
-        let fr = build(c, ra, fz[1], &format!("{stem}_{k}_{}_rear.tyre", slug(&ra.short)), class)?;
+        let ff = build(c, fa, &format!("{stem}_{k}_{}_front.tyre", slug(&fa.short)), class, fitted.next().expect("a fit a tyre")?)?;
+        let fr = build(c, ra, &format!("{stem}_{k}_{}_rear.tyre", slug(&ra.short)), class, fitted.next().expect("a fit a tyre")?)?;
         c.note(format!("physics: compound {k} {:?}: {}, mu_y {:.3} / {:.3} (source {:.3} / {:.3} at {:.0} / {:.0} N)",
             fa.name, class, ff.sctm.d_y(fz[0]), fr.sctm.d_y(fz[1]), mf, mr, fz[0], fz[1]));
         if k == default {

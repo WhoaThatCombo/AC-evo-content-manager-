@@ -181,6 +181,8 @@ pub fn read_each(pkg: &Path, filter: &str, mut each: impl FnMut(&str, Vec<u8>) -
 pub struct Pkg {
     map: memmap2::Mmap,
     pub entries: Vec<Entry>,
+    /// entry_id of a path -> its place, made at the first look-up
+    by_id: std::sync::OnceLock<crate::det::HashMap<u64, u32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -221,7 +223,7 @@ impl Pkg {
             let id = u64::from_le_bytes(r[232..240].try_into().unwrap());
             entries.push(Entry { path: String::from_utf8_lossy(&r[..end]).into_owned(), size, id, off, kind });
         }
-        Ok(Pkg { map, entries })
+        Ok(Pkg { map, entries, by_id: Default::default() })
     }
 
     pub fn read(&self, e: &Entry) -> Result<Vec<u8>> {
@@ -244,6 +246,15 @@ impl Pkg {
     }
 
     pub fn find(&self, path: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.path.eq_ignore_ascii_case(path))
+        // (a scan of the game's 200,000 entries is milliseconds, and a car
+        // asks thousands of times; the first of two entries wins, as there)
+        let by_id = self.by_id.get_or_init(|| {
+            let mut m = crate::det::HashMap::default();
+            for (i, e) in self.entries.iter().enumerate() {
+                m.entry(entry_id(&e.path)).or_insert(i as u32);
+            }
+            m
+        });
+        self.entries.get(*by_id.get(&entry_id(path))? as usize).filter(|e| e.path.eq_ignore_ascii_case(path))
     }
 }
