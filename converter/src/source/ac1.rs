@@ -198,6 +198,9 @@ pub fn compounds(t: &Ini, fz: [f64; 2], luts: &dyn Fn(&str) -> Vec<(f64, f64)>) 
                 rate: a.rate,
                 notes: vec![format!("[{sec}] {law}")],
                 thermal: thermal(sec),
+                speed_sensitivity: Some(a.speed_sensitivity).filter(|v| *v > 0.0),
+                // (a DCAMBER_LUT stands in for the two terms: no place for it)
+                camber: a.camber.filter(|_| t.get(sec, "DCAMBER_LUT").is_none_or(|v| v.trim().is_empty())),
                 curve: Box::new(a),
             }
         };

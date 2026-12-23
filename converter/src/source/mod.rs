@@ -58,6 +58,11 @@ pub struct Tyre {
     /// vertical rate, N/m
     pub rate: f64,
     pub curve: Box<dyn TyreCurve>,
+    /// how grip fades with the speed the tread slides at: peak / (1 + it x m/s)
+    pub speed_sensitivity: Option<f64>,
+    /// [added slip angle per rad of camber, and the two terms of the lateral
+    /// peak's loss with camber c (rad): peak / (1 + k0 c - k1 c^2)]
+    pub camber: Option<[f64; 3]>,
     /// temperature, wear and pressure (`Default` = the source has none)
     pub thermal: Thermal,
     /// source-specific facts for notes (keys read, laws used)

@@ -45,7 +45,7 @@
 use anyhow::Result;
 
 use super::pbx::{self, f};
-use super::sctm::Sctm;
+use super::sctm::{Falloff, Sctm};
 use super::Ctx;
 use crate::io::pb::{Msg, Val};
 use crate::source::{Shape, Thermal, Tyre};
@@ -223,6 +223,13 @@ pub struct Fitted {
 pub fn fit_one(files: &crate::files::Files, base: &str, game: Option<&crate::io::kspkg::Pkg>, a: &mut Tyre, fz: f64, class: &'static str) -> Result<(Template, Fitted)> {
     let t = template(files, base, game, class, a).ok_or_else(|| anyhow::anyhow!("no tyre template for class {class} (no game content and no donor tyre)"))?;
     let tm = Sctm::from_compound(&t.msg).ok_or_else(|| anyhow::anyhow!("template {} has no tyre model", t.path))?;
+    let mut tm = tm;
+    // its own fade with sliding speed: the stock slicks' differ four times
+    // over from one size to the next, and the nearest size gave a GT2 car the
+    // most of it (its locked fronts held 0.75 where AC1's hold 1.15)
+    if let Some(k) = a.speed_sensitivity {
+        (tm.falloff_y, tm.falloff_x) = (Falloff::of_sensitivity(k, 120.0), Falloff::of_sensitivity(k, 80.0));
+    }
     a.curve.set_shape(&shape_of(&tm));
     let (fit, err) = super::tyrefit::fit(a.curve.as_ref(), GRIP_K, fz, &tm);
     let before = scaled_template(&tm, a, fz);
@@ -282,6 +289,29 @@ fn build(c: &mut Ctx, a: &Tyre, file: &str, class: &'static str, (t, mut out): (
         // car on f1_2004 (mu from 1.70) slid and locked at full grip
         pbx::b(md, 79, true);
         md.fields.sort_by_key(|x| x.num);
+    }
+    if a.speed_sensitivity.is_some() {
+        let sd = m.msg_mut(8)?;
+        for (o, x) in [([8, 9, 11, 12, 13], fit.falloff_y), ([113, 114, 112, 115, 116], fit.falloff_x)] {
+            for (n, v) in o.into_iter().zip([x.ref_speed, x.sens, x.mu0t, x.t_sens, x.t_ref]) {
+                sd.remove(n);
+                if v != 0.0 {
+                    f(sd, n, v);
+                }
+            }
+        }
+        sd.fields.sort_by_key(|x| x.num);
+    }
+    if let Some([gain, k0, k1]) = a.camber {
+        let cd = m.msg_mut(7)?;
+        // (8 / 9: the same on the longitudinal peak, which AC1 leaves alone)
+        for n in [1, 4, 5, 8, 9] {
+            cd.remove(n);
+        }
+        for (n, v) in [(1u32, gain), (4, k0), (5, k1)] {
+            f(cd, n, v);
+        }
+        cd.fields.sort_by_key(|x| x.num);
     }
     {
         let init = m.msg_mut(12)?;

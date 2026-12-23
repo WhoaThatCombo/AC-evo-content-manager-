@@ -17,7 +17,11 @@
 //!   falloff_slope carry the same names and magnitudes: AC1 0.85..0.90 /
 //!   2..7, EVO slicks 0.75..0.8 / 2.5..5);
 //! - BRAKE_DX_MOD: extra longitudinal grip under braking (D x (1 + it));
-//! - COMBINED_FACTOR: the combined-slip norm (absent = 2, euclidean).
+//! - COMBINED_FACTOR: the combined-slip norm (absent = 2, euclidean);
+//! - SPEED_SENSITIVITY: the peaks fade as the tread slides faster, D / (1 +
+//!   it x sliding speed in m/s);
+//! - CAMBER_GAIN, DCAMBER_0, DCAMBER_1: EVO's camber terms are the same ones
+//!   (TyresCamberData 1, 4, 5).
 //!
 //! What the files do not pin down is taken from the EVO compound the
 //! converter starts from (`Shape`): the brush exponent below the peak, the
@@ -25,7 +29,7 @@
 //! CX_MULT x the lateral stiffness would put a street tyre's longitudinal
 //! peak at slip ratio ~0.16 against EVO's ~0.07; its meaning is not
 //! documented, so the fit matches longitudinal force in slip normalised
-//! to the peak instead). XMU, SPEED_SENSITIVITY, camber, thermal and
+//! to the peak instead). XMU, camber, thermal and
 //! pressure terms are not part of the curve (zero camber, fresh, warm,
 //! ideal pressure, the speed the fit evaluates at).
 
@@ -54,6 +58,9 @@ pub struct Ac1Tyre {
     pub brake_dx_mod: f64,
     pub combined: f64,
     pub cx_mult: f64,
+    pub speed_sensitivity: f64,
+    /// CAMBER_GAIN, DCAMBER_0, DCAMBER_1
+    pub camber: Option<[f64; 3]>,
     /// the keys this compound has (for the audit)
     pub keys: Vec<String>,
     pub shape: Shape,
@@ -76,6 +83,14 @@ impl Law {
             Law::Curve(ref l) => crate::ac1::ini::lut_at(l, fz.max(1.0)).unwrap_or(1.0).max(0.05),
         }
     }
+}
+
+/// Whether DCAMBER_0 / DCAMBER_1 give a tyre's camber: up to 12 degrees the
+/// 397 cars' lift the peak by 0 .. 11 %, but for 12 mods whose second term is
+/// near nothing (2.3 / -0.48), 83 % and rising. Their front linkage gave way
+/// under it (two bdc_streetspec cars, in evoview's copy of EVO's solver).
+fn camber_sane(k0: f64, k1: f64) -> bool {
+    (0..=12).map(|d| (d as f64).to_radians()).all(|c| (0.8..2.0).contains(&(1.0 - k0 * c - k1 * c * c)))
 }
 
 impl Ac1Tyre {
@@ -111,6 +126,9 @@ impl Ac1Tyre {
             brake_dx_mod: g("BRAKE_DX_MOD").unwrap_or(0.0),
             combined: g("COMBINED_FACTOR").filter(|v| *v > 0.0).unwrap_or(2.0),
             cx_mult: g("CX_MULT").unwrap_or(1.0),
+            speed_sensitivity: g("SPEED_SENSITIVITY").filter(|v| (0.0..0.05).contains(v)).unwrap_or(0.0),
+            camber: g("DCAMBER_0").zip(g("DCAMBER_1")).filter(|&(a, b)| camber_sane(a, b))
+                .map(|(a, b)| [g("CAMBER_GAIN").filter(|v| v.abs() < 2.0).unwrap_or(0.0), a, b]),
             keys: t.section(sec).map(|s| s.keys().cloned().collect()).unwrap_or_default(),
             shape: Shape::default(),
         })
@@ -150,7 +168,7 @@ impl Ac1Tyre {
 }
 
 impl crate::source::TyreCurve for Ac1Tyre {
-    fn force(&self, fz: f64, alpha: f64, sr: f64, _speed: f64) -> (f64, f64) {
+    fn force(&self, fz: f64, alpha: f64, sr: f64, speed: f64) -> (f64, f64) {
         if fz <= 0.0 {
             return (0.0, 0.0);
         }
@@ -169,7 +187,10 @@ impl crate::source::TyreCurve for Ac1Tyre {
         if sr < 0.0 {
             dx *= 1.0 + self.brake_dx_mod;
         }
-        let dy = self.dy.mu(fz);
+        let mut dy = self.dy.mu(fz);
+        let fade = 1.0 + self.speed_sensitivity * speed * alpha.sin().hypot(alpha.cos() * sr);
+        dy /= fade;
+        dx /= fade;
         // the curve in units of the peak slip (s = 1 at the peak); the
         // fall rate acts on tan-slip like EVO's, so scale back by the peak
         let fy = self.curve(dy, s / k_y, t_peak, self.shape.post_exp_y) * (ny / s) * fz * alpha.signum();
@@ -215,6 +236,24 @@ mod tests {
         let t = miata();
         let peak = |s: f64| (1..400).map(|i| t.force(1761.0, 0.0, s * i as f64 * 0.001, 20.0).1.abs()).fold(0.0, f64::max);
         assert!((peak(-1.0) / peak(1.0) - 1.02).abs() < 1e-3);
+    }
+
+    /// The fade with sliding speed is AC1's, and EVO's form of it the same.
+    #[test]
+    fn grip_fades_as_the_tread_slides() {
+        use crate::car::physics::sctm::Falloff;
+        let ini = crate::ac1::ini::parse("[FRONT]\nRADIUS=0.33\nDY_REF=1.5\nDX_REF=1.5\nFZ0=3000\nSPEED_SENSITIVITY=0.003\nCAMBER_GAIN=0.13\nDCAMBER_0=1.65\nDCAMBER_1=-13\n");
+        let t = Ac1Tyre::read(&ini, "FRONT", 3000.0).unwrap();
+        assert_eq!(t.camber, Some([0.13, 1.65, -13.0]));
+        let locked = |v: f64| t.force(3000.0, 0.0, -1.0, v).1.abs() / 4500.0;
+        let evo = Falloff::of_sensitivity(0.003, 80.0);
+        for v in [1.0, 5.0, 10.0, 20.0, 40.0, 60.0] {
+            assert!((locked(v) - 1.0 / (1.0 + 0.003 * v)).abs() < 1e-9);
+            assert!((evo.apply(v, 1.0) - locked(v)).abs() < 0.02, "{v}: {} {}", evo.apply(v, 1.0), locked(v));
+        }
+        assert!((evo.sens - 0.2).abs() < 0.01, "{}", evo.sens);
+        assert_eq!(miata().camber, None);
+        assert!(camber_sane(2.3, -13.0) && camber_sane(0.0, -14.0) && !camber_sane(2.3, -0.48));
     }
 
     #[test]
