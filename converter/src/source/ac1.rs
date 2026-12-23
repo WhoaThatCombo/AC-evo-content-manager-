@@ -48,7 +48,8 @@ fn geometry(s: &Ini, sec: &str) -> (Geometry, String) {
             let links = (0..n).filter_map(|k| Some((ac1_v3(s, "AXLE", &format!("J{k}_CAR"))?, ac1_v3(s, "AXLE", &format!("J{k}_AXLE"))?))).collect();
             Some(Geometry::Axle {
                 links,
-                attach: s.num("AXLE", "ATTACH_REL_POS").unwrap_or(0.5),
+                // read from VERSION 4 on; before, the springs stand at the wheels
+                attach: s.num("AXLE", "ATTACH_REL_POS").filter(|_| s.num("HEADER", "VERSION").unwrap_or(0.0) >= 4.0).unwrap_or(1.0),
                 leaf_lat_k: s.num("AXLE", "LEAF_SPRING_LAT_K").unwrap_or(0.0),
                 torque_reaction: s.num("AXLE", "TORQUE_REACTION").unwrap_or(0.0),
             })

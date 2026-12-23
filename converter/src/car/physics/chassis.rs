@@ -413,12 +413,15 @@ fn levels(c: &Ctx, sec: &str, ini: &crate::ac1::ini::Ini) -> Vec<f64> {
 pub fn electronics(c: &mut Ctx) -> Result<()> {
     let ei = c.ini("electronics.ini").clone();
     let on = |s: &str, k: &str| ei.num(s, k).unwrap_or(0.0) > 0.0;
-    c.d.has_abs = on("ABS", "PRESENT");
-    c.d.abs_on = c.d.has_abs && on("ABS", "ACTIVE");
+    // [ABS_V2] stands in for [ABS] where there is one, and has the channels
+    // (AC1 ABS::init): 14 cars came out without their ABS
+    let abs = if ei.has("ABS_V2") { "ABS_V2" } else { "ABS" };
+    c.d.has_abs = on(abs, "PRESENT");
+    c.d.abs_on = c.d.has_abs && on(abs, "ACTIVE");
     c.d.has_tc = on("TRACTION_CONTROL", "PRESENT");
     c.d.tc_on = c.d.has_tc && on("TRACTION_CONTROL", "ACTIVE");
-    let abs_limit = ei.num("ABS", "SLIP_RATIO_LIMIT").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.12);
-    let (abs_levels, abs_at) = level_order(&levels(c, "ABS", &ei), abs_limit);
+    let abs_limit = ei.num(abs, "SLIP_RATIO_LIMIT").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.12);
+    let (abs_levels, abs_at) = level_order(&levels(c, abs, &ei), abs_limit);
     c.d.abs_levels = abs_levels.len();
     c.d.abs_default = if c.d.abs_on { abs_at } else { 0 };
     let tc_limit = ei.num("TRACTION_CONTROL", "SLIP_RATIO_LIMIT").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.12);
@@ -450,8 +453,11 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
             a.push(1, Val::Msg(m));
         }
         a.fields.sort_by_key(|x| x.num);
-        f(a, 2, ei.num("ABS", "RATE_HZ").filter(|v| *v > 1.0).unwrap_or(40.0));
-        pbx::i(a, 3, 4);
+        f(a, 2, ei.num(abs, "RATE_HZ").filter(|v| *v > 1.0).unwrap_or(40.0));
+        let channels = if abs == "ABS_V2" { ei.num(abs, "CHANNELS").unwrap_or(4.0).round() as i64 } else { 4 };
+        // (the game knows 1, 2 and 4)
+        let channels = match channels { ..=1 => 1, 2 | 3 => 2, _ => 4 };
+        pbx::i(a, 3, channels);
         // AC1's ABS works above 20 km/h (ABS::step)
         f(a, 4, 20.0);
     }
@@ -487,7 +493,8 @@ pub fn electronics(c: &mut Ctx) -> Result<()> {
         f(d, 5, g("DEAD_ZONE_POWER", 0.1));
         f(d, 6, g("MAX_SPIN_POWER", 0.2));
         f(d, 7, g("MAX_SPIN_COAST", 0.3));
-        f(d, 8, g("MIN_SPEED_KMH", 20.0));
+        // (AC1's has no lowest speed; EVO's 0 is none)
+        f(d, 8, g("MIN_SPEED_KMH", 0.0));
     } else {
         e.remove(3);
     }

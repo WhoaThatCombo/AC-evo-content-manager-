@@ -106,8 +106,8 @@ pub fn write(c: &mut Ctx) -> Result<()> {
                 f(&mut w, 13, angle);
             }
             // both games use it on the horizontal wings only (the stock
-            // F2004's FRONT -0.15 is AC1's)
-            if let Some(y) = a.num(&sec, "YAW_CL_GAIN").filter(|y| *y != 0.0) {
+            // F2004's FRONT -0.15 is AC1's); AC1 reads it from VERSION 3 on
+            if let Some(y) = a.num(&sec, "YAW_CL_GAIN").filter(|y| *y != 0.0 && a.num("HEADER", "VERSION").unwrap_or(0.0) >= 3.0) {
                 f(&mut w, 14, y);
             }
             // not AC1's: car::script's wings are the game's fans (f18
