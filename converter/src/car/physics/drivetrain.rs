@@ -405,6 +405,11 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     c.d.diff = diffs.main;
     write_drivetrain(c, traction_type, &diffs)?;
     let (p, co, pre) = (diffs.main[0], diffs.main[1], diffs.main[2]);
+    let ac1 = autoclutch_window(&dt);
+    let (lo, hi) = window_over_idle(ac1, c.d.idle, c.d.limiter);
+    if lo != ac1.0 {
+        c.note(format!("physics: autoclutch {:.0}-{:.0} rpm bites at the {:.0} rpm idle (EVO's engine would stall): {lo:.0}-{hi:.0}", ac1.0, ac1.1, c.d.idle));
+    }
     // ClutchData (CarData f25)
     let cl = at(&mut c.cd, &[25])?;
     // the SDK sample's clutch carries a stale whole-car message in fields 1 /
@@ -415,7 +420,6 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     let a = cl.msg_mut(3)?;
     a.set_str(1, &up_path);
     a.set_str(2, &dn_path);
-    let (lo, hi) = autoclutch_window(&dt);
     pbx::b(a, 3, num("HEADER", "VERSION", 0.0) > 2.0 && num("AUTOCLUTCH", "FORCED_ON", 0.0) != 0.0);
     f(a, 4, lo);
     f(a, 5, hi);
@@ -467,6 +471,23 @@ pub fn autoclutch_window(dt: &Ini) -> (f64, f64) {
     if lo == 0.0 || hi == 0.0 { (1500.0, 2500.0) } else { (lo, hi) }
 }
 
+/// The window moved over the idle. AC1's engine cannot stall, so its cars
+/// may keep the clutch half or fully in at idle (54 of 281 looked at: the
+/// Porsche 917/30 idles at 2700 with a 1150 - 1650 window); in EVO the
+/// clutch drags such an engine under `minimum`, where it makes no power,
+/// and the car never leaves the line. All 77 stock cars idle with the
+/// clutch open, 9 in 10 with the window starting at 1.09 x the idle or
+/// above.
+pub fn window_over_idle((lo, hi): (f64, f64), idle: f64, limiter: f64) -> (f64, f64) {
+    let from = (idle * 1.1).round();
+    if !(idle > 0.0) || lo >= idle {
+        return (lo, hi);
+    }
+    // wide enough to bite gently, and closed well before the limiter
+    let hi = (from + (hi - lo).max(500.0)).min(limiter.max(from + 400.0) * 0.9).max(from + 200.0);
+    (from, hi.round())
+}
+
 #[cfg(test)]
 mod response_tests {
     use super::*;
@@ -493,6 +514,17 @@ mod response_tests {
         assert!(downshift_protection(&dt, true).fields.is_empty());
         // paddles, no section: on, overrev 0, lock N
         assert_eq!(fields(&downshift_protection(&parse(""), false)).iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 4]);
+    }
+
+    #[test]
+    fn the_clutch_is_open_at_idle() {
+        // the 917/30, the X-Bow GTX; one that is fine as it is
+        assert_eq!(window_over_idle((1150.0, 1650.0), 2700.0, 8500.0), (2970.0, 3470.0));
+        assert_eq!(window_over_idle((100.0, 200.0), 1500.0, 7100.0), (1650.0, 2150.0));
+        assert_eq!(window_over_idle((1500.0, 2500.0), 900.0, 7000.0), (1500.0, 2500.0));
+        // an Indycar's (1200 - 9000, idling at 5000) closes under its limiter
+        let (lo, hi) = window_over_idle((1200.0, 9000.0), 5000.0, 12_000.0);
+        assert!(lo == 5500.0 && hi <= 10_800.0 && hi > lo);
     }
 
     #[test]
