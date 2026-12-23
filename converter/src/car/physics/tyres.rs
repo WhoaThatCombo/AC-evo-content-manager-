@@ -108,7 +108,10 @@ pub fn template(files: &crate::files::Files, base: &str, game: Option<&crate::io
     let mut cands: Vec<(String, Vec<u8>)> = Vec::new();
     if let Some(g) = game {
         let pre = format!("content\\cars\\common_phsx\\tyres\\{class}\\");
-        for e in g.entries.iter().filter(|e| e.path.to_lowercase().starts_with(&pre) && e.path.to_lowercase().ends_with(".tyre")) {
+        // (the f1 families hold their rain tyres too, the slicks' size to the
+        // millimetre: an F1 car's fronts came out on an intermediate)
+        let dry = |p: &str| !p.contains("_wet_") && !p.contains("_inter_");
+        for e in g.entries.iter().filter(|e| e.path.to_lowercase().starts_with(&pre) && e.path.to_lowercase().ends_with(".tyre") && dry(&e.path.to_lowercase())) {
             if let Ok(b) = g.read(e) {
                 cands.push((e.path.clone(), b));
             }
@@ -273,6 +276,11 @@ fn build(c: &mut Ctx, a: &Tyre, file: &str, class: &'static str, (t, mut out): (
         for (k, v) in fit.post_y.iter().chain(fit.post_x.iter()).enumerate() {
             f(md, 80 + k as u32, *v);
         }
+        // use_slip_falloff: without it the game leaves 80..85 unread
+        // (20260907 FUN_142369bd0) and the tyre keeps all its grip past the
+        // peak. The stock f1, wet and vintage families have it off: every
+        // car on f1_2004 (mu from 1.70) slid and locked at full grip
+        pbx::b(md, 79, true);
         md.fields.sort_by_key(|x| x.num);
     }
     {
