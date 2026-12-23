@@ -81,7 +81,7 @@ const EVO_KNOBS = [
   { id: 'scale', pages: ['drive', 'graphics'], group: 'Upscaler', env: 'EVOVIEW_RENDER_SCALE',
     kind: 'range', label: 'Render scale', min: 0.5, max: 1, step: 0.05, def: 1,
     when: v => !v('upscaler'), fmt: x => Math.round(x * 100) + ' %',
-    hint: 'Below 100 % TAA upsamples to the window.' },
+    hint: 'Below 100 % TAA upsamples to the window. 80 % is slightly softer and much lighter on the graphics card.' },
   // ---- pits (gfx-pits)
   { id: 'pit_start', pages: ['drive'], group: 'Pits', env: 'EVOVIEW_PIT_START', kind: 'select',
     label: 'Start', options: [['', 'On track'], ['box', 'Pit box'], ['garage', 'Garage'],
@@ -142,9 +142,9 @@ const EVO_KNOBS = [
     fmt: x => x ? String(x) : 'off', hint: 'Light rays through trees and stands when the sun is low.' },
   { id: 'tex_lod', pages: ['graphics'], group: 'Image', env: 'EVOVIEW_TEX_LOD', kind: 'select',
     label: 'Track textures', options: [['', 'Auto (full; very large tracks trim the biggest)'], ['0', 'Full'], ['1', 'Half']] },
-  { id: 'lod_scale', pages: ['graphics'], group: 'Image', env: 'EVOVIEW_LOD_SCALE', kind: 'range',
-    label: 'Detail distance', min: 1, max: 5, step: 0.5, def: 3, fmt: x => '×' + x,
-    hint: 'How far detailed models are kept. 1 is the old look.' },
+  { id: 'lod_quality', pages: ['graphics'], group: 'Image', env: 'EVOVIEW_LOD_QUALITY', kind: 'select',
+    label: 'Scenery detail', options: [['low', 'Low (fastest)'], ['', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']],
+    hint: 'How far detailed trees, grass and stands are kept, as the game’s LOD setting. Low leaves bare patches in distant grass.' },
   // ---- head movement (gfx-camera); defaults are the game's camerasettings
   { id: 'cam_head', pages: ['graphics'], group: 'Head movement', env: 'EVOVIEW_CAM_HEAD',
     kind: 'toggle', label: 'Head movement in the car', on: null, off: '0', def: true },
