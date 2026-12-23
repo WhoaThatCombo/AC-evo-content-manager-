@@ -128,9 +128,21 @@ pub fn open_source(car_dir: &Path) -> Result<Source> {
 }
 
 /// The bank's own parameters as generator definitions.
-/// The inputs of the game's transmission_generic (its engine_distance is FMOD's
-/// own, which the game does not set).
-const TRANSMISSION_INPUTS: [&str; 8] = ["drivetrain_speed", "gear", "step", "rpms", "throttle_position", "gear_up", "torque", "gear_dn"];
+/// What the game sets by name on the events of a role: the inputs every stock
+/// event of that kind declares (53 engine, 51 backfire, 50 turbo, 14 gearbox,
+/// 14 horn and 12 transmission events of 20261209). One the event lacks is a
+/// warning in the game's log every frame.
+fn game_inputs(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::EngineInt | Role::EngineExt => &["throttle_position", "backfire_type", "boost", "torque", "ignition", "gear", "limiter", "rpms",
+            "brake_position", "traction_control", "bov", "gear_up", "gear_dn", "speed", "starter"],
+        Role::Turbo => &["bov", "throttle_position", "boost", "rpms", "step"],
+        Role::Backfire => &["limiter", "throttle_position", "launch_control", "backfire_type", "boost", "rpms", "step"],
+        Role::GearBox => &["gear_up", "throttle_position", "gear_dn", "rpms", "gearbox_compressor", "gear_damage", "gear"],
+        Role::Transmission => &["drivetrain_speed", "gear", "step", "rpms", "throttle_position", "gear_up", "torque", "gear_dn"],
+        Role::Horn => &["horn_sound"],
+    }
+}
 
 fn param_defs(a: &Ac1Bank) -> BTreeMap<Guid, ParamDef> {
     a.bank.params.iter().map(|(g, p)| (*g, ParamDef { p: p.clone(), seek: a.seek.get(g).cloned(), bank: "ac1".into(), cursor: Vec::new() })).collect()
@@ -138,6 +150,21 @@ fn param_defs(a: &Ac1Bank) -> BTreeMap<Guid, ParamDef> {
 
 fn game_dir_of(content: &Path) -> Option<PathBuf> {
     if content.is_dir() { Some(content.to_path_buf()) } else { content.parent().map(Path::to_path_buf) }
+}
+
+/// Debug: each named event's parameters (name, range, initial, seek speed).
+pub fn event_params(car_dir: &Path) -> Result<Vec<String>> {
+    let s = open_source(car_dir)?;
+    let mut out = Vec::new();
+    for (path, g) in &s.paths {
+        let Some(e) = s.ac1.bank.events.get(g) else { continue };
+        let ps: Vec<String> = s.ac1.bank.params.values().filter(|p| e.pinst.iter().any(|i| i.xor(g) == p.id || *i == p.id)).map(|p| {
+            let sk = s.ac1.seek.get(&p.id).map(|sk| format!(" seek {:?}", sk.data.chunks_exact(4).map(|b| (u32::from_le_bytes(b.try_into().unwrap()), f32::from_le_bytes(b.try_into().unwrap()))).collect::<Vec<_>>())).unwrap_or_default();
+            format!("{} {}..{} init {} flags {} type {}{sk}", p.name, p.min, p.max, p.init, p.flags, p.ptype)
+        }).collect();
+        out.push(format!("{path}: {}", ps.join(" | ")));
+    }
+    Ok(out)
 }
 
 /// Debug: every named event of the AC1 bank, decompiled unchanged into a Studio project.
@@ -961,6 +988,31 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
             pmap.insert(p.id, fid);
         }
     }
+    // the turbine of a car whose script plays it (the T180s' jets: event `turbine`, started by
+    // graphics.lua with rpm, throttle, afterburner) where the car's turbo event is empty: the game's
+    // turbo slot plays it. The game knows no turbine, so the throttle works it - idling at 8000 rpm,
+    // 18400 at full gas (their physics script's own two ends), up in some three seconds and down as
+    // slowly through a seek modulator, the loudness in half a second. Its afterburner and damage
+    // layers stay at 0
+    let turbine = match (by_leaf.get("turbo"), by_leaf.get("turbine")) {
+        (t, Some(j)) if t.map(|t| silent(*t)).transpose()?.unwrap_or(true) && !silent(*j)? => Some(*j),
+        _ => None,
+    };
+    let mut bend: HashMap<Guid, ([(f32, f32); 2], f32)> = HashMap::default(); // follower -> (gas, AC1 value) ends, AC1 units a second
+    if let (Some(j), Some(tp)) = (turbine, gm.by_name.get("throttle_position").copied()) {
+        let own = &a.bank.events[&j].pinst;
+        for p in a.bank.params.values().filter(|p| own.iter().any(|i| i.xor(&j) == p.id)) {
+            let b = match p.name.as_str() {
+                "rpm" => ([(0.0, 8000f32.min(p.max)), (1.0, 18400f32.min(p.max))], 3500.0),
+                "throttle" => ([(0.0, 0.0), (1.0, 1.0)], 2.0),
+                _ => continue,
+            };
+            let fid = seeded(&o.car_id, "follow", &p.id);
+            follow.insert(fid, (tp, 1.0));
+            bend.insert(fid, b);
+            pmap.insert(p.id, fid);
+        }
+    }
     let gpar = |n: &str| -> Result<Guid> { gm.by_name.get(n).copied().ok_or_else(|| anyhow!("the game has no parameter {n} (game update?)")) };
     let pmax = |gp: &Guid| -> f32 {
         gm.params.params.get(gp).map(|d| if d.p.flags & 8 != 0 { d.p.max + 1.0 } else { d.p.max }).unwrap_or(1.0)
@@ -972,8 +1024,12 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     let mut built: Vec<(Role, String)> = Vec::new();
     let keep: BTreeSet<Guid> = gm.params.params.keys().copied().chain(gm.bus.values().copied()).collect();
     for role in Role::ALL {
-        let Some((mut leaf, mut ev)) = role.sources().iter().find_map(|n| by_leaf.get(*n).map(|g| (*n, *g))) else { continue };
-        if silent(ev)? {
+        let own = role.sources().iter().find_map(|n| by_leaf.get(*n).map(|g| (*n, *g)));
+        let Some((mut leaf, mut ev)) = own.or(turbine.filter(|_| role == Role::Turbo).map(|j| ("turbine", j))) else { continue };
+        if let Some(j) = turbine.filter(|_| role == Role::Turbo) {
+            notes.push(format!("sound: turbo from {} (the car's script plays it), on the throttle", src_bank.names[&j]));
+            (leaf, ev) = ("turbine", j);
+        } else if silent(ev)? {
             match custom.filter(|_| matches!(role, Role::EngineExt | Role::EngineInt)) {
                 Some(c) => {
                     notes.push(format!("sound: AC1 {} is silent - {} from {} (the car's script plays it)", src_bank.names[&ev], role.name(), src_bank.names[&c]));
@@ -1120,6 +1176,11 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         // the level offset sits on the event's mixer input (never automated; the runtime caps a bus
         // at +10 dB), any boost beyond that on the master
         let mut g = gains.get(&role).copied().unwrap_or(role.gain());
+        if role == Role::Turbo && turbine.is_some() {
+            // a jet is no turbo's whistle: in AC1 the Mach 6's is 5 dB under its engine at full
+            // gas, 6 m behind (their scripts' own volumes); at a turbo's level it came out 18 under
+            g += 13.0;
+        }
         // AC1's own mixer bus, where the car routes the event elsewhere than usual (engines and the
         // horn are levelled on their own)
         if !matches!(role, Role::EngineExt | Role::EngineInt | Role::Horn) {
@@ -1462,21 +1523,29 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
                 np.flags = 16;
                 np.ptype = 0;
                 let cid = seeded(&car, "follow-curve", gp);
-                cursor.push(Curve { id: cid, g2: cid, pts: vec![((np.min * scale).to_bits(), 0.0, 0.0, 0), ((np.max * scale).to_bits(), 1.0, 0.0, 0)] });
+                let unit = |v: f32| ((v - np.min) / (np.max - np.min).max(1e-6)).clamp(0.0, 1.0);
+                let ends = bend.get(gp).map_or([(np.min * scale, 0.0), (np.max * scale, 1.0)], |(b, _)| b.map(|(x, y)| (x, unit(y))));
+                cursor.push(Curve { id: cid, g2: cid, pts: ends.iter().map(|(x, y)| (x.to_bits(), *y, 0.0, 0)).collect() });
                 out_curve_param.insert(cid, *drv);
                 drivers.insert(*drv);
             }
-            out_params.insert(*gp, ParamDef { p: np, seek: a.seek.get(ap).map(|m| Modu { id: f(&m.id), target: *gp, ..m.clone() }), bank: "ac1".into(),
+            let mut seek = a.seek.get(ap).map(|m| Modu { id: f(&m.id), target: *gp, ..m.clone() });
+            if let Some((_, speed)) = bend.get(gp) {
+                // a seek modulator of the bank's own (Kunos' backfire throttle has one) at our speed, both ways
+                seek = a.seek.values().filter(|m| m.data.len() == 12).min_by_key(|m| m.id).map(|m| {
+                    let mut m = Modu { id: seeded(&car, "spool", gp), target: *gp, ..m.clone() };
+                    m.data[4..8].copy_from_slice(&speed.to_le_bytes());
+                    m.data[8..12].copy_from_slice(&speed.to_le_bytes());
+                    m
+                });
+            }
+            out_params.insert(*gp, ParamDef { p: np, seek, bank: "ac1".into(),
                 cursor });
         }
         // a follower's game parameter is an input of the event (the game sets it by name)
         used.extend(drivers.iter().copied());
-        // ... and what the game sets on every transmission event it plays (the
-        // stock transmission_generic's inputs): one the event lacks is a log
-        // warning a frame - 5 of them, 17 MB of log a drive
-        if role == Role::Transmission {
-            used.extend(TRANSMISSION_INPUTS.iter().filter_map(|n| gm.by_name.get(*n).copied()));
-        }
+        // ... and what the game sets on every event of its kind (game_inputs)
+        used.extend(game_inputs(role).iter().filter_map(|n| gm.by_name.get(*n).copied()));
         let mut ne = e.clone();
         ne.id = nev;
         ne.timeline = f(&e.timeline);
