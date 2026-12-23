@@ -334,7 +334,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     c.d.efficiency = match traction { 1 => 0.88, 2 => 0.82, _ => 0.85 };
     let ai = c.data_text("ai.ini").map(crate::ac1::ini::parse).unwrap_or_default();
     let shifter = auto_shifter(&dt, &ai);
-    c.d.shift_up_rpm = shifter.0.filter(|v| *v > c.d.idle && *v <= c.d.limiter + 1.0).unwrap_or(c.d.limiter * AUTO_UP_OF_LIMITER);
+    c.d.shift_up_rpm = up_point(shifter.0, c.d.idle, c.d.limiter);
     c.d.shift_down_rpm = shifter.1.filter(|v| *v > c.d.idle).unwrap_or(c.d.limiter * AUTO_DOWN_OF_LIMITER);
     let num = |s: &str, k: &str, d: f64| dt.num(s, k).unwrap_or(d);
     // AC1 reads 0 for a missing key, then falls back on some of them
@@ -429,6 +429,15 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
+/// The automatic's upshift, rpm: AC1's where it is one, but short of the
+/// limiter. AC1's box looks at the engine; EVO's at the road (faster than
+/// the gear at UP rpm on 0.95 of the rear tyre's radius), so a driven axle
+/// slipping a few per cent never gets there from the limiter: an Aventador
+/// SV (UP 8500 = LIMITER) sat in 1st at 76 km/h for good.
+pub fn up_point(own: Option<f64>, idle: f64, limiter: f64) -> f64 {
+    own.filter(|v| *v > idle && *v <= limiter + 1.0).unwrap_or(limiter * AUTO_UP_OF_LIMITER).min(limiter * 0.97)
+}
+
 /// AC1's auto-shifter (up, down, slip threshold, gas cut-off s):
 /// drivetrain.ini [AUTO_SHIFTER], or without that section ai.ini [GEARS].
 pub fn auto_shifter(dt: &Ini, ai: &Ini) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
@@ -514,6 +523,13 @@ mod response_tests {
         assert!(downshift_protection(&dt, true).fields.is_empty());
         // paddles, no section: on, overrev 0, lock N
         assert_eq!(fields(&downshift_protection(&parse(""), false)).iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 4]);
+    }
+
+    #[test]
+    fn the_automatic_shifts_before_the_limiter() {
+        assert_eq!(up_point(Some(8500.0), 900.0, 8500.0), 8245.0);
+        assert_eq!(up_point(Some(7000.0), 900.0, 8500.0), 7000.0);
+        assert!((up_point(None, 900.0, 8000.0) - 8000.0 * AUTO_UP_OF_LIMITER).abs() < 1e-9);
     }
 
     #[test]
