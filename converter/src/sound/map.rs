@@ -128,6 +128,10 @@ pub fn open_source(car_dir: &Path) -> Result<Source> {
 }
 
 /// The bank's own parameters as generator definitions.
+/// The inputs of the game's transmission_generic (its engine_distance is FMOD's
+/// own, which the game does not set).
+const TRANSMISSION_INPUTS: [&str; 8] = ["drivetrain_speed", "gear", "step", "rpms", "throttle_position", "gear_up", "torque", "gear_dn"];
+
 fn param_defs(a: &Ac1Bank) -> BTreeMap<Guid, ParamDef> {
     a.bank.params.iter().map(|(g, p)| (*g, ParamDef { p: p.clone(), seek: a.seek.get(g).cloned(), bank: "ac1".into(), cursor: Vec::new() })).collect()
 }
@@ -1467,6 +1471,12 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         }
         // a follower's game parameter is an input of the event (the game sets it by name)
         used.extend(drivers.iter().copied());
+        // ... and what the game sets on every transmission event it plays (the
+        // stock transmission_generic's inputs): one the event lacks is a log
+        // warning a frame - 5 of them, 17 MB of log a drive
+        if role == Role::Transmission {
+            used.extend(TRANSMISSION_INPUTS.iter().filter_map(|n| gm.by_name.get(*n).copied()));
+        }
         let mut ne = e.clone();
         ne.id = nev;
         ne.timeline = f(&e.timeline);
