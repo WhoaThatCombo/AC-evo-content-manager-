@@ -515,6 +515,20 @@ fn run() -> Result<()> {
                 }
             }
         }
+        "car-script" => {
+            for d in &a[2..] {
+                let d = Path::new(d);
+                let folder = d.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let data = aceconv::ac1::acd::read_car_data(d)?;
+                let t = std::time::Instant::now();
+                let ini = |n: &str| data.get(n).map(|t| aceconv::ac1::ini::parse(t)).unwrap_or_default();
+                match aceconv::car::script::measure(&folder, &data, &ini) {
+                    Ok(Some(m)) => println!("{folder}: {:.1} s\n{}", t.elapsed().as_secs_f64(), aceconv::car::script::table(&m)),
+                    Ok(None) => println!("{folder}: no physics script"),
+                    Err(e) => println!("{folder}: {e:#}"),
+                }
+            }
+        }
         "car-frame" => {
             let car = aceconv::ac1::car::Car::open(Path::new(arg(2)?))?;
             let k = car.kn5()?;

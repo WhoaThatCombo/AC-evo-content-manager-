@@ -73,6 +73,11 @@ pub const PLAIN: [[f64; 3]; 8] = [
     [0.13, 0.125, -0.014], [0.09, -0.11, 0.012], [0.4185, -0.0205, 0.12], [0.1053, -0.0202, 0.12],
 ];
 
+/// PLAIN's steering arm (m, ahead of the steering axis).
+pub fn plain_arm() -> f64 {
+    crate::car::physics::setup::steer_arm(&Geometry::DoubleWishbone(PLAIN)).unwrap_or(0.118)
+}
+
 /// The rates a COSMIC axle keeps in its `[<sec>_COILOVER_n]`, at the wheel:
 /// spring, bump, rebound, fast bump, fast rebound (0 = not given as a
 /// number). Force and travel both go through the lever, so each counts by the

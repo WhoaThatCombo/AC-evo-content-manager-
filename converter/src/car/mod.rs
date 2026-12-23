@@ -31,6 +31,7 @@ pub mod lights;
 pub mod materials;
 pub mod needles;
 pub mod physics;
+pub mod script;
 pub mod skins;
 pub mod sr;
 #[cfg(feature = "gpu")]
@@ -371,7 +372,9 @@ pub fn convert(o: &Opts) -> Result<Report> {
     } else {
         (o.donor_zip.clone(), o.refmats.clone())
     };
-    let car = Car::open(&o.ac1)?;
+    let mut car = Car::open(&o.ac1)?;
+    // what a CSP physics script does, as AC1 data the stages below carry
+    let scripted = script::apply(&mut car);
     let game = match &o.content {
         Some(c) if c.is_file() => Some(crate::validate::Game::open(c)?),
         _ => None,
@@ -381,6 +384,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let ident = identity::identity(&car, o.id.as_deref(), &taken, &brands);
     let (id, stem) = (ident.id.clone(), ident.stem.clone());
     let mut notes = vec![format!("identity: {} ({} {}, brand {}{})", id, ident.display, ident.year, ident.brand, if ident.stock_brand { ", stock" } else { "" })];
+    notes.extend(scripted);
     let donor = crate::files::load_donor(&donor_zip, identity::DONOR_ID).with_context(|| format!("donor {}", donor_zip.display()))?;
     let mut files = identity::clone_donor(donor, &ident);
     let base = ident.base();
@@ -554,7 +558,8 @@ pub fn physics_donor(donor_zip: &Path) -> Result<std::collections::BTreeMap<Stri
 /// files: what the converter would write for its drivetrain, engine, tyres,
 /// setup and AI, without building the package (a library sweep).
 pub fn physics_dry_run(ac1: &Path, donor: &std::collections::BTreeMap<String, Vec<u8>>, content: Option<&Path>) -> Result<serde_json::Value> {
-    let car = Car::open(ac1)?;
+    let mut car = Car::open(ac1)?;
+    let scripted = script::apply(&mut car);
     let ident = identity::identity(&car, None, &HashSet::default(), &Default::default());
     let mut d = Files::default();
     for (k, v) in donor {

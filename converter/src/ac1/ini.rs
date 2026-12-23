@@ -86,6 +86,17 @@ impl Ini {
     pub fn has(&self, section: &str) -> bool {
         self.sections.contains_key(&section.to_uppercase())
     }
+    /// Set keys of a section (made when it is not there).
+    pub fn put(&mut self, section: &str, kv: &[(&str, String)]) {
+        let s = self.sections.entry(section.to_uppercase()).or_default();
+        for (k, v) in kv {
+            s.insert(k.to_uppercase(), v.clone());
+        }
+    }
+    /// The file's text again.
+    pub fn text(&self) -> String {
+        self.sections.iter().map(|(s, kv)| format!("[{s}]\n{}\n", kv.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())).collect()
+    }
     /// Section names in file order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.sections.keys().map(|s| s.as_str())

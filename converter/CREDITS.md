@@ -23,6 +23,7 @@
 | image | MIT / Apache-2.0 | PNG / JPEG / TGA decoding |
 | lewton | MIT / Apache-2.0 | Vorbis decoding |
 | vorbis_rs (libvorbis, aoTuV) | BSD-3-Clause | optional Vorbis encoding |
+| mlua, lua-src (Lua 5.4, PUC-Rio) | MIT | running a car's own CSP physics script, sandboxed, to measure what it does |
 | liblzma (xz) | MIT / Apache-2.0 | share packages |
 | zstd, zstd-safe, zstd-sys (Zstandard by Meta) | MIT, BSD-3-Clause | share packages (optional codec) |
 | flate2 | MIT / Apache-2.0 | zlib (dynamic-track tiles) |

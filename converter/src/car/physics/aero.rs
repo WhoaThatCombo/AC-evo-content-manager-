@@ -59,7 +59,7 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     for (prefix, vertical) in [("WING_", false), ("FIN_", true)] {
         for (sec, _) in a.with_prefix(prefix).map(|(s, m)| (s.to_string(), m.clone())).collect::<Vec<_>>() {
             let mut w = tmpl.clone();
-            for k in [1u32, 2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] {
+            for k in [1u32, 2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] {
                 w.remove(k);
             }
             pbx::b(&mut w, 1, vertical);
@@ -109,6 +109,15 @@ pub fn write(c: &mut Ctx) -> Result<()> {
             // F2004's FRONT -0.15 is AC1's)
             if let Some(y) = a.num(&sec, "YAW_CL_GAIN").filter(|y| *y != 0.0) {
                 f(&mut w, 14, y);
+            }
+            // not AC1's: car::script's wings are the game's fans (f18
+            // has_fan, f19 fan_speed m/s; no stock car has one). Their lift
+            // goes with the fan's speed, not the car's, and they stop while
+            // the car travels backwards, where a wing's lift turns round
+            // (20261209 FUN_14266b6f0 / FUN_14266b0a0)
+            if let Some(v) = a.num(&sec, "FAN_SPEED") {
+                pbx::b(&mut w, 18, true);
+                f(&mut w, 19, v);
             }
             for (field, kind) in [(15u32, "CD"), (16, "CL")] {
                 for z in ["FRONT", "REAR", "LEFT", "RIGHT"] {

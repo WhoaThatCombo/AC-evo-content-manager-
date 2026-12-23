@@ -131,6 +131,12 @@ impl Car {
         kn5::parse(&self.kn5_map).with_context(|| format!("{}", self.kn5_path.display()))
     }
 
+    /// Put a data ini in place of the car's (both its forms).
+    pub fn set_ini(&mut self, name: &str, i: Ini) {
+        self.data.insert(name.to_lowercase(), i.text());
+        self.inis.insert(name.to_lowercase(), i);
+    }
+
     /// A data ini by file name (`car.ini`); empty when missing.
     pub fn ini(&self, name: &str) -> &Ini {
         static EMPTY: std::sync::OnceLock<Ini> = std::sync::OnceLock::new();

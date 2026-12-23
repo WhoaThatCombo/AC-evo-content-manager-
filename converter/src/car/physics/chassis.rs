@@ -291,11 +291,20 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
     c.d.steer_lock = lock;
     c.d.steer_ratio = ratio;
     let ff = clamp_note(c, "FFMULT", ci.num("CONTROLS", "FFMULT").unwrap_or(2.0), FF_MULT);
+    // rod travel per degree at the road wheel: the source's belongs to its own
+    // arm, and a free multibody (CSP's COSMIC) has none (the T-180s' 0.027
+    // asks PLAIN's 0.12 m arm for 0.3 m at full lock)
+    let own = ci.num("CONTROLS", "LINEAR_STEER_ROD_RATIO").unwrap_or(0.002);
+    let plain = c.src.axles[0].geometry == crate::source::Geometry::DoubleWishbone(crate::source::ac1::PLAIN);
+    let rod = if plain { crate::source::ac1::plain_arm() * 1f64.to_radians().tan() } else { own };
+    if plain && (own - rod).abs() > 0.0005 {
+        c.note(format!("physics: LINEAR_STEER_ROD_RATIO {own} is for the car's own suspension; {rod:.5} fits the wishbones it gets"));
+    }
     let k = at(&mut c.cd, &[8])?;
     f(k, 1, ff);
     f(k, 2, lock);
     f(k, 3, ratio);
-    f(k, 4, ci.num("CONTROLS", "LINEAR_STEER_ROD_RATIO").unwrap_or(0.002));
+    f(k, 4, rod);
     f(k, 5, ci.num("CONTROLS", "STEER_ASSIST").unwrap_or(1.0));
     Ok(())
 }
@@ -307,13 +316,14 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
 /// sign: AC1 ks_mazda_rx7_spirit_r's -0.0008 .. 0.0005 table is stock
 /// ks_mazda_rx7_fd's, and with the arm ahead of the axle a positive shift
 /// turns against the fronts in both (AC1 991, arm +0.26 m; stock RS 6, arm
-/// -0.17 m, negative). Not on a rear axle whose geometry is the template's.
+/// -0.17 m, negative). Not on a rear axle whose geometry is the template's; a CSP
+/// multibody (COSMIC) gets our own wishbones, whose arm is known.
 fn rear_steer(c: &mut Ctx) -> Result<()> {
     let mut m = Msg::default();
     let stages = ctrl::read_unknown_at_0(c, "ctrl_4ws.ini", "rear steer").unwrap_or_default();
     if stages.is_empty() {
         m.set(1, Val::Msg(Msg::default()));
-    } else if super::setup::steer_arm(&c.src.axles[1].geometry).is_none() || !matches!(c.src.axles[1].kind.as_str(), "DWB" | "STRUT") {
+    } else if super::setup::steer_arm(&c.src.axles[1].geometry).is_none() || !matches!(c.src.axles[1].kind.as_str(), "DWB" | "STRUT" | "COSMIC") {
         c.note("physics: ctrl_4ws.ini on a rear axle without AC1's own steering links: no rear steer");
         m.set(1, Val::Msg(Msg::default()));
     } else {
