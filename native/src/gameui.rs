@@ -354,6 +354,12 @@ pub fn back_to_pit() -> Value {
     json!({"ok": sent, "state": val, "error": if sent { Value::Null } else { json!(ok_str(&r).unwrap_or_default()) }})
 }
 
+/// Show this chart in free roam's minimap: "set", "already" or why not.
+pub fn minimap_chart(path: &str) -> String {
+    let Some(page) = hud_page() else { return "no HUD".into() };
+    run(&format!("({})({})", js::MINIMAP, json!(path)), &page, 4.0, 1, false).ok().and_then(|r| ok_str(&r)).unwrap_or_default()
+}
+
 pub fn set_mph(on: bool) -> Value {
     let Some(page) = hud_page() else { return json!({"ok": false, "error": "the HUD is not open"}) };
     let r = run(if on { js::MPH } else { js::MPH_OFF }, &page, 8.0, 2, false).unwrap_or_else(|e| json!({"ok": false, "error": e}));

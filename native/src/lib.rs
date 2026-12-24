@@ -65,6 +65,7 @@ pub mod pb;
 pub mod procs;
 pub mod profiles;
 pub mod protos;
+pub mod roammap;
 pub mod registry;
 pub mod proxy;
 pub mod push;

@@ -240,6 +240,25 @@ pub const JOIN_PUBLIC: &str = r###"
 })
 "###;
 
+/// Free roam's minimap: load `path` where the page would load Eifel's.
+pub const MINIMAP: &str = r###"
+(function(path){
+  if (window.__acecmChart === path) return 'already';
+  var all = document.querySelectorAll('*'), el = null;
+  for (var i = 0; i < all.length && !el; i++) {
+    var e = all[i];
+    if (e.tagName.indexOf('MAP') >= 0 && e.Map && typeof e.Map.load === 'function' && typeof e.initMap === 'function') el = e;
+  }
+  if (!el) return 'no-map';
+  var P = Object.getPrototypeOf(el.Map);
+  if (!P.__acecmLoad) P.__acecmLoad = P.load;
+  P.load = function(p){ return P.__acecmLoad.call(this, !p || /eifel\.terrainchart$/.test(p) ? path : p); };
+  window.__acecmChart = path;
+  try { el.initMap(false, function(){ if (el.centerOnPlayer) el.centerOnPlayer(); }); } catch (x) { return 'fail:' + x; }
+  return 'set';
+})
+"###;
+
 /// Free roam alone: set the options the game keeps for it, then start. Works
 /// on the menu pages and on the loading page.
 pub const OPEN_WORLD: &str = r###"

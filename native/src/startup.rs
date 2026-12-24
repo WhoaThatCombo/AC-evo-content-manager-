@@ -127,8 +127,11 @@ fn watch_lobby() {
 fn watch_hud() {
     std::thread::spawn(|| loop {
         let on = config::load().get("hud_mph").map(|v| !matches!(v, Value::Null | Value::Bool(false))).unwrap_or(false);
-        if on && crate::gameui::listening() && crate::gameui::hud_page().is_some() {
-            let _ = crate::gameui::set_mph(true);
+        if crate::gameui::listening() && crate::gameui::hud_page().is_some() {
+            if on {
+                let _ = crate::gameui::set_mph(true);
+            }
+            crate::roammap::tick();
         }
         std::thread::sleep(Duration::from_secs(5));
     });
