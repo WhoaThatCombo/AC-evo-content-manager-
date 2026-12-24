@@ -604,13 +604,17 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         }
         (false, "/api/cars") => json_resp(200, &blocking(crate::content::cars).await),
         (false, "/api/tracks") => json_resp(200, &blocking(crate::content::tracks).await),
-        (false, "/api/gamesettings") => json_resp(200, &blocking(|| {
+        (false, "/api/gamesettings") => { let only = q_flag(&query, "decodable"); json_resp(200, &blocking(move || {
             let mut v = crate::gamesettings::state();
-            if let (Some(a), Value::Object(b)) = (v.as_object_mut(), crate::gamesettings::discover()) {
+            if let (Some(a), Value::Object(mut b)) = (v.as_object_mut(), crate::gamesettings::discover()) {
+                // what the page lists; the folder holds thousands of others
+                if let Some(f) = b.get_mut("files").and_then(|f| f.as_array_mut()).filter(|_| only) {
+                    f.retain(|f| f["decodable"] == true);
+                }
                 a.extend(b);
             }
             v
-        }).await),
+        }).await) }
         (false, "/api/gamesettings/read") => {
             let f = q_get(&query, "file").unwrap_or_default();
             json_resp(200, &blocking(move || crate::gamesettings::read(&f)).await)

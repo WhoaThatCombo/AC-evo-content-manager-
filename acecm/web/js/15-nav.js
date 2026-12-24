@@ -498,7 +498,7 @@ rgbStep();
 go((location.hash || '#home').slice(1));
 // problems are worth noticing wherever you are, but they do not change
 // often - a slow tick is plenty and costs one small request.
-setInterval(refreshAttention, 20000);
+setInterval(() => { if (!document.hidden) refreshAttention(); }, 20000);
 // installing content is the one job that runs for minutes - show it wherever
 // the user happens to be, not only on the page that started it
 startProgressWatch();

@@ -100,6 +100,8 @@ fn watch_lobby() {
         let mut seen: Option<BTreeSet<u32>> = None;
         loop {
             let now: BTreeSet<u32> = crate::serverproc::server_pids().into_iter().collect();
+            // the same process list tells hotkey::watch about the game
+            let _ = crate::procs::game_running();
             if seen.as_ref() != Some(&now) {
                 seen = Some(now);
                 let _ = crate::lobby::refresh(0);

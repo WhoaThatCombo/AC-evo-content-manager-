@@ -5,7 +5,7 @@ let gsFile = 'input_settings.inputsettings';
 async function gameSettingsPage() {
   const p = $('#page');
   p.innerHTML = '';
-  const d = await api('gamesettings');
+  const d = await api('gamesettings?decodable=1');
 
   if (d.game_running)
     p.append(el('div', 'err', 'The game is <b>running</b>. It rewrites these '

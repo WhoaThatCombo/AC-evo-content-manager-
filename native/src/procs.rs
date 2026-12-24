@@ -357,9 +357,18 @@ pub fn tie_to_us(child: &std::process::Child) {
 #[cfg(not(windows))]
 pub fn tie_to_us(_child: &std::process::Child) {}
 
+static GAME_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Is the game itself running? (backend._game_running)
 pub fn game_running() -> bool {
-    !pids_named(&["AssettoCorsaEVO"]).is_empty()
+    let up = !pids_named(&["AssettoCorsaEVO"]).is_empty();
+    GAME_SEEN.store(up, std::sync::atomic::Ordering::Relaxed);
+    up
+}
+
+/// What game_running() said last, for free (a process list costs ~7 ms).
+pub fn game_seen() -> bool {
+    GAME_SEEN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(all(test, windows))]
