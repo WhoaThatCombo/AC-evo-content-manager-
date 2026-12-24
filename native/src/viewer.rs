@@ -106,6 +106,69 @@ fn mark(cars: &mut [Value]) {
     }
 }
 
+/// The cars with geometry in one package, first seen first.
+fn cars_in(pkg: &Path) -> std::io::Result<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    let mut have = HashSet::new();
+    for e in kspkg::entries_under(pkg, "content\\cars\\")? {
+        if e.size == 0 {
+            continue;
+        }
+        let low = e.path.to_lowercase();
+        if !low.starts_with("content\\cars\\") || !low.contains("\\meshes\\") || !low.ends_with(".mesh") {
+            continue;
+        }
+        let Some(id) = e.path.split('\\').nth(2) else { continue };
+        if !id.to_lowercase().starts_with("common") && have.insert(id.to_string()) {
+            out.push(id.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// What cars_in() said about each package, in <data>/viewer/packages.json.
+/// ⚠ A package's file table is 64 MB whatever its size, and the index is
+/// rebuilt at every start and after every install: with 47 mods that read
+/// 3 GB before the first page had its car list. Only a package that changed
+/// (size, time or the head of its table) is read again.
+struct PackageCars {
+    have: Map<String, Value>,
+    dirty: bool,
+}
+
+impl PackageCars {
+    fn path() -> PathBuf {
+        root().join("packages.json")
+    }
+
+    fn load() -> PackageCars {
+        let have = std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| match v { Value::Object(m) => Some(m), _ => None }).unwrap_or_default();
+        PackageCars { have, dirty: false }
+    }
+
+    fn of(&mut self, pkg: &str, refresh: bool) -> std::io::Result<Vec<String>> {
+        let id = kspkg::fingerprint(Path::new(pkg))?;
+        if !refresh {
+            if let Some(e) = self.have.get(pkg).filter(|e| e["id"].as_str() == Some(&id)) {
+                return Ok(e["cars"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default());
+            }
+        }
+        let cars = cars_in(Path::new(pkg))?;
+        self.have.insert(pkg.to_string(), json!({"id": id, "cars": cars}));
+        self.dirty = true;
+        Ok(cars)
+    }
+
+    fn save(mut self, now: &[(String, String)]) {
+        let n = self.have.len();
+        self.have.retain(|k, _| now.iter().any(|(_, p)| p == k));
+        if self.dirty || self.have.len() != n {
+            let _ = crate::safefs::write_atomic(&Self::path(), Value::Object(self.have).to_string().as_bytes());
+        }
+    }
+}
+
 /// Every car that has geometry, cached on the packages AND the mod folders.
 /// index(false), reused for a few seconds. ⚠ Each call lists every package,
 /// stats them, counts both mod folders and parses index.json - ~26 ms - and
@@ -115,15 +178,17 @@ static INDEX_MEM: std::sync::Mutex<Option<(std::time::Instant, Value)>> = std::s
 const INDEX_TTL_MS: u128 = 3000;
 
 pub fn index(refresh: bool) -> Value {
+    // (held while it is built: a second caller waits instead of building too)
+    let mut mem = INDEX_MEM.lock().unwrap_or_else(|e| e.into_inner());
     if !refresh {
-        if let Some((at, v)) = INDEX_MEM.lock().unwrap().as_ref() {
+        if let Some((at, v)) = mem.as_ref() {
             if at.elapsed().as_millis() < INDEX_TTL_MS {
                 return v.clone();
             }
         }
     }
     let v = index_now(refresh);
-    *INDEX_MEM.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+    *mem = Some((std::time::Instant::now(), v.clone()));
     v
 }
 
@@ -160,31 +225,22 @@ fn index_now(refresh: bool) -> Value {
     let mut found: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut order: Vec<String> = vec![];
     let mut bad = vec![];
+    let mut seen = PackageCars::load();
     for (m, pkg) in &pkgs {
         // ⚠ one unreadable package must not empty the whole list
-        match kspkg::entries(Path::new(pkg)) {
-            Ok(es) => {
-                for e in es {
-                    if e.size == 0 {
-                        continue;
-                    }
-                    let low = e.path.to_lowercase();
-                    if !low.starts_with("content\\cars\\") || !low.contains("\\meshes\\") || !low.ends_with(".mesh") {
-                        continue;
-                    }
-                    let parts: Vec<&str> = e.path.split('\\').collect();
-                    if parts.len() > 2 && !parts[2].to_lowercase().starts_with("common") {
-                        let id = parts[2].to_string();
-                        if !found.contains_key(&id) {
-                            order.push(id.clone());
-                            found.insert(id, (m.clone(), pkg.clone()));
-                        }
+        match seen.of(pkg, refresh) {
+            Ok(ids) => {
+                for id in ids {
+                    if !found.contains_key(&id) {
+                        order.push(id.clone());
+                        found.insert(id, (m.clone(), pkg.clone()));
                     }
                 }
             }
             Err(_) => bad.push(Path::new(pkg).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
         }
     }
+    seen.save(&pkgs);
     // a mod's real name is declared against its PRESET id; take the label
     // from the mod's own manifest for the folder id we list cars by
     let mut labels: Map<String, Value> = mods::car_names();

@@ -69,6 +69,16 @@ fn allow_share_port(port: u16) {
         logs::info(format!("share port {port}: if friends cannot fetch content, allow inbound TCP {port} in your firewall (firewalld: sudo firewall-cmd --add-port={port}/tcp)"));
         return;
     }
+    // nobody else can reach a server that listens on this PC only
+    if paths::listen().host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+        return;
+    }
+    // (netsh changes nothing without admin rights: three programs started at
+    // every launch only to be refused)
+    if !crate::launch::is_elevated() {
+        logs::warn(format!("firewall: could not open TCP {port} (need admin?): not running as administrator"));
+        return;
+    }
     let netsh = |args: &[String]| -> Option<std::process::Output> {
         let mut c = std::process::Command::new("netsh");
         c.args(args);

@@ -132,7 +132,7 @@ fn preset_ids(filename: &str) -> Vec<String> {
 
 fn scan(path: &str) -> std::io::Result<Map<String, Value>> {
     let p = Path::new(path);
-    let entries = kspkg::entries(p)?;
+    let entries = kspkg::entries_under(p, "content\\cars\\")?;
     let mut fh = File::open(p)?;
     let mut presets = Map::new();
     let mut variants = Map::new();
@@ -167,7 +167,6 @@ fn scan(path: &str) -> std::io::Result<Map<String, Value>> {
     let mut out = Map::new();
     out.insert("kspkg".into(), json!(path));
     out.insert("built".into(), json!(now));
-    out.insert("entries_seen".into(), json!(entries.len()));
     out.insert("presets".into(), Value::Object(presets));
     out.insert("variants".into(), Value::Object(variants));
     out.insert("models".into(), json!(models.keys().collect::<Vec<_>>()));

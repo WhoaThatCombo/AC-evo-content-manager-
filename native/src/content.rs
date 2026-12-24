@@ -113,11 +113,18 @@ fn content_key() -> String {
 static CACHE: Mutex<Option<(String, Value, Value)>> = Mutex::new(None);
 
 fn cached(which: usize) -> Value {
+    // ⚠ built by one caller, waited for by the others: at start the warm-up
+    // and the first page both asked, and each read every archive
+    static ONE: Mutex<()> = Mutex::new(());
+    let have = |k: &str| CACHE.lock().unwrap().as_ref().filter(|(ck, ..)| ck == k)
+        .map(|(_, c, t)| if which == 0 { c.clone() } else { t.clone() });
+    if let Some(v) = have(&content_key()) {
+        return v;
+    }
+    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let k = content_key();
-    if let Some((ck, c, t)) = CACHE.lock().unwrap().as_ref() {
-        if *ck == k {
-            return if which == 0 { c.clone() } else { t.clone() };
-        }
+    if let Some(v) = have(&k) {
+        return v;
     }
     let (c, t) = (cars_uncached(), tracks_uncached());
     *CACHE.lock().unwrap() = Some((k, c.clone(), t.clone()));

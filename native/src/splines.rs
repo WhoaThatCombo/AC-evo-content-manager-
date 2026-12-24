@@ -47,7 +47,7 @@ pub fn archive_index(refresh: bool) -> Vec<Value> {
         }
     }
     let mut out = vec![];
-    for e in kspkg::entries(Path::new(&pkg)).unwrap_or_default() {
+    for e in kspkg::entries_under(Path::new(&pkg), "content\\tracks\\").unwrap_or_default() {
         let parts: Vec<&str> = e.path.split('\\').collect();
         if parts.len() < 5 || parts[0].to_lowercase() != "content" || parts[1].to_lowercase() != "tracks" {
             continue;

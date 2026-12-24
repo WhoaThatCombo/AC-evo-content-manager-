@@ -36,12 +36,12 @@ pub fn backend_ws_url(port: i64) -> String {
 }
 
 #[cfg(windows)]
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
 }
 
 #[cfg(not(windows))]
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     // nothing on Linux needs elevation to patch the game
     unsafe { libc_geteuid() == 0 }
 }

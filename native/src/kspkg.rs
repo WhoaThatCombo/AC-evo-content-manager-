@@ -24,8 +24,14 @@ pub const TABLE: u64 = 64 * 1024 * 1024;
 /// start of the thing being decrypted - a file, or the table).
 pub fn decrypt(buf: &mut [u8], offset: u64) {
     let ph = (offset % 8) as usize;
-    for (i, b) in buf.iter_mut().enumerate() {
-        *b ^= KEY[(i + ph) % 8];
+    let key: [u8; 8] = std::array::from_fn(|i| KEY[(i + ph) % 8]);
+    let word = u64::from_ne_bytes(key);
+    let (words, rest) = buf.as_chunks_mut::<8>();
+    for w in words {
+        *w = (u64::from_ne_bytes(*w) ^ word).to_ne_bytes();
+    }
+    for (b, k) in rest.iter_mut().zip(key) {
+        *b ^= k;
     }
 }
 
@@ -83,6 +89,19 @@ fn parse_bucket(dec: &[u8]) -> Option<Entry> {
 /// Every named entry. ⚠ Empty for a file too small to BE an archive (a
 /// partial download in a mods folder must not abort the whole scan).
 pub fn entries(path: &Path) -> std::io::Result<Vec<Entry>> {
+    entries_under(path, "")
+}
+
+/// Every entry whose path starts with `prefix` (backslashes, any case):
+/// most callers want one folder of the game's 250,000 files, and a string
+/// for each of the others was most of the time. (Compared up to the first
+/// character that is not plain ASCII.)
+pub fn entries_under(path: &Path, prefix: &str) -> std::io::Result<Vec<Entry>> {
+    let prefix = prefix.as_bytes();
+    let prefix = &prefix[..prefix.iter().position(|b| !b.is_ascii()).unwrap_or(prefix.len())];
+    if prefix.len() >= 232 {
+        return Ok(vec![]); // longer than any path in the table
+    }
     let total = std::fs::metadata(path)?.len();
     if total < TABLE {
         return Ok(vec![]);
@@ -103,13 +122,38 @@ pub fn entries(path: &Path) -> std::io::Result<Vec<Entry>> {
             if *b == filler[..] {
                 continue;
             }
-            decrypt(b, 0); // buckets are 256-aligned: always phase 0
+            // buckets are 256-aligned: always phase 0
+            let (head, tail) = b.split_at_mut((prefix.len() + 7) & !7);
+            decrypt(head, 0);
+            if !head[..prefix.len()].iter().zip(prefix).all(|(a, p)| a.eq_ignore_ascii_case(p) || (*a == b'/' && *p == b'\\')) {
+                continue;
+            }
+            decrypt(tail, 0);
             if let Some(e) = parse_bucket(b) {
                 out.push(e);
             }
         }
     }
     Ok(out)
+}
+
+/// Is this still the archive we read? Its size, its time to the nanosecond
+/// and the first 256 records of its table, without reading all 64 MB.
+pub fn fingerprint(path: &Path) -> std::io::Result<String> {
+    let mut f = File::open(path)?;
+    let m = f.metadata()?;
+    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut head = Vec::new();
+    if m.len() >= TABLE {
+        f.seek(SeekFrom::Start(m.len() - TABLE))?;
+        f.take(256 * BUCKET as u64).read_to_end(&mut head)?;
+    }
+    let mut h = FNV_BASIS;
+    for w in head.chunks_exact(8) {
+        h = (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(FNV_PRIME);
+        h ^= h >> 29;
+    }
+    Ok(format!("{}:{t}:{h:016x}", m.len()))
 }
 
 /// The bytes of one entry, decrypted unless it is a .texturemips.
@@ -196,6 +240,47 @@ pub fn extract_one(path: &Path, entry_path: &str, dst: &Path) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decrypt_at_any_phase() {
+        for off in 0..9u64 {
+            for n in 0..20usize {
+                let mut b: Vec<u8> = (0..n as u8).collect();
+                decrypt(&mut b, off);
+                let want: Vec<u8> = (0..n).map(|i| i as u8 ^ KEY[(i + off as usize) % 8]).collect();
+                assert_eq!(b, want);
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_of_an_archive() {
+        let dir = crate::safefs::test_dir().join(format!("kspkg_under_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.kspkg");
+        let names = ["content\\cars\\a\\x.mesh", "Content\\Cars\\b\\y.mesh", "content\\tracks\\t\\z.mesh", "system\\q"];
+        let mut table = vec![0u8; TABLE as usize];
+        for (i, n) in names.iter().enumerate() {
+            let b = &mut table[i * BUCKET..(i + 1) * BUCKET];
+            b[..n.len()].copy_from_slice(n.as_bytes());
+            b[240..244].copy_from_slice(&(i as u32 + 1).to_le_bytes());
+            b[248..256].copy_from_slice(&(i as u64 * 10).to_le_bytes());
+        }
+        decrypt(&mut table, 0);
+        std::fs::write(&p, &table).unwrap();
+        let get = |pre: &str| entries_under(&p, pre).unwrap().into_iter().map(|e| (e.path, e.size, e.offset)).collect::<Vec<_>>();
+        assert_eq!(get("").len(), 4);
+        assert_eq!(get("content\\cars\\"), vec![(names[0].to_string(), 1, 0), (names[1].to_string(), 2, 10)]);
+        assert_eq!(get("content\\tracks\\t\\"), vec![(names[2].to_string(), 3, 20)]);
+        assert!(get("content\\cars\\a\\x.mesh.longer").is_empty());
+        // the same archive again; another one after a change
+        let id = fingerprint(&p).unwrap();
+        assert_eq!(id, fingerprint(&p).unwrap());
+        table[7] ^= 1;
+        std::fs::write(&p, &table).unwrap();
+        assert_ne!(id, fingerprint(&p).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn fnv_utf16() {

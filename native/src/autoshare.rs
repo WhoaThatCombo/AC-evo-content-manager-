@@ -208,7 +208,7 @@ pub fn in_server_package(folder: &str) -> bool {
     let stamp = (m.len(), m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0));
     let mut g = IN_PKG.lock().unwrap();
     if g.as_ref().map(|(s, _)| *s != stamp).unwrap_or(true) {
-        let Ok(es) = crate::kspkg::entries(&pkg) else { return false };
+        let Ok(es) = crate::kspkg::entries_under(&pkg, "content\\tracks\\") else { return false };
         let mut found = HashSet::new();
         for e in es {
             let low = e.path.to_lowercase().replace('/', "\\");

@@ -183,6 +183,12 @@ pub fn pool() -> DescriptorPool {
     if let Some(p) = POOL.lock().unwrap().as_ref() {
         return p.clone();
     }
+    // (one builds it, the others wait: at start several want it at once)
+    static ONE: Mutex<()> = Mutex::new(());
+    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = POOL.lock().unwrap().as_ref() {
+        return p.clone();
+    }
     let _ = extract(false);
     let mut files: BTreeMap<String, FileDescriptorProto> = BTreeMap::new();
     for p in descs(&cache_dir()) {
@@ -192,8 +198,38 @@ pub fn pool() -> DescriptorPool {
             }
         }
     }
+    let pool = link(files.into_values().collect());
+    *POOL.lock().unwrap() = Some(pool.clone());
+    pool
+}
+
+/// One pool of these files, each after the ones it needs.
+fn link(files: Vec<FileDescriptorProto>) -> DescriptorPool {
+    // ⚠ in one go when they fit: added one by one, every file made the pool
+    // copy and check itself again
+    let mut order: Vec<FileDescriptorProto> = Vec::new();
+    let mut done: std::collections::HashSet<String> = Default::default();
+    let mut left = files.clone();
+    loop {
+        let before = left.len();
+        for fd in std::mem::take(&mut left) {
+            if fd.dependency.iter().all(|d| done.contains(d)) {
+                done.insert(fd.name.clone().unwrap_or_default());
+                order.push(fd);
+            } else {
+                left.push(fd);
+            }
+        }
+        if left.is_empty() || left.len() == before {
+            break;
+        }
+    }
     let mut pool = DescriptorPool::new();
-    let mut pending: Vec<FileDescriptorProto> = files.into_values().collect();
+    if pool.add_file_descriptor_protos(order).is_ok() {
+        return pool;
+    }
+    let mut pool = DescriptorPool::new();
+    let mut pending = files;
     loop {
         let before = pending.len();
         pending.retain(|fd| pool.add_file_descriptor_proto(fd.clone()).is_err());
@@ -201,7 +237,6 @@ pub fn pool() -> DescriptorPool {
             break;
         }
     }
-    *POOL.lock().unwrap() = Some(pool.clone());
     pool
 }
 

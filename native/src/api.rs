@@ -959,8 +959,9 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/events/snapshot") => { let f = q_flag(&query, "fresh"); json_resp(200, &blocking(move || crate::events::snapshot(f)).await) }
         (false, "/api/events") => events_stream(),
         (false, "/api/drive") => json_resp(200, &blocking(|| {
-            // fills in any car with no picture yet, in the background
-            crate::thumbs::ensure_renders();
+            // fills in any car with no picture yet, in the background (also
+            // the check itself: the page does not need its answer)
+            std::thread::spawn(crate::thumbs::ensure_renders);
             crate::drive::options()
         }).await),
         (false, "/api/drive/servers") => json_resp(200, &blocking(crate::drive::public_servers).await),

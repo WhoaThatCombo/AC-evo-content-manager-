@@ -268,7 +268,7 @@ fn layouts(pkg: &Path) -> BTreeMap<String, Vec<String>> {
         }
     }
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for e in crate::kspkg::entries(pkg).unwrap_or_default() {
+    for e in crate::kspkg::entries_under(pkg, "content\\tracks\\").unwrap_or_default() {
         let low = e.path.to_lowercase();
         let Some(rest) = low.strip_prefix("content\\tracks\\") else { continue };
         let Some(stem) = low.rsplit('\\').next().and_then(|f| f.strip_suffix(".ideal_line.aisplinedata")) else { continue };

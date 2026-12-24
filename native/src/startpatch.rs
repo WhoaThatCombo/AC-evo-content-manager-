@@ -354,8 +354,8 @@ pub fn state() -> Value {
             return v.clone();
         }
     }
-    let Ok(d) = std::fs::read(&exe) else { return json!({"error": "cannot read the game exe"}) };
-    let v = json!({"fast": state_of(&d, Mod::Fast), "skip": state_of(&d, Mod::Skip)});
+    let seen = backend::exe_facts("startmods", &exe, |d| json!({"fast": state_of(d, Mod::Fast), "skip": state_of(d, Mod::Skip)}));
+    let Ok(v) = seen else { return json!({"error": "cannot read the game exe"}) };
     if let Some(k) = key {
         *STATE.lock().unwrap() = Some((k, v.clone()));
     }
