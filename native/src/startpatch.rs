@@ -6,6 +6,9 @@
 //!   entries, again: 44 s with 47 car mods. Sorted once after the last
 //!   instead: 9 s, the same lists. (The hash list is still sorted every time,
 //!   0.3 s in all: which of two packages with the same file wins hangs on it.)
+//!   The table itself is 64 MB at the end of each package, nearly all of it
+//!   empty in a mod; it is read up to its first empty entry, where the game
+//!   stops looking anyway: 5 to 7 s less with 47 car mods.
 //! * `skip`: started with `-url=<anything>`, the game shows its loading screen
 //!   where it would open the menu, once. Drive then joins a server from there
 //!   and the menu is never seen. (`-url` does nothing else but skip the intro;
@@ -299,11 +302,43 @@ fn skip(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
     ])
 }
 
-fn sites(d: &[u8], m: Mod) -> Result<Vec<Site>, String> {
-    let im = Image::read(d).ok_or("not a 64-bit exe")?;
+/// The table of a package, 256 KB at a time until an empty entry. (Entry:
+/// 256 bytes, its hash at +e8; the used ones come first.)
+fn tables(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    let rest = "48 8b d3 48 8d 4c 24 60 ff 15 ?4 48 8b 44 24 60 48 63 48 04 48 8d 44 24 60 48 03 c8 ff 15 ?4 84 c0 0f 85 ?4 41 b8 00 00 00 04 48 8b d3 49 8b cf e8 ?4 33 ff 44 8b e7 4c 8b f3";
+    let v = only(d, im, rest, "the table read")? - 6;
+    let (read, fail, bad, dec, end) = (im.rel(d, v + 16), im.rel(d, v + 39), im.rel(d, v + 47), im.rel(d, v + 64), im.at(v + 68));
+    let l = im.at(only(d, im, "41 81 fc 00 00 04 00 0f 83 ?4 49 8b 86 e8 00 00 00 48 85 c0 0f 84 ?4", "the table loop")?);
+    if !(end + 1..end + 0x40).contains(&l) {
+        return Err("the table loop: elsewhere".into());
+    }
+    let c = cave(d, im, v, 0x70)?;
+    let mut k = Code::new(c);
+    k.put(&[0x4c, 0x8b, 0xf3]);
+    let again = c + k.b.len() as u64;
+    // read(stream, r14, 256 KB); failed? -> as before; decode(r15, r14, 256 KB)
+    k.put(&[0x41, 0xb8, 0, 0, 4, 0, 0x49, 0x8b, 0xd6, 0x48, 0x8d, 0x4c, 0x24, 0x60]).rel(&[0xff, 0x15], read);
+    k.put(&[0x48, 0x8b, 0x44, 0x24, 0x60, 0x48, 0x63, 0x48, 0x04, 0x48, 0x8d, 0x44, 0x24, 0x60, 0x48, 0x03, 0xc8]).rel(&[0xff, 0x15], fail);
+    k.put(&[0x84, 0xc0]).rel(&[0x0f, 0x85], bad);
+    k.put(&[0x41, 0xb8, 0, 0, 4, 0, 0x49, 0x8b, 0xd6, 0x49, 0x8b, 0xcf]).rel(&[0xe8], dec);
+    // r14 += 256 KB; the last entry read is empty, or the table is full: done
+    k.put(&[0x49, 0x81, 0xc6, 0, 0, 4, 0, 0x49, 0x83, 0x7e, 0xe8, 0x00]).rel(&[0x0f, 0x84], end);
+    k.put(&[0x48, 0x8d, 0x83, 0, 0, 0, 4, 0x4c, 0x3b, 0xf0]).rel(&[0x0f, 0x82], again).rel(&[0xe9], end);
+    let co = im.off(c).ok_or("bad cave")?;
+    Ok(vec![
+        Site { off: v, old: vec![0x41, 0xb8, 0, 0, 0, 4], new: jump(im, v, c, 6) },
+        Site { off: co, old: vec![0xcc; k.b.len()], new: k.b },
+    ])
+}
+
+type Part = fn(&[u8], &Image) -> Result<Vec<Site>, String>;
+
+/// What a mod is made of. A part that this version of the game cannot take is
+/// left out; the others still help.
+fn parts(m: Mod) -> &'static [Part] {
     match m {
-        Mod::Fast => fast(d, &im),
-        Mod::Skip => skip(d, &im),
+        Mod::Fast => &[fast, tables],
+        Mod::Skip => &[skip],
     }
 }
 
@@ -321,23 +356,36 @@ fn applied(d: &[u8], s: &[Site]) -> Result<bool, String> {
 
 /// The exe with the mod put in or taken out; None: it already is so.
 fn change(d: &[u8], m: Mod, on: bool) -> Result<Option<Vec<u8>>, String> {
-    let s = sites(d, m)?;
-    if applied(d, &s)? == on {
-        return Ok(None);
-    }
+    let im = Image::read(d).ok_or("not a 64-bit exe")?;
     let mut out = d.to_vec();
-    for x in &s {
-        let b = if on { &x.new } else { &x.old };
-        out[x.off..x.off + b.len()].copy_from_slice(b);
+    let (mut works, mut why) = (0, String::new());
+    for p in parts(m) {
+        // (found in what the parts before it left: each takes its own room)
+        let s = match p(&out, &im).and_then(|s| applied(&out, &s).map(|a| (s, a))) {
+            Ok((s, a)) => { works += 1; if a == on { continue } s }
+            Err(e) => { why = e; continue }
+        };
+        for x in &s {
+            let b = if on { &x.new } else { &x.old };
+            out[x.off..x.off + b.len()].copy_from_slice(b);
+        }
     }
-    Ok(Some(out))
+    if works == 0 {
+        return Err(why);
+    }
+    Ok((out != d).then_some(out))
 }
 
+/// Applied: every part that this version can take is in.
 fn state_of(d: &[u8], m: Mod) -> Value {
-    match sites(d, m).and_then(|s| applied(d, &s)) {
-        Ok(on) => json!({"applied": on, "available": true}),
-        Err(e) => json!({"applied": false, "available": false, "error": e}),
+    let Some(im) = Image::read(d) else { return json!({"applied": false, "available": false, "error": "not a 64-bit exe"}) };
+    let all: Vec<_> = parts(m).iter().map(|p| p(d, &im).and_then(|s| applied(d, &s))).collect();
+    let on: Vec<bool> = all.iter().filter_map(|r| r.as_ref().ok().copied()).collect();
+    if on.is_empty() {
+        let e = all.into_iter().find_map(|r| r.err()).unwrap_or_default();
+        return json!({"applied": false, "available": false, "error": e});
     }
+    json!({"applied": on.iter().all(|a| *a), "available": true})
 }
 
 static STATE: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
@@ -457,14 +505,19 @@ mod tests {
         }
         if let Ok(p) = std::env::var("ACECM_TEST_EXE_DONE") {
             let d = std::fs::read(p).unwrap();
-            for m in [Mod::Fast, Mod::Skip] {
-                assert!(change(&d, m, true).unwrap().is_none(), "{m:?} not seen as in");
+            assert!(change(&d, Mod::Skip, true).unwrap().is_none(), "Skip not seen as in");
+            // made before there was a second part: that one goes in, the first is seen
+            let more = change(&d, Mod::Fast, true).unwrap().unwrap();
+            assert!(state_of(&more, Mod::Fast)["applied"] == true && state_of(&d, Mod::Fast)["applied"] == false);
+            // ACECM_TEST_OUT=<where to write it>, to try it in the game
+            if let Ok(p) = std::env::var("ACECM_TEST_OUT") {
+                std::fs::write(p, &more).unwrap();
             }
             let off = change(&change(&d, Mod::Skip, false).unwrap().unwrap(), Mod::Fast, false).unwrap().unwrap();
             if let Ok(p) = std::env::var("ACECM_TEST_EXE") {
                 assert!(off == std::fs::read(p).unwrap());
             }
         }
-        assert!(sites(b"MZ not an exe", Mod::Fast).is_err());
+        assert!(change(b"MZ not an exe", Mod::Fast, true).is_err());
     }
 }
