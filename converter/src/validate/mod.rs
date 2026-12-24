@@ -1220,6 +1220,11 @@ fn check_ai_splines(files: &BTreeMap<String, Vec<u8>>, prefix: &str, r: &mut Rep
                     if kind == "ideal_line" && p.control_points == 0 {
                         r.warn(format!("{rel}: no control points (f7)"));
                     }
+                    if kind == "ideal_line" {
+                        for e in pit_zone_problems(&stem, &p.points, med, &get) {
+                            r.err(e);
+                        }
+                    }
                 }
             }
         }
@@ -1233,6 +1238,28 @@ fn check_ai_splines(files: &BTreeMap<String, Vec<u8>>, prefix: &str, r: &mut Rep
             None => r.warn(format!("{stem}: no {rel}")),
         }
     }
+}
+
+/// The racing line and the grid must lie outside the pit lane's zones, as on
+/// every stock track (pits.rs): the game takes a car in one for a car in the
+/// pits, and its AI drives in and stays.
+fn pit_zone_problems<'a>(stem: &str, line: &[[f32; 3]], step: f32, get: &dyn Fn(&str) -> Option<&'a Vec<u8>>) -> Vec<String> {
+    let name = stem.strip_prefix("layout_").unwrap_or(stem);
+    let Some(b) = get(&format!("containers\\pitlane_zones_{name}.scene")) else { return Vec::new() };
+    let grid: Vec<[f32; 3]> = get(&format!("containers\\spawnpoints_grid_{name}.scene")).map(|b| entities(b)).unwrap_or_default().iter().filter(|e| entity_kind(e).as_deref() == Some("Start Pos"))
+        .filter_map(|e| e.sub(4)?.sub(1)).map(|p| [p.f32(1).unwrap_or(0.0), p.f32(2).unwrap_or(0.0), p.f32(3).unwrap_or(0.0)]).collect();
+    let mut out = Vec::new();
+    for (zone, poly) in crate::track::pits::read(b) {
+        let on = crate::track::pits::inside(&poly, line).len();
+        if on > 0 {
+            out.push(format!("{stem}: the racing line runs through the pit lane zone {zone} for about {:.0} m: the game takes cars there for cars in the pits, AI cars drive in and stay", (on as f32 * step).max(1.0)));
+        }
+        let n = crate::track::pits::inside(&poly, &grid).len();
+        if n > 0 {
+            out.push(format!("{stem}: {n} grid place(s) lie in the pit lane zone {zone}"));
+        }
+    }
+    out
 }
 
 /// dynamic_track/<L>.dynamictrackpresetcompressed: parses (track::dyntrack),

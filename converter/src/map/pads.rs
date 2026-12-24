@@ -14,7 +14,6 @@
 use super::library;
 use super::meshout::Buf;
 use super::project::Project;
-use super::roads::Index;
 use super::terrain::{Land, APRON};
 use super::v::{self, smooth, V3};
 use crate::det::HashMap;
@@ -127,21 +126,14 @@ impl Pads {
 }
 
 /// The road edge nearest to a point: (metres to it, where).
-fn edge(ix: &Index, x: f32, z: f32) -> Option<(f32, V3)> {
-    let mut best: Option<(f32, V3)> = None;
-    for r in &ix.roads.roads {
-        let q = [x, 0.0, z];
-        let (s, _) = r.nearest(q);
-        let st = r.at(s);
-        // (a bridge overhead is no neighbour)
-        let u = v::dot(v::sub(q, [st.pos[0], 0.0, st.pos[2]]), v::norm([st.left[0], 0.0, st.left[2]]));
-        let e = r.point(s, u.clamp(-st.half, st.half));
-        let d = v::flat(e, q);
-        if r.def.shape_terrain != Some(0.0) && best.map_or(true, |b| d < b.0) {
-            best = Some((d, e));
-        }
-    }
-    best
+fn edge(land: &Land, x: f32, z: f32) -> Option<(f32, V3)> {
+    // (a bridge overhead is no neighbour)
+    let ix = land.roads;
+    let n = ix.near(x, z).into_iter().filter(|n| n.road.map_or(false, |r| land.on_deck(r, n.s).is_none() && ix.roads.roads[r].def.shape_terrain != Some(0.0))).min_by(|a, b| a.out.total_cmp(&b.out))?;
+    let r = &ix.roads.roads[n.road?];
+    let st = r.at(n.s);
+    let e = r.point(n.s, n.u.clamp(-st.half, st.half));
+    Some((v::flat(e, [x, 0.0, z]), e))
 }
 
 fn mean(land: &Land, p: &Pad) -> f32 {
@@ -180,7 +172,7 @@ pub fn find(p: &Project, land: &Land) -> Vec<Pad> {
         let mut pad = Pad { c: [o.pos[0], o.pos[2]], fwd: [f[0], f[2]], half: [(hi[0] - lo[0]) * 0.5 * s[0] + ROOM, (hi[2] - lo[2]) * 0.5 * s[2] + ROOM], y: 0.0, rise: 0.0, start: -1e6, kind: None };
         pad.c = pad.point((hi[0] + lo[0]) * 0.5 * s[0], (hi[2] + lo[2]) * 0.5 * s[2]);
         pad.y = mean(land, &pad);
-        if let Some((_, e)) = edge(land.roads, pad.c[0], pad.c[1]) {
+        if let Some((_, e)) = edge(land, pad.c[0], pad.c[1]) {
             // a short way up or down from the road
             let d = pad.out(e[0], e[2]).max(0.0);
             if d < 60.0 {
@@ -209,7 +201,7 @@ pub fn find(p: &Project, land: &Land) -> Vec<Pad> {
         yard(o, land, &mut out);
     }
     // each stays within reach of its road
-    let reach: Vec<(f32, f32)> = out.iter().map(|p| match edge(land.roads, p.c[0], p.c[1]) {
+    let reach: Vec<(f32, f32)> = out.iter().map(|p| match edge(land, p.c[0], p.c[1]) {
         Some((_, e)) => { let d = p.out(e[0], e[2]).max(0.0); if d < 60.0 { (e[1] - 0.15 - 0.17 * d, e[1] + 0.05 + 0.17 * d) } else { (-1e6, 1e6) } }
         None => (-1e6, 1e6),
     }).collect();
@@ -234,8 +226,15 @@ pub fn find(p: &Project, land: &Land) -> Vec<Pad> {
 /// that can be driven.
 fn settle(l: &mut [Pad], reach: &[(f32, f32)]) {
     let mut near: Vec<(usize, usize, f32)> = Vec::new();
+    // (a town has a thousand: only those in cells beside each other)
+    const C: f32 = 96.0;
+    let cell = |p: &Pad| ((p.c[0] / C).floor() as i32, (p.c[1] / C).floor() as i32);
+    let mut grid: std::collections::BTreeMap<(i32, i32), Vec<usize>> = Default::default();
     for i in 0..l.len() {
-        for j in 0..i {
+        let (cx, cz) = cell(&l[i]);
+        let before: Vec<usize> = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (cx + a, cz + b))).filter_map(|k| grid.get(&k)).flatten().copied().collect();
+        grid.entry((cx, cz)).or_default().push(i);
+        for j in before {
             let (a, b) = (l[i], l[j]);
             if (a.c[0] - b.c[0]).hypot(a.c[1] - b.c[1]) > a.half[0].hypot(a.half[1]) + b.half[0].hypot(b.half[1]) + 30.0 {
                 continue;
@@ -265,7 +264,7 @@ fn yard(o: &super::project::Object, land: &Land, out: &mut Vec<Pad>) {
     let Some(first) = off.first() else { return };
     let ground = o.s("ground").unwrap_or("asphalt");
     let there = land.ground.kind(first.0[0], first.0[2]);
-    let kind = match ground { "none" => None, "gravel" => Some(3), "concrete" => Some(7), _ => Some(6) }.filter(|_| !matches!(there, 3 | 6 | 7));
+    let kind = match ground { "none" => None, "gravel" => Some(3), "concrete" => Some(7), _ => Some(6) }.map(|k| if matches!(there, 3 | 6 | 7) { there } else { k });
     let f = v::heading(first.1);
     let mut pad = Pad { c: [first.0[0], first.0[2]], fwd: [f[0], f[2]], half: [0.0; 2], y: 0.0, rise: 0.0, start: -1e6, kind };
     let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
@@ -283,7 +282,7 @@ fn yard(o: &super::project::Object, land: &Land, out: &mut Vec<Pad>) {
     // at a petrol station or a garage: level with it
     let at = out.iter().filter(|q| q.rise == 0.0 && off.iter().any(|(s, _)| q.out(s[0], s[2]) < 3.0)).map(|q| q.y).next();
     pad.y = at.unwrap_or(pad.y);
-    if let Some((_, e)) = edge(land.roads, pad.c[0], pad.c[1]) {
+    if let Some((_, e)) = edge(land, pad.c[0], pad.c[1]) {
         let d = pad.out(e[0], e[2]).max(0.0);
         if d < DRIVE && at.is_none() {
             pad.y = pad.y.clamp(e[1] - 0.1 - 0.07 * d, e[1] + 0.02 + 0.07 * d);
@@ -295,7 +294,11 @@ fn yard(o: &super::project::Object, land: &Land, out: &mut Vec<Pad>) {
 /// The way from a paved yard to the nearest road, `half` its half width.
 fn drive(pad: &Pad, land: &Land, half: f32) -> Option<Pad> {
     let kind = pad.kind?;
-    let (_, e) = edge(land.roads, pad.c[0], pad.c[1])?;
+    let (_, e) = edge(land, pad.c[0], pad.c[1])?;
+    // (not onto a race track)
+    if land.roads.near(e[0], e[2]).iter().any(|n| n.out < 0.5 && n.road.map_or(false, |r| land.roads.roads.roads[r].race || land.roads.roads.roads[r].pit)) {
+        return None;
+    }
     let d = pad.out(e[0], e[2]).max(0.0);
     if !(0.3..DRIVE).contains(&d) {
         return None;
@@ -321,7 +324,7 @@ fn straight(pad: &Pad, land: &Land, u: f32, kind: u8) -> Option<Pad> {
     let mut long = 0.0;
     let e = loop {
         let q = [from[0] + f[0] * long, from[1] + f[1] * long];
-        if let Some(n) = land.roads.near(q[0], q[1]).into_iter().find(|n| n.out < 0.1) {
+        if let Some(n) = land.roads.near(q[0], q[1]).into_iter().find(|n| n.out < 0.1 && n.road.map_or(true, |r| land.on_deck(r, n.s).is_none())) {
             break n.y;
         }
         long += 0.5;
@@ -400,7 +403,7 @@ pub fn shift(p: &mut Project, before: &dyn Fn(f32, f32) -> f32, after: &dyn Fn(f
 mod tests {
     use super::*;
     use crate::map::project::{Ground, Node, Road};
-    use crate::map::roads;
+    use crate::map::roads::{self, Index};
 
     #[test]
     fn a_house_and_a_car_park_on_a_slope_stand_level() {

@@ -86,7 +86,7 @@ fn roads(ways: &[Way], x0: f32, z0: f32, side: f32, px: usize) -> Option<Image> 
 /// Write the chart of a map: its file beside the scene, its tiles in
 /// `generated\chart`. `area`: the land there is, `land` its colour.
 /// Returns the number of tiles.
-pub fn write(out: &Path, id: &str, ways: &[Way], area: ([f32; 2], [f32; 2]), land: &(dyn Fn(f32, f32) -> C3 + Sync), pkg: Option<&Pkg>) -> Result<usize> {
+pub fn write(out: &Path, id: &str, ways: &[Way], area: ([f32; 2], [f32; 2]), land: &(dyn Fn(f32, f32) -> C3 + Sync), pkg: Option<&Pkg>, quick: bool) -> Result<usize> {
     let (lo, hi) = area;
     if !(lo[0].is_finite() && hi[0] > lo[0] && hi[1] > lo[1] && hi[0] - lo[0] < 60_000.0 && hi[1] - lo[1] < 60_000.0) {
         return Ok(0);
@@ -100,6 +100,20 @@ pub fn write(out: &Path, id: &str, ways: &[Way], area: ([f32; 2], [f32; 2]), lan
             }
         }
     }
+    // the land once, every 4 m, for all levels
+    let (gn, gm) = {
+        let l = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        let m = (l / 1024.0).max(4.0);
+        ([((hi[0] - lo[0]) / m) as usize + 2, ((hi[1] - lo[1]) / m) as usize + 2], m)
+    };
+    let raster: Vec<C3> = if quick { Vec::new() } else { (0..gn[0] * gn[1]).into_par_iter().map(|k| land(lo[0] + ((k % gn[0]) as f32 + 0.5) * gm, lo[1] + ((k / gn[0]) as f32 + 0.5) * gm)).collect() };
+    let land = |x: f32, z: f32| -> C3 {
+        let (u, w) = (((x - lo[0]) / gm - 0.5).clamp(0.0, gn[0] as f32 - 1.001), ((z - lo[1]) / gm - 0.5).clamp(0.0, gn[1] as f32 - 1.001));
+        let (a, b) = (u as usize, w as usize);
+        let (f, g) = (u - a as f32, w - b as f32);
+        let p = |i: usize, j: usize| raster[(b + j) * gn[0] + a + i];
+        super::paint::mix(super::paint::mix(p(0, 0), p(1, 0), f), super::paint::mix(p(0, 1), p(1, 1), f), g)
+    };
     let made: Vec<Result<usize>> = jobs.par_iter().map(|&(z, a, b)| {
         let side = SIDE * (1u32 << z) as f32;
         let (x0, z0) = (a as f32 * side, b as f32 * side);
@@ -115,6 +129,10 @@ pub fn write(out: &Path, id: &str, ways: &[Way], area: ([f32; 2], [f32; 2]), lan
         };
         if let Some(i) = roads(ways, x0, z0, side, px) {
             put("roads", &i, Fmt::Bc7)?;
+        }
+        // (the small map shows only the roads)
+        if quick {
+            return Ok(n);
         }
         let m = side / px as f32;
         let mut rgb = Vec::with_capacity(px * px * 4);
@@ -193,7 +211,7 @@ mod tests {
         let a = |x: usize, y: usize| i.px[(y * 512 + x) * 4 + 3];
         assert!(a(5, 200) == 255 && a(150, 198) == 255 && a(150, 208) == 0 && a(320, 200) == 0);
         assert!(roads(&w, 512.0, 0.0, 512.0, 512).is_none());
-        let n = write(&d, "t", &w, area(&w, 50.0), &|_, _| [0.1; 3], None).unwrap();
+        let n = write(&d, "t", &w, area(&w, 50.0), &|_, _| [0.1; 3], None, false).unwrap();
         assert!(n > 10, "{n}");
         for f in ["roads_0_-1_0", "roads_0_0_0", "background_0_0_0", "roads_6_-1_0"] {
             assert!(d.join("generated").join("chart").join(format!("{f}.texture")).is_file(), "{f}");

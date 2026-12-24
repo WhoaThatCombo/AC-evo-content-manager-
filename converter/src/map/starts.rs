@@ -335,4 +335,25 @@ mod tests {
         assert!(!s.grid.is_empty());
         assert!((v::yaw_of(s.pits[0].fwd) - 90.0).abs() < 0.1 && (s.pits[0].pos[1] - CLEARANCE).abs() < 1e-3);
     }
+
+    /// A car on the racing line or the grid is never in the pits: with a
+    /// zone over the line the game's AI drives in after a lap and stays.
+    #[test]
+    fn no_template_races_through_its_pits() {
+        let mut lanes = 0;
+        for (t, name, _) in crate::map::templates::LIST {
+            let d = std::env::temp_dir().join(format!("aceconv_map_race_{t}"));
+            let _ = std::fs::remove_dir_all(&d);
+            crate::map::templates::new(&d, name, t, None).unwrap();
+            let (line, zones, grid) = crate::map::build::race_of(Project::read(&d).unwrap()).unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+            lanes += zones.iter().filter(|z| z.0 == "pitlane_main").count();
+            for (z, poly) in &zones {
+                assert!(poly.len() >= 4, "{t} {z}");
+                assert!(pits::inside(poly, &line).is_empty(), "{t}: the line runs through {z}");
+                assert!(pits::inside(poly, &grid).is_empty(), "{t}: a grid place in {z}");
+            }
+        }
+        assert!(lanes >= 1);
+    }
 }

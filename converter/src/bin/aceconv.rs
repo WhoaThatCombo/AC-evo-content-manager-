@@ -132,7 +132,10 @@ fn low_priority() {
 }
 
 fn threads() {
-    let n = std::env::var("ACECONV_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(2usize);
+    let n = std::env::var("ACECONV_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+        // (somebody waits for a map; a conversion runs beside the game)
+        if std::env::args().nth(1).as_deref() == Some("map") { std::thread::available_parallelism().map_or(2, |n| (n.get() / 3).clamp(2, 6)) } else { 2usize }
+    });
     let _ = rayon::ThreadPoolBuilder::new().num_threads(n.max(1)).build_global();
 }
 

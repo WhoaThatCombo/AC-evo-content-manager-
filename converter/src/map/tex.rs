@@ -21,6 +21,7 @@ pub fn make(name: &str) -> Option<Canvas> {
         "road_cobbles" => cobbles(),
         "kerb" => kerb(),
         "paint_line" => paint_line(),
+        "tyre_marks" => tyre_marks(),
         "concrete" => concrete(),
         "plaster" => plaster(),
         "brick" => brick(),
@@ -402,6 +403,16 @@ fn paint_line() -> Canvas {
         let edge = smooth(0.0, 0.04, u.min(1.0 - u) + 0.012 * tnoise(u * 4.0, v * 160.0, 4, 160, 123));
         let gone = smooth(0.30, 0.75, n + 0.25 * g + 0.1);
         (scale(rgb(0xd8d7d0), 0.95 + 0.1 * n), 0.002, 0.6, edge * (0.95 - 0.8 * gone))
+    })
+}
+
+/// Rubber left by a sliding tyre: dark, streaked along, soft at its sides.
+fn tyre_marks() -> Canvas {
+    Canvas::new(128, 1024, [0.25, 4.0]).fill(|u, v| {
+        let streak = 0.5 + 0.5 * tfbm(u, v, [22, 3], 4, 127);
+        let along = 0.55 + 0.45 * tfbm(u, v, [2, 5], 4, 128);
+        let side = smooth(0.0, 0.42, u.min(1.0 - u));
+        (scale(rgb(0x191919), 0.8 + 0.4 * streak), 0.0, 0.62, side * (0.12 + 0.42 * streak * along))
     })
 }
 

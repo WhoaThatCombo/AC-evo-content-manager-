@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::mats::{self, Look};
 use super::paint::{self, Canvas, C3};
+use super::shelf;
 use crate::det::HashMap;
 use crate::io::pb::Msg;
 use crate::io::texture::{self, Fmt, Image};
@@ -40,12 +41,18 @@ pub struct Store {
     tpl: Templates,
     pics: HashMap<String, Pic>,
     jobs: Vec<(String, Image, Fmt, bool)>,
+    /// pictures of tex.rs that are not on the shelf yet: name, job stems
+    fresh: Vec<(String, Pic, Vec<String>)>,
+    /// pictures from the shelf, to be written
+    kept: Vec<(String, Vec<u8>, Vec<u8>)>,
     mats: Vec<(String, Msg)>,
     have: HashMap<String, String>,
     /// material path (lower case) -> what the light bakes need of it
     pub info: HashMap<String, MatInfo>,
     pub textures: usize,
     pub bytes: usize,
+    /// a build to try things with: smaller pictures, quicker formats
+    pub quick: bool,
 }
 
 /// Leaves the way the game's own trees are made: its shader and render state
@@ -84,8 +91,8 @@ pub type Layer<'a> = Option<(&'a str, f32)>;
 impl Store {
     pub fn new(id: &str, out: &Path, pkg: Option<&crate::io::kspkg::Pkg>) -> Store {
         Store {
-            id: id.into(), out: out.into(), tpl: Templates::load(pkg), pics: HashMap::default(), jobs: Vec::new(), mats: Vec::new(), have: HashMap::default(),
-            info: HashMap::default(), textures: 0, bytes: 0,
+            id: id.into(), out: out.into(), tpl: Templates::load(pkg), pics: HashMap::default(), jobs: Vec::new(), fresh: Vec::new(), kept: Vec::new(), mats: Vec::new(), have: HashMap::default(),
+            info: HashMap::default(), textures: 0, bytes: 0, quick: false,
         }
     }
 
@@ -130,9 +137,25 @@ impl Store {
         if let Some(p) = self.pics.get(name) {
             return p.clone();
         }
+        // (paths on the shelf have no map's name in them)
+        let there = |s: &str, id: &str| if s.is_empty() { String::new() } else { s.replace("\\*\\", &format!("\\{id}\\")) };
+        if let Some(k) = shelf::picture(name) {
+            let p = Pic { albedo: there(&k.pic.albedo, &self.id), normal: there(&k.pic.normal, &self.id), rough: there(&k.pic.rough, &self.id), ..k.pic };
+            self.kept.extend(k.files);
+            self.pics.insert(name.to_string(), p.clone());
+            return p;
+        }
         let Some(c) = super::tex::make(name) else { return Pic::default() };
         let alpha = c.alpha.iter().any(|a| *a < 0.99);
-        self.picture(name, &c, alpha, name.starts_with("det_"))
+        let first = self.jobs.len();
+        let p = self.picture(name, &c, alpha, name.starts_with("det_"));
+        // (written out in between when many pixels wait: then not kept)
+        if self.jobs.len() > first {
+            let any = format!("\\{}\\", self.id);
+            let bare = |s: &str| s.replace(&any, "\\*\\");
+            self.fresh.push((name.to_string(), Pic { albedo: bare(&p.albedo), normal: bare(&p.normal), rough: bare(&p.rough), ..p.clone() }, self.jobs[first..].iter().map(|j| j.0.clone()).collect()));
+        }
+        p
     }
 
     fn put(&mut self, name: &str, mut m: Msg, info: MatInfo) -> String {
@@ -313,13 +336,31 @@ impl Store {
         let d = self.out.join("textures");
         std::fs::create_dir_all(&d)?;
         let jobs = std::mem::take(&mut self.jobs);
+        let fresh = std::mem::take(&mut self.fresh);
+        let mut keep: std::collections::BTreeMap<String, (Vec<u8>, Vec<u8>)> = Default::default();
+        let wanted: std::collections::BTreeSet<&String> = fresh.iter().flat_map(|f| &f.2).collect();
+        for (n, h, m) in std::mem::take(&mut self.kept) {
+            self.bytes += m.len();
+            self.textures += 1;
+            std::fs::write(d.join(format!("{n}.texture")), h)?;
+            std::fs::write(d.join(format!("{n}.texturemips")), m)?;
+        }
         for part in jobs.chunks(rayon::current_num_threads().clamp(1, 4)) {
             let enc: Vec<(&String, texture::Encoded)> = part.par_iter().map(|(n, img, f, s)| (n, texture::encode(img, *f, *s, &format!("texture/{n}.png")))).collect();
             for (n, e) in enc {
                 self.bytes += e.mips.len();
                 self.textures += 1;
-                std::fs::write(d.join(format!("{n}.texture")), e.header)?;
-                std::fs::write(d.join(format!("{n}.texturemips")), e.mips)?;
+                std::fs::write(d.join(format!("{n}.texture")), &e.header)?;
+                std::fs::write(d.join(format!("{n}.texturemips")), &e.mips)?;
+                if wanted.contains(n) {
+                    keep.insert(n.clone(), (e.header, e.mips));
+                }
+            }
+        }
+        for (name, pic, stems) in fresh {
+            let files: Option<Vec<_>> = stems.iter().map(|s| keep.remove(s).map(|(h, m)| (s.clone(), h, m))).collect();
+            if let Some(files) = files {
+                shelf::keep_picture(&name, &shelf::Kept { pic, files });
             }
         }
         Ok(())
@@ -337,7 +378,7 @@ impl Store {
 
     /// (a colour picture without relief, e.g. the ground's large one)
     pub fn plain(&mut self, stem: &str, img: Image, mean: C3, size: [f32; 2]) -> Pic {
-        let albedo = self.image(stem, img, Fmt::Bc7, true);
+        let albedo = self.image(stem, img, if self.quick { Fmt::Bc1D } else { Fmt::Bc7 }, true);
         let p = Pic { albedo, mean, size, mean_rough: 0.9, ..Default::default() };
         self.pics.insert(stem.into(), p.clone());
         p

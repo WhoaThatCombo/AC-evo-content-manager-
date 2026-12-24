@@ -19,7 +19,7 @@ use super::roadmesh::{self, LineColour, Skin};
 use super::roads::{self, Index, Paving};
 use super::terrain::{self, Land};
 use super::v::{self, V3};
-use super::{auto, cameras, chart, cover, fields, gaps, lines, pads, preview, roadside, roam, starts};
+use super::{auto, cameras, chart, cover, fields, gaps, lines, pads, preview, roadside, roam, shelf, starts, street};
 use crate::io::kspkg::Pkg;
 use crate::io::pb::{Msg, Val};
 use crate::track::ai::{self, Line};
@@ -42,6 +42,9 @@ pub struct Options {
     pub content: Option<PathBuf>,
     /// the folder installed tracks are in (None = the game's mods folder)
     pub tracks: Option<PathBuf>,
+    /// for trying a map while making it: no baked light, smaller pictures,
+    /// thinner grass; the shapes and all one drives on are the same
+    pub quick: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -64,8 +67,8 @@ pub fn build_with(project: &Path, out_root: &Path, opt: &Options, progress: Prog
     progress(0.0, "Reading the map");
     let p = Project::read(project)?;
     let content = opt.content.clone().unwrap_or_else(crate::io::gamedir::evo_content);
-    let pkg = Pkg::open(&content).ok();
-    if p.from_track() { super::change::build(p, out_root, opt, pkg.as_ref(), progress) } else { fresh(p, out_root, pkg.as_ref(), progress) }
+    let pkg = shelf::archive(&content);
+    if p.from_track() { super::change::build(p, out_root, opt, pkg.as_ref(), progress) } else { fresh(p, out_root, opt.quick, pkg.as_ref().map(|k| (k, content.as_path())), progress) }
 }
 
 /// What cars feel on each surface the builder uses, as an AC1-style
@@ -165,10 +168,42 @@ pub fn holes_of(mut p: Project) -> Result<Vec<(V3, Option<f32>)>> {
     };
     let ix = Index::new(&rs, 75.0);
     let land = levelled(&mut p, painted, &ix, &mut Vec::new());
-    let (ground, parts, under) = (terrain::mesh(&land), roadmesh::build(&rs, &land), gaps::under(&ix));
+    Ok(holes_in(&p, &land, &ix))
+}
+
+pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> {
+    let (ground, parts, under) = (terrain::mesh(land), roadmesh::build(ix.roads, land), gaps::under(ix));
     let all = ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(under.iter().map(|u| (&u.2, u.1)));
     let g = Ground::from_triangles(drive_on(all), kinds().iter().map(|k| k.track()).collect());
-    Ok(gaps::find(&p, &land, &g))
+    gaps::find(p, land, &g)
+}
+
+/// The racing line, the pit lane's zones and the grid of a map, without
+/// building it: (points of the line, zones, places).
+#[allow(clippy::type_complexity)]
+pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V3>)> {
+    auto::pits(&mut p);
+    auto::roundabouts(&mut p);
+    let rs = roads::build(&p);
+    let painted = match &p.terrain {
+        Some(t) => Painted::read(&p.dir, t)?,
+        None => around(&rs),
+    };
+    let ix = Index::new(&rs, 75.0);
+    let land = levelled(&mut p, painted, &ix, &mut Vec::new());
+    let (ground, parts) = (terrain::mesh(&land), roadmesh::build(&rs, &land));
+    let ks = kinds();
+    let g = Ground::from_triangles(drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s))))), ks.iter().map(|k| k.track()).collect());
+    let Some(mut q) = lines::path(&p, &rs) else { return Ok(Default::default()) };
+    if q.closed {
+        let i = starts::start_at(&p, &q);
+        q.rotate(i);
+    }
+    let pts = lines::racing(&q, 1.35f32.min(q.half.iter().fold(9.0f32, |a, b| a.min(*b)) * 0.6));
+    let ideal = ai::build(&pts, q.closed, ai::IDEAL_STEP, &g, &ks, false, None);
+    let (_, zones) = starts::pit_lane(&p, &rs, &ideal, &g, &ks, &mut Vec::new());
+    let sp = starts::make(&p, Some(&q), &rs, &g);
+    Ok((ideal.samples.iter().map(|s| s.pos).collect(), zones.map(|z| z.polygons).unwrap_or_default(), sp.grid.iter().map(|s| s.pos).collect()))
 }
 
 struct Mesh {
@@ -181,8 +216,17 @@ struct Mesh {
     lod: bool,
 }
 
-fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress) -> Result<Built> {
+/// Seconds since the last one, printed when ACECONV_TIMES is set.
+pub fn lap(t: &mut std::time::Instant, what: &str) {
+    if std::env::var_os("ACECONV_TIMES").is_some() {
+        eprintln!("  {:6.2} s  {what}", t.elapsed().as_secs_f32());
+    }
+    *t = std::time::Instant::now();
+}
+
+fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path)>, progress: Progress) -> Result<Built> {
     let t0 = std::time::Instant::now();
+    let pkg = game.map(|g| g.0);
     let id = p.track_id();
     if !crate::ids::valid("tracks", &id) {
         bail!("the map needs a short name of small letters, digits and _ (3 to 16)");
@@ -201,7 +245,9 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     notes.extend(auto::roundabouts(&mut p));
     // ---- roads and ground
     progress(0.03, "Laying the roads");
+    let mut t = std::time::Instant::now();
     let rs = roads::build(&p);
+    lap(&mut t, "roads");
     notes.extend(rs.notes.iter().cloned());
     let painted = match &p.terrain {
         Some(t) => Painted::read(&p.dir, t)?,
@@ -210,19 +256,24 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     let ix = Index::new(&rs, 75.0);
     let land = levelled(&mut p, painted, &ix, &mut report);
     let p = p;
+    lap(&mut t, "level places");
     progress(0.06, "Shaping the ground");
     let ground = terrain::mesh(&land);
+    lap(&mut t, "ground meshes");
     let parts = roadmesh::build(&rs, &land);
+    lap(&mut t, "road meshes");
     let ks = kinds();
     let flags: Vec<bool> = ks.iter().map(|k| k.track()).collect();
     let mut tris = drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))));
     let g = Ground::from_triangles(tris.clone(), flags.clone());
+    lap(&mut t, "triangles");
     let under = gaps::under(&ix);
     tris.extend(drive_on(under.iter().map(|u| (&u.2, u.1))));
     for (h, d) in gaps::find(&p, &land, &Ground::from_triangles(tris, flags.clone())).iter().take(5) {
         let what = d.map_or("a hole in the ground".to_string(), |d| format!("a step of {d:.1} m"));
         notes.push(format!("{what} at {:.0}, {:.0}, {:.0}: a car driving over it can stop the game", h[0], h[1], h[2]));
     }
+    lap(&mut t, "holes");
     report.push(format!("ground {} x {} m, {} meshes; {} road(s), {:.1} km, {} junction(s); {} triangles to drive on", land.ground.hi()[0] - land.ground.x0, land.ground.hi()[1] - land.ground.z0,
         ground.len(), rs.roads.len(), rs.roads.iter().map(|r| r.length).sum::<f32>() / 1000.0, rs.joints.len(), g.triangle_count()));
 
@@ -274,6 +325,7 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     // ---- things
     progress(0.13, "Putting the things in place");
     let mut store = Store::new(&id, &out, pkg);
+    store.quick = quick;
     let mut shapes = Shapes::new(&p.dir);
     let clear = |x: f32, z: f32| ix.near(x, z).iter().map(|n| n.out).fold(land.pads.out(x, z), f32::min);
     let mut puts = props::collect(&p, &mut shapes, &mut store, &g, &clear);
@@ -284,6 +336,9 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     let n = roadside::add(&p, &rs, &land, &mut puts, &mut shapes, &mut store, &g);
     if n > 0 {
         report.push(format!("{n} rails, posts and signs along the country roads"));
+    }
+    if shapes.get("traffic_light", &mut store).is_some() {
+        street::lights(&rs, &land, &mut puts);
     }
     let wires = roadside::wires(&puts);
     let sea = p.extra.get("sea_level").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|x| x.is_finite());
@@ -298,6 +353,7 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
         }
     }
 
+    lap(&mut t, "lines and things");
     // ---- materials of the ground and the roads
     progress(0.16, "Painting the ground");
     let mut meshes: Vec<Mesh> = Vec::new();
@@ -312,6 +368,7 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
         }
         tiles.insert(*t, m);
     }
+    lap(&mut t, "ground pictures");
     for c in ground {
         meshes.push(Mesh { name: c.name, material: tiles[&c.tile].clone(), surface: Some(c.surface), buf: c.buf, cast: true, lod: true });
     }
@@ -336,6 +393,17 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
         start_paint(&mut b, q, &rs, &sp);
         meshes.push(Mesh { name: "paint_start".into(), material: skins.entry(Skin::Line(LineColour::White)).or_insert_with(|| skin(&Skin::Line(LineColour::White), &mut store)).clone(), surface: None, buf: b, cast: false, lod: false });
     }
+    let (kerbs, lanes) = street::furnish(&rs, &land);
+    if !kerbs.is_empty() {
+        meshes.push(Mesh { name: "kerbstones".into(), material: store.own("concrete"), surface: Some("CONCRETE"), buf: kerbs, cast: false, lod: false });
+    }
+    let mut painted: Vec<(LineColour, &str, Buf)> = vec![(LineColour::White, "paint_parking", lanes)];
+    painted.extend(street::markings(&p, &g).into_iter().map(|(c, b)| (c, match c { LineColour::White => "marks_white", LineColour::Yellow => "marks_yellow", LineColour::Red => "marks_red", LineColour::Blue => "marks_blue", LineColour::Rubber => "marks_rubber" }, b)));
+    for (c, name, buf) in painted {
+        if !buf.is_empty() {
+            meshes.push(Mesh { name: name.into(), material: skins.entry(Skin::Line(c)).or_insert_with(|| skin(&Skin::Line(c), &mut store)).clone(), surface: None, buf, cast: false, lod: false });
+        }
+    }
     let bays = pads::bays(&p, &land, &|x, z| g.below(x, land.height(x, z) + 1.5, z).map(|h| h.y));
     if !bays.is_empty() {
         meshes.push(Mesh { name: "paint_bays".into(), material: skins.entry(Skin::Line(LineColour::White)).or_insert_with(|| skin(&Skin::Line(LineColour::White), &mut store)).clone(), surface: None, buf: bays, cast: false, lod: false });
@@ -345,11 +413,12 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
         let m = store.thing("water", &pic, [1.0; 3], 0.06, 0.0, super::mats::Look::Solid);
         meshes.push(Mesh { name: "sea".into(), material: m, surface: None, buf: terrain::sea(&land, y), cast: false, lod: false });
     }
-    let (far, img, mean) = terrain::beyond(&land, sea);
+    let (far, img, mean) = terrain::beyond(&land, sea, quick);
     let far_pic = store.plain("far_land", img, mean, [1.0; 2]);
     let far_mat = store.thing("grass_far_land", &far_pic, [1.0; 3], 0.95, 0.0, super::mats::Look::Solid);
     meshes.push(Mesh { name: "far_land".into(), material: far_mat, surface: None, buf: far, cast: false, lod: false });
 
+    lap(&mut t, "far land");
     // ---- the scene
     progress(0.32, "Writing the shapes");
     let mut b = SceneBuilder::new(&id);
@@ -412,18 +481,22 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     let lamps = things.lamps + props::lights(&p, &mut b);
     report.push(format!("{} mesh triangles; {} things of {} kinds, {lamps} lamp(s)", tri_count, things.instances, things.meshes));
 
+    lap(&mut t, "meshes written");
     // ---- grass
     let (geo, geo_note) = place(&p);
     notes.extend(geo_note);
-    if let Some(pk) = pkg {
+    // (standing grass needs the picture of the ground's colours: too long for
+    // a quick look at a whole town)
+    let grass = !quick || g.triangle_count() < 1_500_000;
+    if let Some((pk, content)) = game.filter(|_| grass) {
         progress(0.42, "Growing the grass");
-        let cat = crate::track::vegcat::load(pk);
+        let cat = shelf::plants(content, pk);
         let keep: cover::Keep = puts.iter().filter_map(|q| {
             let s = shapes.have[&q.asset].as_ref()?;
             let r = if s.plant { 0.25 } else { (s.hi[0] - s.lo[0]).min(s.hi[2] - s.lo[2]) * 0.5 };
             (r > 0.2).then_some(([q.pos[0], q.pos[2]], r.min(14.0)))
         }).collect();
-        let n = cover::grow(&land, &cat, &g, &keep, &mut b);
+        let n = cover::grow(&land, &cat, &g, &keep, if quick { 0.3 } else { 1.0 }, &mut b);
         report.push(format!("{n} tufts of grass"));
     }
 
@@ -475,6 +548,7 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     sound(&p, &mut b, &id, bounds, low, play.ideal.as_ref());
     files.extend(life.files.iter().cloned());
 
+    lap(&mut t, "grass, lines");
     // ---- light
     progress(0.48, "Writing the pictures");
     let nm = store.finish()?;
@@ -487,10 +561,11 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     let roads_box = road_box(&rs, &land);
     let inp = bakes::Inputs { out: &out, track: &id, meshes: refs, materials: store.info.clone(), ground_maps, drivable: roads_box, extra_occluders: things.shade.solid, extra_foliage: things.shade.leaves };
     let mut gs = b.main.graphics.take().unwrap_or_default();
-    let r = bakes::run(&inp, bakes::Switches::from_env(), &mut b, &mut gs)?;
+    let r = bakes::run(&inp, if quick { bakes::Switches { ao: false, probes: false, pigment: grass } } else { bakes::Switches::from_env() }, &mut b, &mut gs)?;
     b.main.graphics = Some(gs);
     report.extend(r.lines);
 
+    lap(&mut t, "pictures written, light");
     // ---- the tarmac's rubber and grip
     progress(0.84, "Writing the lines");
     let (glo, ghi) = drivable_box(&g, &flags);
@@ -526,15 +601,24 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     }
     std::fs::write(out.join(format!("{id}.track")), tr.encode())?;
 
+    lap(&mut t, "tarmac");
     // ---- pictures for the menus, the rows that make it a track
     progress(0.90, "Taking the map's picture");
     std::fs::create_dir_all(out.join("ui"))?;
-    let img = picture(&all, &store, &land, &rs, path.as_ref(), &puts, &shapes)?;
-    super::cli::png(&out.join("ui").join("preview.png"), &img)?;
+    let own = p.dir.join("preview.png");
+    if quick && own.is_file() {
+        // (the editor's)
+        std::fs::copy(&own, out.join("ui").join("preview.png"))?;
+    } else {
+        let img = if quick { from_above(&land, &rs) } else { picture(&all, &store, &land, &rs, path.as_ref(), &puts, &shapes)? };
+        super::cli::png(&out.join("ui").join("preview.png"), &img)?;
+    }
+    lap(&mut t, "map's picture");
     let ways: Vec<chart::Way> = rs.roads.iter().map(|r| chart::way(&r.line.iter().map(|s| s.pos).collect::<Vec<_>>(), r.line.iter().map(|s| s.half).sum::<f32>() / r.line.len().max(1) as f32, r.closed)).collect();
     let gh = land.ground.hi();
-    let n = chart::write(&out, &id, &ways, ([land.ground.x0, land.ground.z0], [gh[0], gh[1]]), &|x, z| terrain::seen(&land, x, z), pkg)?;
+    let n = chart::write(&out, &id, &ways, ([land.ground.x0, land.ground.z0], [gh[0], gh[1]]), &|x, z| terrain::seen(&land, x, z), pkg, quick)?;
     report.push(format!("free roam map: {n} tiles"));
+    lap(&mut t, "free roam map");
     let mut ui_notes = Vec::new();
     // without a racing line the map pictures show the first road
     let shown: Vec<V3> = if centre.is_empty() { rs.roads.iter().max_by(|a, b| a.length.total_cmp(&b.length)).map(|r| r.line.iter().map(|s| s.pos).collect()).unwrap_or_default() } else { centre.clone() };
@@ -545,6 +629,9 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     };
     let mut j = declare::json(&id, &name, "", &geo, &[decl], &ui_files, &notes);
     // (a race track with a car park stays a race track)
+    if quick {
+        j["quick"] = serde_json::json!(true);
+    }
     map_fields(&mut j, &p, life.roam && !rs.roads.iter().any(|r| r.race));
     write_decl(&out, &j)?;
     report.push(format!("{:.0} s", t0.elapsed().as_secs_f32()));
@@ -626,7 +713,8 @@ fn skin(s: &Skin, store: &mut Store) -> String {
         }
         Skin::Line(c) => {
             let pic = store.own_picture("paint_line");
-            let (n, t) = match c { LineColour::White => ("line_white", one), LineColour::Yellow => ("line_yellow", [1.0, 0.72, 0.16]) };
+            let (n, t) = match c { LineColour::White => ("line_white", one), LineColour::Yellow => ("line_yellow", [1.0, 0.72, 0.16]), LineColour::Red => ("line_red", [0.72, 0.06, 0.05]), LineColour::Blue => ("line_blue", [0.05, 0.16, 0.55]), LineColour::Rubber => ("tyre_marks", one) };
+            let pic = if *c == LineColour::Rubber { store.own_picture("tyre_marks") } else { pic };
             store.decal(n, &pic, t, 0.6)
         }
         Skin::Concrete => store.own("concrete"),
@@ -765,6 +853,22 @@ pub fn own_sounds(p: &Project, b: &mut SceneBuilder, container: &str) -> usize {
 }
 
 /// Cast rays at the built map for its menu picture.
+/// The map from above, for a quick build.
+fn from_above(land: &Land, rs: &roads::Roads) -> crate::io::texture::Image {
+    let (w, h) = (640usize, 360usize);
+    let (lo, hi) = extent(rs, None, land);
+    let m = ((hi[0] - lo[0]) / w as f32).max((hi[1] - lo[1]) / h as f32).max(0.5);
+    let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+    let px: Vec<u8> = (0..w * h).into_par_iter().flat_map_iter(|k| {
+        let (x, z) = (c[0] + ((k % w) as f32 - w as f32 * 0.5) * m, c[1] + ((k / w) as f32 - h as f32 * 0.5) * m);
+        let s = land.spot(x, z);
+        let l = 0.75 + 0.45 * land.normal(x, z, m.max(1.0))[0];
+        let col = if s.out < 0.0 { [0.16; 3] } else { terrain::seen(land, x, z).map(|v| v * l) };
+        [0, 1, 2].map(|i| crate::track::textures::srgb(col[i].clamp(0.0, 1.0))).into_iter().chain([255])
+    }).collect();
+    crate::io::texture::Image { w: w as u32, h: h as u32, px }
+}
+
 fn picture(refs: &[MeshRef], store: &Store, land: &Land, rs: &roads::Roads, path: Option<&lines::Path>, puts: &[Put], shapes: &Shapes) -> Result<crate::io::texture::Image> {
     let mut tris: Vec<[V3; 3]> = Vec::new();
     let mut pay: Vec<u32> = Vec::new();

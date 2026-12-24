@@ -60,6 +60,8 @@ pub struct Street<'a> {
     pub sides: (bool, bool),
     /// gardens with fences, or bare town ground
     pub gardens: bool,
+    /// wall to wall, as in a town
+    pub joined: bool,
 }
 
 impl<'a> Planter<'a> {
@@ -132,7 +134,7 @@ impl<'a> Planter<'a> {
             if !(if left { s.sides.0 } else { s.sides.1 }) {
                 continue;
             }
-            let mut at = s.from + self.r.range(0.0, 6.0);
+            let mut at = s.from + if s.joined { 0.0 } else { self.r.range(0.0, 6.0) };
             let mut misses = 0;
             while at < to {
                 let mut k = self.r.below(s.houses.len());
@@ -143,7 +145,7 @@ impl<'a> Planter<'a> {
                 let Some(a) = library::make(id) else { return n };
                 let (lo, hi) = library::bounds(&a);
                 let (w, d) = (hi[0] - lo[0], hi[2] - lo[2]);
-                let garden = if s.gardens { self.r.range(3.0, 6.5) } else { 0.3 };
+                let garden = if s.gardens { self.r.range(3.0, 6.5) } else if s.joined { 0.0 } else { 0.3 };
                 let wide = w + 2.0 * garden;
                 let mid = at + wide / 2.0;
                 if mid + wide / 2.0 > to {
@@ -166,9 +168,11 @@ impl<'a> Planter<'a> {
                 let rim = lot.rim();
                 let hs: Vec<f32> = rim.iter().map(|q| self.g.height(q[0], q[1])).collect();
                 let steep = hs.iter().fold(f32::NEG_INFINITY, |a, x| a.max(*x)) - hs.iter().fold(f32::INFINITY, |a, x| a.min(*x));
-                let ok = rim.iter().all(|q| self.on_map(q[0], q[1], 15.0) && self.taken(q[0], q[1]) > 0.8 && self.road_out(q[0], q[1]) > 1.7) && self.taken(lot.c[0], lot.c[1]) > 0.8 && steep < 0.24 * (wide + deep) / 2.0 + 1.0;
+                // (joined houses may touch)
+                let clear = if s.joined { -0.15 } else { 0.8 };
+                let ok = !self.lots.iter().any(|l| l.rim().iter().any(|q| lot.out(q[0], q[1]) < clear - 0.6)) && rim.iter().all(|q| self.on_map(q[0], q[1], 15.0) && self.taken(q[0], q[1]) > clear && self.road_out(q[0], q[1]) > 1.7) && self.taken(lot.c[0], lot.c[1]) > 0.8 && steep < 0.24 * (wide + deep) / 2.0 + 1.0;
                 if !ok {
-                    at += 4.0;
+                    at += if s.joined { 1.0 } else { 4.0 };
                     misses += 1;
                     if misses > 400 { break; }
                     continue;
@@ -185,7 +189,8 @@ impl<'a> Planter<'a> {
                 if !s.gardens {
                     // paved to the street
                     m["ground"] = json!("concrete");
-                    m["apron"] = json!(r2(set - 0.6));
+                    let lane = if super::street::parking(&r) { super::street::PARK } else { 0.0 };
+                    m["apron"] = json!(r2((set - 1.4 - lane).max(0.0)));
                 }
                 if drive {
                     m["drive"] = json!(if self.r.f() < 0.6 { "gravel" } else { "asphalt" });
@@ -264,6 +269,46 @@ impl<'a> Planter<'a> {
                 self.prop(id, c[0], c[1], yaw + turn);
             }
         }
+    }
+
+    /// Cars in a share of the bays of a street to park in.
+    pub fn parked(&mut self, road: &str, share: f32) {
+        const MODELS: [&str; 12] = ["golf", "audi", "bmw", "bmw_e30", "fiat", "hyundai", "mercedes", "nissan", "toyota", "golf", "fiat", "van"];
+        let Some(r) = self.rs.roads.iter().find(|r| r.id == road).cloned() else { return };
+        for left in [true, false] {
+            for (q, yaw) in super::street::bays(&r, left) {
+                let (roll, k, turn) = (self.r.f(), self.r.below(MODELS.len()), self.r.f());
+                if roll < share {
+                    // most stand the way their side drives
+                    let own = left == (self.p.traffic.side == "left");
+                    let y = yaw + if own != (turn < 0.1) { 0.0 } else { 180.0 };
+                    self.put("parked_car", q[0], q[2], y, json!({"model": MODELS[k]}));
+                }
+            }
+        }
+    }
+
+    /// A painted line (street.rs `marking`).
+    pub fn line(&mut self, l: &[[f32; 2]], color: &str, width: f32, dash: Option<[f32; 2]>) {
+        let pts: Vec<V3> = l.iter().map(|p| [r2(p[0]), r2(self.g.height(p[0], p[1])), r2(p[1])]).collect();
+        let mut m = json!({"points": pts, "color": color, "width": width});
+        if let Some(d) = dash {
+            m["dash"] = json!(d);
+        }
+        self.put("marking", l[0][0], l[0][1], 0.0, m);
+    }
+    /// A line round a circle or a part of it (degrees, 0 = +z, on to +x).
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(&mut self, x: f32, z: f32, r: f32, from: f32, to: f32, color: &str, width: f32, dash: Option<[f32; 2]>) {
+        let n = ((to - from).abs().to_radians() * r / 1.5).ceil().max(6.0) as usize;
+        let l: Vec<[f32; 2]> = (0..=n).map(|k| { let a = (from + (to - from) * k as f32 / n as f32).to_radians(); [x + r * a.sin(), z + r * a.cos()] }).collect();
+        self.line(&l, color, width, dash);
+    }
+    /// A box of lines.
+    pub fn frame(&mut self, x: f32, z: f32, yaw: f32, w: f32, d: f32, color: &str) {
+        let f = v::heading(yaw);
+        let q = |u: f32, k: f32| [x + f[2] * u + f[0] * k, z - f[0] * u + f[2] * k];
+        self.line(&[q(-w / 2.0, -d / 2.0), q(w / 2.0, -d / 2.0), q(w / 2.0, d / 2.0), q(-w / 2.0, d / 2.0), q(-w / 2.0, -d / 2.0)], color, 0.15, None);
     }
 
     /// Things along a street's edge every `step` metres, `d` metres out.

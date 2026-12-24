@@ -42,7 +42,7 @@ fn new_map_then_changed() {
     assert_eq!((d["track_id"].as_str(), d["display_name"].as_str()), (Some("hollow_park"), Some(a.name.as_str())));
     assert!(fa.contains_key("ui\\free_roam.json"));
     // ---- the same track as a base, nothing changed
-    let opt = map::Options { content: None, tracks: Some(out.clone()) };
+    let opt = map::Options { content: None, tracks: Some(out.clone()), ..Default::default() };
     let p = out.join("_same");
     std::fs::create_dir_all(&p).unwrap();
     std::fs::write(p.join("map.json"), r#"{"format":"acecm-map","version":1,"id":"hollow_same_x","name":"Hollow Same","base":{"kind":"track","folder":"hollow_park"},"layout":{"id":"full"}}"#).unwrap();

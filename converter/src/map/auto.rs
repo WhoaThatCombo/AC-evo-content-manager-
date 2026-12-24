@@ -171,6 +171,7 @@ pub fn roundabouts(p: &mut Project) -> Vec<String> {
         let first = &p.roads[ends[0].0];
         let mut ring = Road { id: id.clone(), name: "Roundabout".into(), closed: true, surface: first.surface.clone(), markings: "edge_lines".into(), edge_left: first.edge_left.clone(), edge_right: first.edge_right.clone(),
             lanes: Lanes { forward: 1, back: 0, speed_kmh: 30.0, ..Default::default() }, traffic: ends.iter().any(|&(r, _)| p.roads[r].traffic), shape_terrain: Some(10.0), extra: first.extra.clone(), ..Default::default() };
+        ring.extra.remove("parking");
         ring.nodes = (0..12).map(|k| Node { pos: at(way * k as f32 / 12.0 * std::f32::consts::TAU), width: wide, ..Default::default() }).collect();
         // the roads stop at the ring, looking at its middle
         for (k, &(r, e)) in ends.iter().enumerate() {

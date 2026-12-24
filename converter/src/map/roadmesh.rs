@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use super::meshout::Buf;
 use super::roads::{self, surface, BuiltRoad, Edge, End, Joint, Paving, Piece, Roads};
+use super::street;
 use super::terrain::{self, Land, APRON};
 use super::v::{self, smooth, V3};
 use super::curve::Station;
@@ -30,6 +31,10 @@ pub enum Skin {
 pub enum LineColour {
     White,
     Yellow,
+    Red,
+    Blue,
+    /// tyre marks
+    Rubber,
 }
 
 /// One mesh to write.
@@ -276,8 +281,10 @@ fn kerb_at(ks: &[Kerb], left: bool, s: f32, r: &BuiltRoad) -> f32 {
 
 /// Every road part of a map.
 pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
-    let mut out = Out { parts: BTreeMap::new() };
-    for (ri, r) in roads.roads.iter().enumerate() {
+    use rayon::prelude::*;
+    // (every road and joint has names of its own)
+    let of_roads = roads.roads.par_iter().enumerate().map(|(ri, r)| {
+        let mut out = Out { parts: BTreeMap::new() };
         let ks = kerbs(roads, ri);
         let safe = crate::track::materials::safe(&r.id);
         // one picture covers 8 m of road; wider roads stretch it evenly
@@ -309,7 +316,7 @@ pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
                 part += 1;
             }
             // ---- the ground beside it
-            let raised = |s: &Station| !shaped(r) && land.ground.height(s.pos[0], s.pos[2]) < s.pos[1] - 1.0;
+            let raised = |s: &Station| decked(land, ri, s.s) && land.height(s.pos[0], s.pos[2]) < s.pos[1] - deck_from(r);
             for left in [true, false] {
                 let sg = if left { 1.0 } else { -1.0 };
                 let mut run: Vec<(V3, V3, f32)> = Vec::new();
@@ -337,17 +344,40 @@ pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
                     strip(&mut out, &format!("end_{safe}"), land, &row, sg < 0.0);
                 }
             }
-            deck(&mut out, r, &safe, &st, land);
+            deck(&mut out, ri, r, &safe, &st, land);
         }
         for (k, kb) in ks.iter().enumerate() {
             kerb(&mut out, r, &safe, k, kb, &ks);
         }
         paint(&mut out, roads, ri, &safe);
-    }
-    for (ji, j) in roads.joints.iter().enumerate() {
+        out.parts
+    });
+    let of_joints = roads.joints.par_iter().enumerate().map(|(ji, j)| {
+        let mut out = Out { parts: BTreeMap::new() };
         joint(&mut out, roads, ji, j, land);
+        out.parts
+    });
+    let mut parts: BTreeMap<(String, Skin, Option<&'static str>, bool), Buf> = BTreeMap::new();
+    for l in of_roads.chain(of_joints).collect::<Vec<_>>() {
+        for (k, b) in l {
+            match parts.entry(k) {
+                std::collections::btree_map::Entry::Vacant(e) => { e.insert(b); }
+                std::collections::btree_map::Entry::Occupied(mut e) => e.get_mut().add(&b, |p| p, |n| n),
+            }
+        }
     }
-    out.parts.into_iter().filter(|(_, b)| !b.is_empty()).map(|((name, skin, surface, cast), buf)| Part { name, skin, surface, buf, cast }).collect()
+    parts.into_iter().filter(|(_, b)| !b.is_empty()).map(|((name, skin, surface, cast), buf)| Part { name, skin, surface, buf, cast }).collect()
+}
+
+/// Higher than this over the ground a road gets a slab, walls and pillars.
+fn deck_from(r: &BuiltRoad) -> f32 {
+    if shaped(r) { 0.28 } else { 0.45 }
+}
+
+/// May the road be off the ground here: a bridge, or a road that leaves the
+/// ground as it is.
+fn decked(land: &Land, ri: usize, s: f32) -> bool {
+    !shaped(&land.roads.roads.roads[ri]) || land.on_deck(ri, s).is_some()
 }
 
 fn shaped(r: &BuiltRoad) -> bool {
@@ -391,7 +421,7 @@ fn kerb(out: &mut Out, r: &BuiltRoad, safe: &str, k: usize, kb: &Kerb, all: &[Ke
 }
 
 /// A painted line `u` metres left of the middle; `dash` = (on, off).
-fn line(b: &mut Buf, r: &BuiltRoad, u: impl Fn(&Station) -> f32, wide: f32, from: f32, to: f32, dash: Option<(f32, f32)>) {
+pub fn line(b: &mut Buf, r: &BuiltRoad, u: impl Fn(&Station) -> f32, wide: f32, from: f32, to: f32, dash: Option<(f32, f32)>) {
     let mut s = from;
     while s < to - 0.2 {
         let e = match dash { Some((on, _)) => (s + on).min(to), None => (s + 40.0).min(to) };
@@ -571,12 +601,17 @@ fn joint(out: &mut Out, roads: &Roads, ji: usize, j: &Joint, land: &Land) {
         // through roads and named lights: everyone else waits
         let r = &roads.roads[a.road];
         let right_hand = !roads.left_hand;
-        let (st, d) = (r.at(a.s), if a.arrives { -0.4 } else { 0.4 });
+        // (behind the stripes people walk over)
+        let z = street::zebra(roads, j, a);
+        let (st, d) = (r.at(a.s), if a.arrives { -0.4 - z } else { 0.4 + z });
         // the half of the road that leads into the joint
         let side = if a.arrives == right_hand { -1.0f32 } else { 1.0 };
         let two = r.def.lanes.back > 0;
         let (lo, hi) = if two { (0.12, st.half - 0.3) } else { (-st.half + 0.3, st.half - 0.3) };
         let b = out.at(format!("stop_{ji}"), Skin::Line(LineColour::White), None, false);
+        if z > 0.0 {
+            street::stripes(b, r, a);
+        }
         if j.kind == "stop" || j.kind == "lights" {
             bar(b, r, a.s + d, side * lo, side * hi, 0.4);
         } else {
@@ -591,23 +626,21 @@ fn joint(out: &mut Out, roads: &Roads, ji: usize, j: &Joint, land: &Land) {
 
 /// Where a road runs above the ground without shaping it: a slab under it,
 /// walls at its sides and pillars.
-fn deck(out: &mut Out, r: &BuiltRoad, safe: &str, st: &[Station], land: &Land) {
-    if shaped(r) {
-        return;
-    }
-    let high = |s: &Station| s.pos[1] - land.ground.height(s.pos[0], s.pos[2]);
+fn deck(out: &mut Out, ri: usize, r: &BuiltRoad, safe: &str, st: &[Station], land: &Land) {
+    let high = |s: &Station| if decked(land, ri, s.s) { s.pos[1] - land.height(s.pos[0], s.pos[2]) } else { 0.0 };
     let mut i = 0;
     let mut nr = 0;
     while i < st.len() {
-        if high(&st[i]) < 0.45 {
+        if high(&st[i]) < deck_from(r) {
             i += 1;
             continue;
         }
         let mut j = i;
-        while j + 1 < st.len() && high(&st[j + 1]) >= 0.45 {
+        while j + 1 < st.len() && high(&st[j + 1]) >= deck_from(r) {
             j += 1;
         }
-        let run = &st[i..=j];
+        // (a length more at both ends, into the banks)
+        let run = &st[i.saturating_sub(1)..=(j + 1).min(st.len() - 1)];
         i = j + 1;
         if run.len() < 2 {
             continue;

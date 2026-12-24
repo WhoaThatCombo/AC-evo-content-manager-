@@ -138,6 +138,8 @@ pub struct BuiltRoad {
     /// a race track: solid edges, kerbs in the corners
     pub race: bool,
     pub pit: bool,
+    /// stretches on bridges (from, to): between two points marked `bridge`
+    pub bridges: Vec<(f32, f32)>,
 }
 
 /// A road end at a joint.
@@ -205,6 +207,25 @@ pub fn at(line: &[Station], closed: bool, length: f32, s: f32) -> Station {
         pos: v::lerp3(a.pos, b.pos, t), s, fwd: v::norm(v::lerp3(a.fwd, b.fwd, t)), left,
         half: v::lerp(a.half, b.half, t), bank: v::lerp(a.bank, b.bank, t), curv: v::lerp(a.curv, b.curv, t), node: a.node,
     }
+}
+
+/// The stretches between points marked `bridge`.
+fn bridges(r: &Road, line: &[Station], length: f32) -> Vec<(f32, f32)> {
+    let on = |i: usize| r.nodes.get(i % r.nodes.len().max(1)).map_or(false, |n| n.extra.get("bridge").and_then(|b| b.as_bool()) == Some(true));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (k, s) in line.iter().enumerate() {
+        let i = s.node.floor().max(0.0) as usize;
+        // (the last point of an open road starts nothing)
+        if !on(i) || !on(i + 1) || (!r.closed && i + 1 >= r.nodes.len()) {
+            continue;
+        }
+        let to = line.get(k + 1).map_or(length, |n| n.s);
+        match out.last_mut() {
+            Some(l) if (l.1 - s.s).abs() < 0.01 => l.1 = to,
+            _ => out.push((s.s, to)),
+        }
+    }
+    out
 }
 
 impl BuiltRoad {
@@ -376,7 +397,7 @@ pub fn build(p: &Project) -> Roads {
         let length = last.s + if closed { v::dist(last.pos, line[0].pos) } else { 0.0 };
         let race = r.markings == "race" || r.preset.contains("race") || r.preset.contains("circuit");
         out.roads.push(BuiltRoad {
-            index, id: r.id.clone(), def: r.clone(), line, closed, length, pieces: Vec::new(), paving: Paving::of(&r.surface), race, pit: r.preset == "pit_lane",
+            bridges: bridges(r, &line, length), index, id: r.id.clone(), def: r.clone(), line, closed, length, pieces: Vec::new(), paving: Paving::of(&r.surface), race, pit: r.preset == "pit_lane",
         });
     }
     let find = |id: &str| out.roads.iter().position(|r| r.id == id);
@@ -802,6 +823,9 @@ struct Seg {
     /// that end is near: what lies beyond it is the last length's to tell
     /// (place, way out of the road)
     caps: [Option<(V3, V3)>; 2],
+    /// its middle, height there, and how far the pavement reaches round it
+    mid: V3,
+    round: f32,
 }
 
 /// Finds the roads near a point quickly.
@@ -831,7 +855,7 @@ impl<'a> Index<'a> {
                     }
                     let cap = |e: &Station, sg: f32, last: bool| (!lp && !last && v::flat(e.pos, b.pos).min(v::flat(e.pos, p.st[i].pos)) < e.half + 1.0).then(|| (e.pos, v::mul(v::norm([e.fwd[0], 0.0, e.fwd[2]]), sg)));
                     let caps = [cap(&p.st[0], -1.0, i == 0), cap(&p.st[n - 1], 1.0, i + 2 == n)];
-                    segs.push(Seg { road: ri, a: p.st[i], b, free: (!lp && i == 0, !lp && i + 2 == n), caps });
+                    segs.push(Seg { road: ri, a: p.st[i], b, free: (!lp && i == 0, !lp && i + 2 == n), caps, mid: v::lerp3(p.st[i].pos, b.pos, 0.5), round: 0.5 * v::flat(p.st[i].pos, b.pos) + p.st[i].half.max(b.half) });
                 }
             }
         }
@@ -867,6 +891,11 @@ impl<'a> Index<'a> {
         let mut out: Vec<Near> = Vec::new();
         for &k in ss {
             let s = &self.segs[k as usize];
+            // no nearer than what is known of this road already
+            let least = (x - s.mid[0]).hypot(z - s.mid[2]) - s.round;
+            if least > self.reach || out.iter().any(|o| o.road == Some(s.road) && least > o.out && (o.y - s.mid[1]).abs() < OVER * 0.6) {
+                continue;
+            }
             if s.caps.iter().flatten().any(|(e, f)| (x - e[0]) * f[0] + (z - e[2]) * f[2] > 0.0) {
                 continue;
             }
@@ -890,7 +919,8 @@ impl<'a> Index<'a> {
             }
             let st = Station { pos: v::lerp3(s.a.pos, s.b.pos, t), left: v::norm(v::lerp3(s.a.left, s.b.left, t)), half, bank: v::lerp(s.a.bank, s.b.bank, t), ..s.a };
             let y = surface(&st, uu.clamp(-half, half), self.roads.roads[s.road].race)[1];
-            let n = Near { road: Some(s.road), out: dist, y, s: s.a.s + (s.b.s - s.a.s) * t, u: uu };
+            let at = s.a.s + (s.b.s - s.a.s) * t;
+            let n = Near { road: Some(s.road), out: dist, y, s: at, u: uu };
             // one entry per road and height (a road over itself counts twice)
             match out.iter_mut().find(|o| o.road == n.road && (o.y - n.y).abs() < OVER) {
                 Some(o) if n.out < o.out => *o = n,

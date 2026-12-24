@@ -29,7 +29,16 @@
 //!   ideal line to 20 m before it comes back. Entry = spline start to the
 //!   main zone, exit = main zone to the spline end.
 //! - Width: each side reaches to the wall the pit spline measured, 0.2 m
-//!   short, clamped to 2.5..7 m.
+//!   short, clamped to 2.5..7 m; on the side of the track no farther than
+//!   the track's edge.
+//! - **No zone may touch the racing line.** On brands_hatch, laguna_seca,
+//!   imola, monza and spa not one point of the ideal line lies in an entry,
+//!   main or exit zone (the nearest passes 0.9 to 14.8 m beside it), though
+//!   the pit spline itself starts on the line: the entry zone begins where
+//!   the lane is 3 to 11 m away from it. Ours began with the spline and lay
+//!   over the line for 50 to 240 m: the game then takes every car that goes
+//!   by for one entering the pits, and its AI drives in and stays there
+//!   (seen in a race: seven of seven cars after one lap).
 //! - Polygons: both edges sampled every 5 m, Douglas-Peucker at 0.5 m,
 //!   at most 24 corners.
 //! - Safety-car line 2: across the ideal line where the pit lane rejoins
@@ -40,6 +49,8 @@ use super::classes::Kind;
 use super::scene::{transform, Entity, SceneBuilder};
 use crate::io::pb::{Msg, Val};
 
+/// Heights this far apart are two roads, one over the other.
+const OVER: f32 = 3.0;
 const LEAVE: f32 = 2.5;
 const KEEP: f32 = 30.0;
 const MAX_CORNERS: usize = 24;
@@ -71,6 +82,29 @@ pub struct Zones {
     pub sc_line: Option<Vec<[f32; 3]>>,
     pub main_from_surfaces: bool,
     pub main_length: f32,
+}
+
+/// Which of `pts` lie in a zone's outline, on its level.
+pub fn inside(poly: &[[f32; 3]], pts: &[[f32; 3]]) -> Vec<usize> {
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    let (lo, hi) = poly.iter().fold(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]), |a, p| ([0, 1, 2].map(|k| a.0[k].min(p[k])), [0, 1, 2].map(|k| a.1[k].max(p[k]))));
+    pts.iter().enumerate().filter(|(_, q)| {
+        if q[0] < lo[0] || q[0] > hi[0] || q[2] < lo[2] || q[2] > hi[2] || q[1] < lo[1] - OVER || q[1] > hi[1] + OVER {
+            return false;
+        }
+        let mut c = false;
+        let mut j = poly.len() - 1;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[j]);
+            if (a[2] > q[2]) != (b[2] > q[2]) && q[0] < (b[0] - a[0]) * (q[2] - a[2]) / (b[2] - a[2]) + a[0] {
+                c = !c;
+            }
+            j = i;
+        }
+        c
+    }).map(|x| x.0).collect()
 }
 
 fn dp(pts: &[[f32; 3]], tol: f32) -> Vec<[f32; 3]> {
@@ -167,9 +201,37 @@ pub fn zones(pit: &mut Line, ideal: &Line, kinds: &[Kind]) -> Zones {
     for s in &mut pit.samples[ms..=me] {
         s.pit = true;
     }
-    let width = |s: &ai::Sample| [(s.walls[0] - 0.2).clamp(2.5, 7.0), (s.walls[1] - 0.2).clamp(2.5, 7.0)];
-    for (name, (a, b)) in [("pitlane_entry", z.entry), ("pitlane_main", z.main), ("pitlane_exit", z.exit)] {
-        z.polygons.push((name.to_string(), strip(pit, a, b, &width, 5.0)));
+    for clear in [2.6f32, 3.6, 5.0] {
+        // how far a zone may reach to each side of a sample: None = the lane
+        // is still too near to the racing line to have one
+        let reach = |s: &ai::Sample| -> Option<[f32; 2]> {
+            let mut w = [(s.walls[0] - 0.2).clamp(2.5, 7.0), (s.walls[1] - 0.2).clamp(2.5, 7.0)];
+            let (k, d) = ideal.nearest(s.pos);
+            let q = &ideal.samples[k];
+            if (q.pos[1] - s.pos[1]).abs() > OVER {
+                return Some(w);
+            }
+            let x = ai::left_of(s.fwd);
+            let to = [q.pos[0] - s.pos[0], 0.0, q.pos[2] - s.pos[2]];
+            let side = if x[0] * to[0] + x[2] * to[2] > 0.0 { 0 } else { 1 };
+            // the track's edge towards the pits, where there is one between
+            let y = ai::left_of(q.fwd);
+            let edge = q.sides[if y[0] * to[0] + y[2] * to[2] < 0.0 { 0 } else { 1 }];
+            let gap = d - edge;
+            w[side] = w[side].min(if gap >= 1.2 { gap.min(d - clear) } else { d - clear });
+            (w[side] >= 0.8).then_some(w)
+        };
+        let ok: Vec<bool> = pit.samples.iter().map(|s| reach(s).is_some()).collect();
+        // the entry from the last sample too near on, the exit up to the
+        // first one
+        let first = (0..z.main.0).rev().find(|&i| !ok[i]).map_or(0, |i| i + 1).min(z.main.0 - 1);
+        let last = (z.main.1..n).find(|&i| !ok[i]).map_or(n - 1, |i| i - 1).max(z.main.1 + 1);
+        let width = |s: &ai::Sample| reach(s).unwrap_or([0.6, 0.6]);
+        z.polygons = [("pitlane_entry", (first, z.main.0)), ("pitlane_main", z.main), ("pitlane_exit", (z.main.1, last))].into_iter().map(|(name, (a, b))| (name.to_string(), strip(pit, a, b, &width, 5.0))).collect();
+        let line: Vec<[f32; 3]> = ideal.samples.iter().map(|s| s.pos).collect();
+        if z.polygons.iter().all(|(_, p)| inside(p, &line).is_empty()) {
+            break;
+        }
     }
     // safety-car line 2 where the pit lane rejoins the ideal line
     let (k, _) = ideal.nearest(pit.samples[n - 1].pos);
@@ -219,6 +281,36 @@ fn instance(field: u32, body: Msg) -> Msg {
     let mut m = Msg::default();
     m.push(field, Val::Msg(body));
     m
+}
+
+/// The pit lane zones (entry, main, exit: instance f101) of a container's
+/// scene: name and outline in the world.
+pub fn read(scene: &[u8]) -> Vec<(String, Vec<[f32; 3]>)> {
+    let v = |m: &Msg| [m.f32(1).unwrap_or(0.0), m.f32(2).unwrap_or(0.0), m.f32(3).unwrap_or(0.0)];
+    let Ok(s) = Msg::parse(scene) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in s.subs(2) {
+        let Some(zd) = e.sub(50).and_then(|a| a.sub(112)).and_then(|z| z.sub(1000)) else { continue };
+        if !zd.subs(2).iter().any(|i| i.get(101).is_some()) {
+            continue;
+        }
+        // corners stand in the entity's own axes (stock turns some)
+        let t = e.sub(4).unwrap_or_default();
+        let (p, r) = (t.sub(1).map(|m| v(&m)).unwrap_or_default(), t.sub(2).map(|m| v(&m)).unwrap_or_default());
+        let k = t.sub(3).map(|m| v(&m)).unwrap_or([1.0; 3]);
+        let [(sx, cx), (sy, cy), (sz, cz)] = r.map(|a| a.to_radians().sin_cos());
+        for g in zd.subs(1) {
+            let poly = g.subs(1).iter().map(|c| {
+                let c = c.sub(1).map(|m| v(&m)).unwrap_or_default();
+                let q = [c[0] * k[0], c[1] * k[1], c[2] * k[2]];
+                let q = [q[0], q[1] * cx - q[2] * sx, q[1] * sx + q[2] * cx];
+                let q = [q[0] * cy + q[2] * sy, q[1], q[2] * cy - q[0] * sy];
+                [q[0] * cz - q[1] * sz + p[0], q[0] * sz + q[1] * cz + p[1], q[2] + p[2]]
+            }).collect();
+            out.push((e.str(1).unwrap_or_default(), poly));
+        }
+    }
+    out
 }
 
 /// Write `pitlane_zones_<stem>`; returns the container stem.
@@ -287,9 +379,17 @@ mod tests {
         let z = zones(&mut pl, &ideal, &[Kind::Road]);
         assert_eq!(z.polygons.len(), 3);
         assert!(z.polygons.iter().all(|(_, p)| p.len() >= 4 && p.len() <= MAX_CORNERS));
+        // no car on the racing line is in the pits
+        let line: Vec<[f32; 3]> = ideal.samples.iter().map(|s| s.pos).collect();
+        assert!(z.polygons.iter().all(|(_, p)| inside(p, &line).is_empty()));
+        assert_eq!(inside(&[[0.0; 3], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0], [0.0, 0.0, 4.0]], &[[1.0, 0.5, 1.0], [5.0, 0.0, 1.0], [1.0, 9.0, 1.0]]), vec![0]);
         assert!(pl.samples.iter().filter(|s| s.pit).count() > 50);
         let mut b = SceneBuilder::new("t");
         assert_eq!(write(&mut b, "x", &z).as_deref(), Some("pitlane_zones_x"));
         assert_eq!(b.containers["pitlane_zones_x"].scene.entities.len(), 4);
+        // (three with a pit lane, one safety car line)
+        let back = read(&b.containers["pitlane_zones_x"].scene.encode());
+        assert_eq!(back.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["pitlane_entry", "pitlane_main", "pitlane_exit"]);
+        assert_eq!(back[1].1, z.polygons[1].1);
     }
 }

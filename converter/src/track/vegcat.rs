@@ -39,7 +39,7 @@ use crate::io::pb::Msg;
 
 pub const ROOT: &str = "content\\tracks\\common_assets\\meshes\\vegetation\\";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Family {
     /// 3D trees (big\trees)
     Tree,
@@ -51,7 +51,7 @@ pub enum Family {
     Grass,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Species {
     /// archive path as stored in the package
     pub path: String,
@@ -81,7 +81,7 @@ impl Species {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Catalogue {
     pub species: Vec<Species>,
     pub notes: Vec<String>,

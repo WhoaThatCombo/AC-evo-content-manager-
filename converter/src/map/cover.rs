@@ -16,7 +16,7 @@ use crate::track::grass;
 /// Standing things: xz circles the grass keeps out of.
 pub type Keep = Vec<([f32; 2], f32)>;
 
-pub fn grow(land: &Land, cat: &Catalogue, g: &Ground, keep: &Keep, b: &mut SceneBuilder) -> usize {
+pub fn grow(land: &Land, cat: &Catalogue, g: &Ground, keep: &Keep, share: f32, b: &mut SceneBuilder) -> usize {
     // grey tufts wear the ground's colour: those first
     let mut tufts: Vec<(usize, bool, f32)> = cat.of(Family::Grass).map(|(i, s)| {
         let c = s.colour;
@@ -50,7 +50,7 @@ pub fn grow(land: &Land, cat: &Catalogue, g: &Ground, keep: &Keep, b: &mut Scene
         let s = land.spot(x, z);
         if s.out < 0.0 { 0.0 } else { (grass::density(s.out) * CELL * CELL * factor(x, z)) as f64 }
     }).sum();
-    let thin = (grass::BUDGET as f64 / want.max(1.0)).min(1.0) as f32;
+    let thin = (grass::BUDGET as f64 / want.max(1.0)).min(1.0) as f32 * share;
     let mut held: rustc_hash::FxHashMap<(i32, i32), Vec<usize>> = Default::default();
     for (k, (p, r)) in keep.iter().enumerate() {
         for i in c(p[0] - r)..=c(p[0] + r) {

@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Result};
 use std::path::Path;
 
-pub const USAGE: &str = "  map build <project> <out dir> [--content <content.kspkg>] [--tracks <mods\\\\content\\\\tracks>]
+pub const USAGE: &str = "  map build <project> <out dir> [--content <content.kspkg>] [--tracks <mods\\\\content\\\\tracks>] [--quick]
                                             build a track editor project -> <out>\\\\<id>\\\\
   map new <project> --name <name> [--template <id> | --from <installed track folder>]
                                             make a project folder (templates: empty, small_circuit, touge,
@@ -36,7 +36,7 @@ pub fn run(a: &[String]) -> Result<()> {
         }
         Some("build") => {
             let opt = |n: &str| a.iter().position(|x| x == n).and_then(|i| a.get(i + 1)).map(std::path::PathBuf::from);
-            let o = super::Options { content: opt("--content"), tracks: opt("--tracks") };
+            let o = super::Options { content: opt("--content"), tracks: opt("--tracks"), quick: a.iter().any(|x| x == "--quick") };
             let last = std::sync::Mutex::new(String::new());
             let b = super::build_with(Path::new(arg(1)?), Path::new(arg(2)?), &o, &|f, what| {
                 // one line per stage, for whoever reads the output

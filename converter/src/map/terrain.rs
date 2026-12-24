@@ -42,7 +42,7 @@ const BEYOND: f32 = 5000.0;
 pub const KINDS: usize = 9;
 
 /// Colours of the ground kinds (project.rs PAINT order).
-const COLOUR: [u32; KINDS] = [0x4d5a33, 0x756f48, 0x6f5f4c, 0x857e73, 0xa08e68, 0x736e65, 0x4c4d50, 0x87847c, 0x474a2d];
+const COLOUR: [u32; KINDS] = [0x4d5a33, 0x756f48, 0x6f5f4c, 0x857e73, 0xa08e68, 0x736e65, 0x4c4d50, 0x75726b, 0x474a2d];
 /// Which pattern a kind shows: 0 grass, 1 soil, 2 rock, 3 tarmac.
 const PATTERN: [usize; KINDS] = [0, 0, 1, 1, 1, 2, 3, 3, 1];
 
@@ -55,6 +55,8 @@ pub struct Land<'a> {
     /// level ground under buildings and parking places
     pub pads: Pads,
     pub fields: Vec<Field>,
+    /// per road: the stretches it runs over the land on a bridge
+    decks: Vec<Vec<(f32, f32)>>,
     /// free of roads: nothing to bend to
     plain: bool,
 }
@@ -67,9 +69,44 @@ pub struct Spot {
     pub out: f32,
 }
 
+/// Where a road marked as a bridge is really off the ground: a stretch from
+/// a map may be marked far beyond its ends.
+fn decks(r: &super::roads::BuiltRoad, g: &Ground) -> Vec<(f32, f32)> {
+    const HIGH: f32 = 0.9;
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for &(a, b) in &r.bridges {
+        let n = ((b - a) / 2.0).ceil().max(1.0) as usize;
+        for k in 0..n {
+            let (s, e) = (a + (b - a) * k as f32 / n as f32, a + (b - a) * (k + 1) as f32 / n as f32);
+            let st = r.at((s + e) * 0.5);
+            // (the higher edge's ground counts)
+            let y = [-1.0f32, 0.0, 1.0].iter().map(|u| g.height(st.pos[0] + st.left[0] * u * st.half, st.pos[2] + st.left[2] * u * st.half)).fold(f32::NEG_INFINITY, f32::max);
+            if st.pos[1] - y > HIGH {
+                match out.last_mut() {
+                    // (over a hump in between it stays a bridge)
+                    Some(l) if s - l.1 < 12.0 => l.1 = e,
+                    _ => out.push((s, e)),
+                }
+            }
+        }
+    }
+    out.retain(|d| d.1 - d.0 > 3.0);
+    out
+}
+
 impl<'a> Land<'a> {
     pub fn new(ground: Ground, roads: &'a Index<'a>) -> Land<'a> {
-        Land { ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new() }
+        let decks = roads.roads.roads.iter().map(|r| decks(r, &ground)).collect();
+        Land { decks, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new() }
+    }
+
+    /// On a bridge at `s`: metres to its nearer end, and where that is.
+    pub fn on_deck(&self, road: usize, s: f32) -> Option<(f32, f32)> {
+        self.decks[road].iter().find(|b| s > b.0 && s < b.1).map(|b| if s - b.0 < b.1 - s { (s - b.0, b.0) } else { (b.1 - s, b.1) })
+    }
+    fn deck(&self, n: &Near) -> Option<(f32, f32)> {
+        let i = n.road?;
+        self.on_deck(i, n.s).map(|(d, e)| (d, self.roads.roads.roads[i].at(e).pos[1]))
     }
 
     /// How wide the ground is shaped beside a road; None = not at all.
@@ -87,8 +124,26 @@ impl<'a> Land<'a> {
         }
         let (mut keep, mut sum, mut tot, mut out) = (1.0f32, 0.0f32, 0.0f32, 1e6f32);
         let mut cap = f32::INFINITY;
-        for n in self.roads.near(x, z) {
-            let Some(shape) = self.shape_of(&n) else {
+        let near = self.roads.near(x, z);
+        for n in &near {
+            if let Some((ds, end)) = self.deck(n) {
+                // under a bridge the land is left alone; only the banks its
+                // two ends stand on run out under it
+                let d = ds.hypot(n.out.max(0.0));
+                let edge = end - 0.35 * smooth(0.0, 1.5, ds);
+                // (as wide as beside the road at first)
+                let beside = self.shape_of(n).unwrap_or(3.0).max(1.9 * (edge - own).abs()).min(62.0);
+                let wide = v::lerp(beside, (1.6 * (edge - own).abs()).clamp(3.0, 40.0), smooth(0.0, 9.0, ds));
+                let w = 1.0 - smooth(APRON - 0.6, APRON - 0.6 + wide, d);
+                if w > 0.0 {
+                    keep *= 1.0 - w;
+                    let k = w * w / (1.0001 - w) + 1e-4;
+                    sum += k.min(400.0) * edge;
+                    tot += k.min(400.0);
+                }
+                continue;
+            }
+            let Some(shape) = self.shape_of(n) else {
                 // a bridge, or a road laid on the ground as it is: only never
                 // poke through it
                 if n.out < 0.6 && own > n.y - 0.25 && own < n.y + 1.2 {
@@ -110,7 +165,16 @@ impl<'a> Land<'a> {
             tot += k;
         }
         let y = if tot > 0.0 { own * keep + sum / tot * (1.0 - keep) } else { own };
-        Spot { y: self.pads.height(x, z, y, out).min(cap), out }
+        let y = self.pads.height(x, z, y, out).min(cap);
+        // the deck's own height is free of it
+        let mut y = y;
+        for n in near.iter().filter(|n| n.out < 0.9 && self.deck(n).is_some()) {
+            if y > n.y - 1.4 {
+                out = out.min(n.out);
+                y = y.min(n.y - 0.35);
+            }
+        }
+        Spot { y, out }
     }
 
     pub fn height(&self, x: f32, z: f32) -> f32 {
@@ -122,9 +186,14 @@ impl<'a> Land<'a> {
         if out >= APRON - 0.2 { 0.0 } else { 0.10 * smooth(APRON - 0.2, APRON - 1.4, out) + 0.30 * smooth(1.2, -0.3, out) }
     }
 
+    /// The field a point lies in and how far inside.
+    pub fn field_at(&self, x: f32, z: f32) -> Option<(&Field, f32)> {
+        self.fields.iter().map(|f| (f, f.depth(x, z))).find(|f| f.1 > 0.0)
+    }
+
     /// The field at a point and how much of it shows (0..1).
     fn field(&self, x: f32, z: f32, out: f32) -> Option<(&Field, f32)> {
-        let (f, d) = self.fields.iter().map(|f| (f, f.depth(x, z))).find(|f| f.1 > 0.0)?;
+        let (f, d) = self.field_at(x, z)?;
         let e = 0.7 * noise(x / 2.1, z / 2.1, 73);
         let k = smooth(0.1, 1.5, d + e) * smooth(3.2, 5.0, out + e) * smooth(0.3, 2.5, self.pads.out(x, z) + e);
         (k > 0.0).then_some((f, k))
@@ -150,7 +219,15 @@ impl<'a> Land<'a> {
         for n in self.roads.near(x, z) {
             let Some(ri) = n.road else { continue };
             let r = &self.roads.roads.roads[ri];
-            if n.out < 0.0 || n.out > 14.0 {
+            if n.out < 0.0 || n.out > 14.0 || self.deck(&n).is_some() {
+                continue;
+            }
+            // a lane to park in, the pavement behind it
+            if super::street::parking(r) {
+                let k = if n.out < super::street::PARK { 6 } else { 7 };
+                if n.out < super::street::PARK + 2.2 && n.out < best.0 {
+                    best = (n.out, k);
+                }
                 continue;
             }
             let wide = r.def.extra.get("edge_width").and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(if r.race { 9.0 } else { 1.6 });
@@ -364,6 +441,39 @@ fn colour(kind: usize, x: f32, z: f32) -> C3 {
     }
 }
 
+/// The ground's height and the way to the nearest road over a picture square,
+/// taken every metre once and read in between: asking the roads for each of
+/// four million points, six times over, was most of a build.
+struct Relief {
+    x0: f32,
+    z0: f32,
+    step: f32,
+    n: usize,
+    y: Vec<f32>,
+    out: Vec<f32>,
+}
+
+impl Relief {
+    fn new(land: &Land, t: (i32, i32), step: f32) -> Relief {
+        let m = RIM * TILE + 3.0 * step;
+        let (x0, z0) = (t.0 as f32 * TILE - m, t.1 as f32 * TILE - m);
+        let n = ((TILE + 2.0 * m) / step).ceil() as usize + 2;
+        let l: Vec<Spot> = (0..n * n).into_par_iter().map(|k| land.spot(x0 + (k % n) as f32 * step, z0 + (k / n) as f32 * step)).collect();
+        Relief { x0, z0, step, n, y: l.iter().map(|s| s.y).collect(), out: l.iter().map(|s| s.out).collect() }
+    }
+    fn at(&self, v: &[f32], x: f32, z: f32) -> f32 {
+        let (u, w) = (((x - self.x0) / self.step).clamp(0.0, self.n as f32 - 1.001), ((z - self.z0) / self.step).clamp(0.0, self.n as f32 - 1.001));
+        let (a, b) = (u as usize, w as usize);
+        let (f, g) = (u - a as f32, w - b as f32);
+        let k = b * self.n + a;
+        (v[k] * (1.0 - f) + v[k + 1] * f) * (1.0 - g) + (v[k + self.n] * (1.0 - f) + v[k + self.n + 1] * f) * g
+    }
+    fn normal(&self, x: f32, z: f32) -> V3 {
+        let d = self.step * 1.5;
+        v::norm([self.at(&self.y, x - d, z) - self.at(&self.y, x + d, z), 2.0 * d, self.at(&self.y, x, z - d) - self.at(&self.y, x, z + d)])
+    }
+}
+
 /// Paint the large picture and the pattern mask of a square. Returns the
 /// material's archive path and its colours for the grass and the bakes.
 pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<VarMap>) {
@@ -371,8 +481,8 @@ pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<V
         let q = [s.pos[0] / TILE - t.0 as f32, s.pos[2] / TILE - t.1 as f32];
         q.iter().all(|x| *x > -0.06 && *x < 1.06)
     }));
-    let n: usize = if near { 2048 } else { 512 };
-    let px = TILE / n as f32;
+    let n: usize = match (near, store.quick) { (true, false) => 2048, (true, true) => 1024, (_, false) => 512, _ => 256 };
+    let relief = Relief::new(land, t, if !near { 4.0 } else if store.quick { 2.0 } else { 1.0 });
     let g = &land.ground;
     let rows: Vec<(Vec<C3>, Vec<[f32; 4]>)> = (0..n).into_par_iter().map(|j| {
         let (mut cs, mut ws) = (Vec::with_capacity(n), Vec::with_capacity(n));
@@ -389,16 +499,17 @@ pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<V
                 w[g.paint[(b + db).min(g.nz - 1) * g.nx + (a + da).min(g.nx - 1)] as usize] += s;
             }
             let own = land.ground.kind(x, z);
-            let road = land.kind(x, z);
-            let sp = land.spot(x, z);
+            let sp = Spot { y: 0.0, out: relief.at(&relief.out, x, z) };
             let field = land.field(x, z, sp.out);
+            // (roads lay nothing farther out than that)
+            let road = if sp.out < 16.0 || land.pads.out(x, z) < 1.0 { land.kind(x, z) } else { own };
             // (a field's own kind is only what cars feel)
-            if road != own && (field.is_none() || matches!(road, 6 | 7)) && !land.fields.iter().any(|f| f.crop.kind() == road && f.depth(x, z) > 0.0) {
+            if road != own && (field.is_none() || matches!(road, 6 | 7)) && !land.field_at(x, z).map_or(false, |f| f.0.crop.kind() == road) {
                 w = [0.0; KINDS];
                 w[road as usize] = 1.0;
             }
             // rock shows where grass cannot hold
-            let nn = land.normal(x, z, (px * 2.0).max(1.5));
+            let nn = relief.normal(x, z);
             let steep = smooth(0.80, 0.66, nn[1] + 0.05 * noise(x / 4.0, z / 4.0, 91));
             if steep > 0.0 {
                 let soft: f32 = [0, 1, 2, 8].iter().map(|k| w[*k]).sum();
@@ -585,7 +696,7 @@ impl<'a> Far<'a> {
 /// The far land: a sheet under the map's rim running out to hills.
 /// `sea` = the height of the water round an island: the bottom goes on
 /// under it instead.
-pub fn beyond(land: &Land, sea: Option<f32>) -> (Buf, Image, C3) {
+pub fn beyond(land: &Land, sea: Option<f32>, quick: bool) -> (Buf, Image, C3) {
     let far = Far::new(land, sea);
     let (lo, hi) = (far.lo, far.hi);
     let size = [hi[0] - lo[0] + 2.0 * BEYOND, hi[1] - lo[1] + 2.0 * BEYOND];
@@ -639,12 +750,11 @@ pub fn beyond(land: &Land, sea: Option<f32>) -> (Buf, Image, C3) {
     }
     let used = b.compact(&b.idx.clone());
     // fields, meadows and woods from afar
-    let n = 2048usize;
+    let n = if quick { 1024usize } else { 2048 };
     let px: Vec<C3> = (0..n * n).into_par_iter().map(|k| {
         let (x, z) = (o[0] + ((k % n) as f32 + 0.5) / n as f32 * size[0], o[1] + ((k / n) as f32 + 0.5) / n as f32 * size[1]);
         let (cx, cz) = (x.clamp(lo[0], hi[0]), z.clamp(lo[1], hi[1]));
         let d = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt();
-        let near = colour(land.ground.kind(cx, cz) as usize, x, z);
         let wood = wooded(x, z, d);
         let (a, b2, id) = super::paint::cells((x / 2600.0 + 0.02 * noise(x / 300.0, z / 300.0, 513)).rem_euclid(1.0), (z / 2600.0).rem_euclid(1.0), [11, 11], 514);
         let tone = super::paint::chance(id, 1);
@@ -652,7 +762,7 @@ pub fn beyond(land: &Land, sea: Option<f32>) -> (Buf, Image, C3) {
         let hedge = smooth(0.035, 0.01, b2 - a);
         let c = mix(field, rgb(0x36432a), hedge * 0.8);
         let c = mix(c, scale(rgb(0x37472a), 0.85 + 0.35 * noise(x / 25.0, z / 25.0, 515)), wood);
-        mix(near, c, smooth(20.0, 420.0, d))
+        if d > 420.0 { c } else { mix(colour(land.ground.kind(cx, cz) as usize, x, z), c, smooth(20.0, 420.0, d)) }
     }).collect();
     let mut mean = [0f64; 3];
     for c in &px {

@@ -226,6 +226,43 @@ impl Pkg {
         Ok(Pkg { map, entries, by_id: Default::default() })
     }
 
+    /// The list of files in a short form, for [`Pkg::open_listed`].
+    pub fn listing(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(self.entries.len() * 100);
+        o.extend((self.map.len() as u64).to_le_bytes());
+        for e in &self.entries {
+            o.extend((e.path.len() as u16).to_le_bytes());
+            o.extend(e.kind.to_le_bytes());
+            o.extend((e.size as u32).to_le_bytes());
+            o.extend((e.off as u64).to_le_bytes());
+            o.extend(e.id.to_le_bytes());
+            o.extend(e.path.as_bytes());
+        }
+        o
+    }
+
+    /// Open with a list made before by [`Pkg::listing`] of the same archive
+    /// (the caller sees to that), without reading its 64 MB table.
+    pub fn open_listed(pkg: &Path, list: &[u8]) -> Result<Pkg> {
+        let f = std::fs::File::open(pkg).with_context(|| format!("open {}", pkg.display()))?;
+        let map = unsafe { memmap2::Mmap::map(&f)? };
+        let cut = || anyhow::anyhow!("the list of files is cut short");
+        let n64 = |b: &[u8], i: usize| -> Option<u64> { Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?)) };
+        if n64(list, 0) != Some(map.len() as u64) {
+            bail!("the list is of another archive");
+        }
+        let mut entries = Vec::with_capacity(list.len() / 100);
+        let mut i = 8;
+        while i < list.len() {
+            let h = list.get(i..i + 24).ok_or_else(cut)?;
+            let n = u16::from_le_bytes([h[0], h[1]]) as usize;
+            let path = std::str::from_utf8(list.get(i + 24..i + 24 + n).ok_or_else(cut)?)?.to_string();
+            entries.push(Entry { path, kind: u16::from_le_bytes([h[2], h[3]]), size: u32::from_le_bytes(h[4..8].try_into()?) as usize, off: n64(h, 8).ok_or_else(cut)? as usize, id: n64(h, 16).ok_or_else(cut)? });
+            i += 24 + n;
+        }
+        Ok(Pkg { map, entries, by_id: Default::default() })
+    }
+
     pub fn read(&self, e: &Entry) -> Result<Vec<u8>> {
         let Some(src) = self.map.get(e.off..e.off.saturating_add(e.size)) else { bail!("{}: past end of package", e.path) };
         let mut data = src.to_vec();

@@ -691,7 +691,7 @@ pub fn chart_of_lines(dir: &Path, out: &Path, id: &str, pkg: Option<&Pkg>) -> Re
             ways.push(chart::way(&l.points, 4.5, l.closed));
         }
     }
-    chart::write(out, id, &ways, chart::area(&ways, 200.0), &|_, _| [0.09, 0.13, 0.06], pkg)?;
+    chart::write(out, id, &ways, chart::area(&ways, 200.0), &|_, _| [0.09, 0.13, 0.06], pkg, false)?;
     Ok(())
 }
 

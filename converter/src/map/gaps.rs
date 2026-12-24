@@ -110,12 +110,19 @@ pub fn find(p: &Project, land: &Land, g: &Ground) -> Vec<(V3, Option<f32>)> {
         let mut pts = Vec::with_capacity(w * n);
         for j in 0..n {
             let st = r.at(a + j as f32 * STEP);
+            // (the ground's height, of which only the start of the drop
+            // depends, every fifth point)
+            let mut far = [0.0f32; 2];
             for i in 0..w {
                 // (off the lines the meshes are built on)
                 let u = -wide + i as f32 * STEP + 0.0137 * (j % 7) as f32;
                 let q = roads::surface(&st, u.clamp(-st.half, st.half), r.race);
                 let q = v::mad(q, st.left, u - u.clamp(-st.half, st.half));
-                let up = if u.abs() <= st.half { q[1] } else { q[1].max(land.height(q[0], q[2]).min(q[1] + 8.0)) };
+                if i % 5 == 0 {
+                    let at = |i: usize| { let u = -wide + i as f32 * STEP; let q = v::mad(roads::surface(&st, u.clamp(-st.half, st.half), r.race), st.left, u - u.clamp(-st.half, st.half)); land.height(q[0], q[2]) };
+                    far = [if i == 0 { at(0) } else { far[1] }, at(i + 5)];
+                }
+                let up = if u.abs() <= st.half { q[1] } else { q[1].max((v::lerp(far[0], far[1], (i % 5) as f32 / 5.0) + 0.3).min(q[1] + 8.0)) };
                 pts.push((q, up + 0.9));
             }
         }
@@ -175,5 +182,42 @@ mod tests {
         assert!(!find(&p, &land, &g).is_empty());
         t.extend(quad(-40.0, 9.0, 40.0, 11.0));
         assert!(find(&p, &land, &Ground::from_triangles(t, vec![true])).is_empty());
+    }
+
+    /// A road on a bridge over another one in a cutting-free plain: the lower
+    /// road and the ground beside it stay as they are, and nothing opens.
+    #[test]
+    fn a_bridge_leaves_the_road_below_alone() {
+        use crate::map::project::{Ground as Painted, Node, Road};
+        let road = |id: &str, l: &[(V3, bool)]| {
+            let nodes = l.iter().map(|(q, b)| { let mut n = Node { pos: *q, width: 7.0, ..Default::default() }; if *b { n.extra.insert("bridge".into(), true.into()); } n }).collect();
+            Road { id: id.into(), nodes, markings: "two_lane".into(), ..Default::default() }
+        };
+        for skew in [0.0f32, 25.0] {
+            let low = road("low", &[([-150.0, 0.1, -skew], false), ([0.0, 0.1, 0.0], false), ([150.0, 0.1, skew], false)]);
+            let high = road("high", &[([0.0, 0.1, -160.0], false), ([0.0, 6.2, -34.0], true), ([0.0, 6.6, 0.0], true), ([0.0, 6.2, 34.0], true), ([0.0, 0.1, 160.0], false)]);
+            let alone = Project { roads: vec![low.clone()], ..Default::default() };
+            let p = Project { roads: vec![low, high], ..Default::default() };
+            let (ra, rb) = (roads::build(&alone), roads::build(&p));
+            assert_eq!(rb.roads[1].bridges.len(), 1);
+            assert!(rb.joints.is_empty());
+            let (ia, ib) = (Index::new(&ra, 75.0), Index::new(&rb, 75.0));
+            let (la, lb) = (Land::new(Painted::flat(400.0, 4.0, 0.0), &ia), Land::new(Painted::flat(400.0, 4.0, 0.0), &ib));
+            // on the lower road and three metres beside it nothing has moved
+            for k in 0..60 {
+                let st = rb.roads[0].at(110.0 + k as f32 * 1.5);
+                for u in [-6.5f32, -4.0, 0.0, 4.0, 6.5] {
+                    let q = v::mad(st.pos, st.left, u);
+                    let d = lb.height(q[0], q[2]) - la.height(q[0], q[2]);
+                    assert!(d.abs() < 0.06, "skew {skew}, {q:?}: {d}");
+                }
+            }
+            let h = build::holes_in(&p, &lb, &ib);
+            assert!(h.is_empty(), "skew {skew}: {:?}", &h[..h.len().min(5)]);
+            // a slab with an underside, walls and pillars
+            let parts = crate::map::roadmesh::build(&rb, &lb);
+            let deck = parts.iter().filter(|p| p.name.starts_with("deck_high")).flat_map(|p| p.buf.idx.chunks_exact(3).map(|t| t.iter().map(|i| p.buf.pos[*i as usize]).collect::<Vec<_>>())).collect::<Vec<_>>();
+            assert!(deck.iter().any(|t| v::cross(v::sub(t[1], t[0]), v::sub(t[2], t[0]))[1] < -0.1) && parts.iter().any(|p| p.name.starts_with("pillars_high")));
+        }
     }
 }
