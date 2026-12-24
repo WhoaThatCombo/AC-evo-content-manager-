@@ -181,7 +181,8 @@ async function settingsPage() {
       + 'leave. It also no longer goes away after 40 seconds without input.'],
     ['live', 'Add new cars and tracks while the game runs',
       'What you convert, build or install goes into the open game once you are '
-      + 'in the garage. A car that is already in it needs a restart to change.'],
+      + 'in the garage. A car that is already in it needs a restart to change. '
+      + 'Free roam alone on your own maps needs this too.'],
   ];
   const mboxes = {};
   for (const [id, name, about] of mods) {

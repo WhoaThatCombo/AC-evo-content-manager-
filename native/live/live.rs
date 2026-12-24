@@ -32,6 +32,10 @@ pub struct At {
     pub new_containers: usize,
     pub tracks: usize,
     pub containers: usize,
+    /// free roam: the loader of its places, their two lists (vectors, one behind the other), the name of its map ("Eifel", a std::string)
+    pub new_places: usize,
+    pub places: usize,
+    pub roam_map: usize,
     /// the page for a session of one's own (single player, free roam, ..): what makes its list of tracks for one mode, its class, and
     /// the way to it: client +core, +ui, +page
     pub track_list: usize,
@@ -98,9 +102,22 @@ pub struct Work {
     pub car: [u16; 256],
     pub n: usize,
     pub state: *mut State,
-    /// what is asked for: 0 a car, 'g' only the quiet moment in the garage, 't' the tables of tracks
+    /// what is asked for: 0 a car, 'g' only the quiet moment in the garage, 't' the tables of tracks, 'f' the map of free roam
     pub kind: u16,
     pub docs: *const usize,
+    pub roam: Roam,
+}
+/// The next free roam goes to another map than Eifel: what was there before (the lists of places, the name), and when to look whether
+/// it is over. `room` = 256 bytes of the game's own memory for the name.
+#[repr(C)]
+pub struct Roam {
+    pub on: bool,
+    pub places: [usize; 6],
+    pub name: [usize; 4],
+    pub room: usize,
+    pub until: u64,
+    /// the lists that only the loader needed, last time
+    pub fs: Fs,
 }
 #[repr(C)]
 pub struct Wide {
@@ -610,20 +627,20 @@ unsafe fn hash(p: *const u16, n: usize) -> u64 {
     h
 }
 
-const TABLES: [[u8; 30]; 2] = [*b"system\\tracks.table\0\0\0\0\0\0\0\0\0\0\0", *b"system\\track_containers.table\0"];
-/// The two tables of tracks as loose files, "<mods>\system\..", which ACECM has written: are they whole? Then a copy of the file
+const TABLES: [[u8; 30]; 3] =
+    [*b"system\\tracks.table\0\0\0\0\0\0\0\0\0\0\0", *b"system\\track_containers.table\0", *b"system\\freeroam_spawns.table\0\0"];
+/// Tables (`t` to `end`) as loose files, "<mods>\system\..", which ACECM has written: are they whole? Then a copy of the file
 /// system object whose list no longer has the packages' ones: what is in no list, the game takes from the mods folder.
-unsafe fn build_tables(w: *mut Work) -> i32 {
+unsafe fn build_tables(w: *mut Work, mut t: usize, end: usize) -> i32 {
     let k = &(*w).k;
     let buf = room(w, 1 << 21) as *mut u8;
     if buf.is_null() {
         return -5;
     }
     let (d, dn) = wide((*w).docs);
-    let mut hashes = [0u64; 2];
-    let mut t = 0;
+    let mut hashes = [0u64; 3];
     let mut ok = dn < 900;
-    while ok && t < 2 {
+    while ok && t < end {
         let name = TABLES.get_unchecked(t);
         let mods: [u8; 6] = *b"\\mods\\";
         let p = (*w).path.as_mut_ptr();
@@ -672,7 +689,7 @@ unsafe fn build_tables(w: *mut Work) -> i32 {
     let (mut from, mut to, e) = (*new.add(HASH) as *const [u64; 4], *new.add(HASH) as *mut [u64; 4], *new.add(HASH + 1) as *const [u64; 4]);
     while from != e {
         let h = *(from as *const u64);
-        if h != hashes[0] && h != hashes[1] {
+        if h != hashes[0] && h != hashes[1] && h != hashes[2] {
             if from != to as *const [u64; 4] {
                 copy(from, to, 1);
             }
@@ -728,13 +745,79 @@ unsafe fn tracks(w: *mut Work, content: usize, client: usize) -> i32 {
     -13
 }
 
+/// The next free roam goes to the map whose name is in `car` (UTF-8, `len` bytes; 0: to Eifel, as ever): the game's loader fills the lists
+/// of places from ACECM's table, and the name takes the place of "Eifel". Until the garage is back: `eifel`.
+unsafe fn roam(w: *mut Work, content: usize, now: u64) -> i32 {
+    eifel(w);
+    let r = &mut (*w).roam;
+    let st = (*w).state;
+    let (s, at) = ((*st).slide, &*(*st).at);
+    if (*w).len == 0 {
+        return 1;
+    }
+    let mut out = 0;
+    if r.room == 0 {
+        if try_call(at.alloc + s, 256, 0, 0, 0, &mut out) == 0 || out == 0 {
+            return -14;
+        }
+        r.room = out;
+    }
+    let (list, name) = ((at.places + s) as *mut usize, (at.roam_map + s) as *mut usize);
+    copy(list, r.places.as_mut_ptr(), 6);
+    copy(name, r.name.as_mut_ptr(), 4);
+    let mut i = 0;
+    while i < 6 {
+        write_volatile(list.add(i), 0);
+        i += 1;
+    }
+    let cur = (*st).cur;
+    write_volatile(&mut (*st).cur, (*w).new as usize);
+    let ok = step(st, 0, at.new_places, content, 0, 0, 0, &mut out);
+    write_volatile(&mut (*st).cur, cur);
+    r.fs = (*w).new;
+    r.on = true;
+    if !ok || read_volatile(list.add(1)) == read_volatile(list) {
+        eifel(w);
+        return -14;
+    }
+    let to = r.room as *mut u8;
+    i = 0;
+    while i < (*w).len {
+        write_volatile(to.add(i), *(*w).car.get_unchecked(i) as u8);
+        i += 1;
+    }
+    write_volatile(to.add(i), 0);
+    write_volatile(name.add(3), 255);
+    write_volatile(name.add(2), i);
+    write_volatile(name, r.room);
+    r.until = now + 60000;
+    1
+}
+unsafe fn eifel(w: *mut Work) {
+    let r = &mut (*w).roam;
+    let (s, at) = ((*(*w).state).slide, &*(*(*w).state).at);
+    if r.on {
+        r.on = false;
+        copy(r.places.as_ptr(), (at.places + s) as *mut usize, 6);
+        copy(r.name.as_ptr(), (at.roam_map + s) as *mut usize, 4);
+    }
+}
+
 extern "C" fn thread(w: *mut Work) -> u32 {
     unsafe {
         call!((*w).k[K::Prio as usize], call!((*w).k[K::Me as usize]), usize::MAX);
         let r = if (*w).kind == 0 {
             build(w)
         } else if (*w).kind == b't' as u16 {
-            build_tables(w)
+            build_tables(w, 0, 2)
+        } else if (*w).kind == b'f' as u16 && (*w).len != 0 {
+            let old = (*w).roam.fs;
+            if !old.is_null() {
+                (*w).roam.fs = null_mut();
+                call!((*w).k[K::Free as usize], *old.add(HASH), 0usize, 0x8000usize);
+                call!((*w).k[K::Free as usize], old, 0usize, 0x8000usize);
+            }
+            build_tables(w, 2, 3)
         } else {
             0
         };
@@ -772,6 +855,9 @@ pub unsafe fn tick(client: usize, st: *mut State) {
                 (*st).work = w;
             }
             let w = (*st).work;
+            if (*w).roam.on && now > (*w).roam.until && idle(client, at) {
+                eifel(w);
+            }
             if (*st).shared.is_null() {
                 let name: [u8; 20] = *b"Local\\ACECM_EVO_add\0";
                 let mut n = [0u16; 20];
@@ -800,6 +886,11 @@ pub unsafe fn tick(client: usize, st: *mut State) {
             if content == 0 {
                 return;
             }
+            let kind = if (*sh).path[0] == b'*' as u16 { (*sh).path[1] } else { 0 };
+            // the start of the game has not read the places of free roam yet
+            if kind == b'f' as u16 && *((at.places + s + 8) as *const usize) == *((at.places + s) as *const usize) {
+                return;
+            }
             (*st).ids = id;
             copy((*sh).path.as_ptr(), (*w).path.as_mut_ptr(), 1000);
             (*w).path[1000] = 0;
@@ -809,7 +900,7 @@ pub unsafe fn tick(client: usize, st: *mut State) {
                 i += 1;
             }
             (*w).docs = (content + 8) as *const usize;
-            (*w).kind = if (*w).path[0] == b'*' as u16 { (*w).path[1] } else { 0 };
+            (*w).kind = kind;
             (*w).n = 0;
             (*st).quiet = 0;
             if (*w).kind == 0 {
@@ -817,7 +908,14 @@ pub unsafe fn tick(client: usize, st: *mut State) {
                 if (*w).len == 0 {
                     return end(st, -1);
                 }
-            } else if (*w).kind != b'g' as u16 && (*w).kind != b't' as u16 {
+            } else if kind == b'f' as u16 {
+                let mut n = 0;
+                while n < 200 && *(*w).path.get_unchecked(2 + n) != 0 {
+                    *(*w).car.get_unchecked_mut(n) = *(*w).path.get_unchecked(2 + n);
+                    n += 1;
+                }
+                (*w).len = n;
+            } else if kind != b'g' as u16 && kind != b't' as u16 {
                 return end(st, -1);
             }
             (*w).fs = if (*st).cur != 0 { (*st).cur as Fs } else { *(content as *const usize) as Fs };
@@ -842,6 +940,10 @@ pub unsafe fn tick(client: usize, st: *mut State) {
                 return;
             }
             (*sh).step = 2;
+            // (only the start of the next free roam looks at it: at any time, the loading page too)
+            if (*(*st).work).kind == b'f' as u16 {
+                return end(st, roam((*st).work, of(at.content), now));
+            }
             if !idle(client, at) {
                 (*st).quiet = 0;
                 return;

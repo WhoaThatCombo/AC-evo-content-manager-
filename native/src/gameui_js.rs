@@ -265,7 +265,9 @@ pub const MINIMAP: &str = r###"
 "###;
 
 /// Free roam alone: set the options the game keeps for it, then start. Works
-/// on the menu pages and on the loading page.
+/// on the menu pages and on the loading page. On a map of one's own (`w.own`)
+/// the start place must be there, and is forgotten after the start (the game
+/// takes these requests in turn): Eifel does not have it.
 pub const OPEN_WORLD: &str = r###"
 (async function(w){
   if (!window.GAMEMODESELECTION) return 'no-GAMEMODESELECTION';
@@ -274,6 +276,8 @@ pub const OPEN_WORLD: &str = r###"
     var d = await GAMEMODESELECTION.getFreeroamOptions(false);
     var o = d.options;
     var at = (d.spawn_points || []).filter(function(p){ return p.name === w.place; })[0];
+    if (w.own && !at) return 'fail:the game does not know the place ' + w.place;
+    var before = o.starting_spawn_group_guid;
     if (at) o.starting_spawn_group_guid = at.guid;
     o.time_of_day.hour = w.hour;
     o.time_of_day.minute = w.minute;
@@ -286,6 +290,10 @@ pub const OPEN_WORLD: &str = r###"
     await GAMEMODESELECTION.saveFreeroamOptions(o);
     if (!early && window.ksUI) ksUI.setOriginAsReturnPage();
     GAMEMODESELECTION.startOpenWorld();
+    if (w.own) {
+      o.starting_spawn_group_guid = before;
+      GAMEMODESELECTION.saveFreeroamOptions(o).catch(function(){});
+    }
     return 'started:' + (at ? at.name : '');
   } catch (e) {
     return 'fail:' + String((e && (e.response || e.message)) || e);
