@@ -32,6 +32,13 @@ pub struct At {
     pub new_containers: usize,
     pub tracks: usize,
     pub containers: usize,
+    /// the page for a session of one's own (single player, free roam, ..): what makes its list of tracks for one mode, its class, and
+    /// the way to it: client +core, +ui, +page
+    pub track_list: usize,
+    pub page_class: usize,
+    pub core: usize,
+    pub ui: usize,
+    pub page: usize,
     pub content: usize,
     pub audio: usize,
     pub starting: usize,
@@ -462,7 +469,7 @@ unsafe fn step(st: *mut State, i: usize, f: usize, a: usize, b: usize, c: usize,
         hz = 1;
     }
     let us = ((y - x) * 1000000 / hz) as u32;
-    *(*(*st).shared).took.get_unchecked_mut(i) = us;
+    *(*(*st).shared).took.get_unchecked_mut(i) += us;
     ok
 }
 /// On the main thread, one frame: the readers get the new lists, then the game's own steps of its start make the car, its brand and its
@@ -539,6 +546,54 @@ pub unsafe fn digests(st: *mut State, content: usize) -> bool {
     try_call(at.digests_get + (*st).slide, 0, 0, 0, 0, &mut out);
     step(st, 5, at.digests, *(content as *const usize), 0, 0, 0, &mut out)
 }
+/// The page for a session of one's own makes its lists of tracks once, when the game starts: +1c0, a std::map from the mode (0 to 13)
+/// to a list of 0x50 bytes each. Here they are made again, by the same function, and all put in at once. The old ones stay.
+unsafe fn track_lists(st: *mut State, client: usize) -> bool {
+    let (s, at) = ((*st).slide, &*(*st).at);
+    let core = *((client + at.core) as *const usize);
+    if core == 0 {
+        return true;
+    }
+    let ui = *((core + at.ui) as *const usize);
+    if ui == 0 {
+        return true;
+    }
+    let page = *((ui + at.page) as *const usize);
+    if page == 0 {
+        return true;
+    }
+    if *(page as *const usize) != at.page_class + s || *((page + 0x1c8) as *const usize) != MODES {
+        return false;
+    }
+    let content = **((*((page + 0x10) as *const usize) + 0x30) as *const *const usize);
+    let mut new = [[0usize; 3]; MODES];
+    let mut to = [core::ptr::null_mut::<usize>(); MODES];
+    let mut out = 0;
+    let mut i = 0;
+    while i < MODES {
+        // (a node: +0 left, +8 parent, +10 right, +19 none, +20 the mode, +28 the list)
+        let mut n = *((*((page + 0x1c0) as *const usize) + 8) as *const usize);
+        while *((n + 0x19) as *const u8) == 0 && *((n + 0x20) as *const i32) != i as i32 {
+            n = *((n + if *((n + 0x20) as *const i32) < i as i32 { 0x10 } else { 0 }) as *const usize);
+        }
+        if *((n + 0x19) as *const u8) != 0 {
+            return false;
+        }
+        *to.get_unchecked_mut(i) = (n + 0x28) as *mut usize;
+        if !step(st, 2, at.track_list, content, i, new.get_unchecked_mut(i).as_mut_ptr() as usize, 0, &mut out) {
+            return false;
+        }
+        i += 1;
+    }
+    i = 0;
+    while i < MODES {
+        copy(new.get_unchecked(i).as_ptr(), *to.get_unchecked(i), 3);
+        i += 1;
+    }
+    true
+}
+const MODES: usize = 14;
+
 /// Is this file in the lists? (the game's hash of a path: FNV-1a over its UTF-16)
 pub unsafe fn has(fs: Fs, p: *const u16, n: usize) -> bool {
     !find(fs, hash(p, n)).is_null()
@@ -631,7 +686,7 @@ unsafe fn build_tables(w: *mut Work) -> i32 {
 }
 /// On the main thread, one frame: the game's own loaders of its start fill both tables again. They would empty them first; so they get
 /// new, empty ones, and the old ones stay as they are, for whoever still points into them.
-unsafe fn tracks(w: *mut Work, content: usize) -> i32 {
+unsafe fn tracks(w: *mut Work, content: usize, client: usize) -> i32 {
     let st = (*w).state;
     let (s, at) = ((*st).slide, &*(*st).at);
     let maps = [(at.tracks + s) as *mut usize, (at.containers + s) as *mut usize]; // (std::map: head, size)
@@ -663,7 +718,7 @@ unsafe fn tracks(w: *mut Work, content: usize) -> i32 {
         i += 1;
     }
     (*w).n = *maps[1].add(1);
-    if ok {
+    if ok && track_lists(st, client) {
         return 1;
     }
     write_volatile(maps[0], was[0]);
@@ -797,7 +852,7 @@ pub unsafe fn tick(client: usize, st: *mut State) {
             }
             (*sh).step = 3;
             if (*(*st).work).kind != 0 {
-                return end(st, if (*(*st).work).kind == b't' as u16 { tracks((*st).work, of(at.content)) } else { 1 });
+                return end(st, if (*(*st).work).kind == b't' as u16 { tracks((*st).work, of(at.content), client) } else { 1 });
             }
             let r = tables((*st).work, of(at.content));
             if r < 0 && r != -8 {
