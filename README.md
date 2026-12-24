@@ -1,6 +1,6 @@
 # Assetto Corsa EVO Content Manager
 
-ACECM is a desktop manager for [Assetto Corsa EVO](https://store.steampowered.com/app/3058630): install cars and tracks, convert cars and tracks from the original Assetto Corsa, run a dedicated server, and join it from Drive. It is built for the same job Content Manager does for the original Assetto Corsa — content, hosting, and getting you on track without fighting the stock launcher.
+ACECM is a desktop manager for [Assetto Corsa EVO](https://store.steampowered.com/app/3058630): install cars and tracks, convert cars and tracks from the original Assetto Corsa, draw your own maps, run a dedicated server or a free roam server, and join it from Drive. It is built for the same job Content Manager does for the original Assetto Corsa — content, hosting, and getting you on track without fighting the stock launcher.
 
 Runs on Windows 10/11 with Edge WebView2 (included with Windows 11). The
 latest version is on the [Releases](https://github.com/WhoaThatCombo/AC-evo-content-manager-/releases/latest)
@@ -125,6 +125,7 @@ window instead. Nothing to install either way.
 3. **Drive**: pick a car and a track, then Drive for single-player, or start **My server** and join it from Drive.
 4. Drop a car or track archive onto any page to install. The same files again ask before overwrite.
 5. **Convert**: pick an Assetto Corsa car or track from the grid and press Convert. It is checked and put in the game, ready to drive.
+6. **Track editor**: New map, draw a road, Test. Build puts it in the game.
 
 ## Features
 
@@ -139,6 +140,21 @@ Home screen, same idea as Content Manager’s Drive:
 - Join a listed host, a favourite, or a pasted address. Join does not fire until the server port responds.
 
 Search filters the car grid in place. Thumbnails are cached; rendering is not kicked off by typing.
+
+Drive keeps the game open: another car, track or server takes it back to the garage and on from there. Three switches under **Settings, Starting and switching** change a few places in the game's program file, off until you turn them on: a faster start, straight to the track without the menu, and new cars and tracks going into the open game. ACECM checks the file first, keeps a copy, and puts the original bytes back when you switch them off.
+
+### Free roam
+
+Its own tab under Play: free roam servers in a list of their own, your own free roam servers on Eifel or on any map you have installed, and driving alone with a start place, time, weather and traffic of your choice. Everybody who joins a map needs it; ACECM asks first.
+
+### Track editor
+
+Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change a track you have installed, or bring in a real place from a height map and an OpenStreetMap file. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic.
+
+- **Test** drives the map at once in the editor, **Build** makes the track and puts it in the game, also while the game is open.
+- "Check my map" says in plain words what is missing and mends most of it.
+- **Share** packs the finished track (`.acemod`) or the project (`.acemap`, for others to go on with). Both are dropped on ACECM's window.
+- Maps are saved in `Documents\ACECM maps`, with older versions of each.
 
 ### Content
 
@@ -159,7 +175,8 @@ Turns cars and tracks from the original Assetto Corsa installed on your PC into 
 - Every conversion is checked before anything is installed, and the result (errors / warnings) is shown. Nothing that fails the check is put in the game.
 - Nothing from either game is shipped: the base car and the material / sound templates are built once from **your own** AC EVO install, the first time you convert.
 - Converting again replaces the earlier version, and earlier conversions of the same car or track are offered for replacement. Replacing a car also resets the game's saved cameras and mirrors for it (the settings files are backed up first).
-- A track is added to the game's track list only when you ask, with the game closed, using the same backed-up and verified writer as track deploy.
+- A track is added to the game's track list only when you ask, using the same backed-up and verified writer as track deploy. That needs the game closed, or the switch for new cars and tracks in the open game.
+- Tracks converted with an earlier version are looked at: known faults (pit lanes, solid grass) are repaired in place with one press.
 - Cars driven by a CSP physics script (the T-180s: jets, afterburner, ground suction, turbines, four steered wheels) keep most of it: the script is run in a sandbox, measured, and rebuilt from EVO's own active aero, DRS, turbo and rear steering. The afterburner is on the DRS button. Not carried over: jump jacks, turbine heat, and turning the body while the wheels follow the road.
 - Cars and tracks encrypted by their authors with Custom Shaders Patch are decrypted for conversion (models, textures and geometry restored). A few use a newer CSP variant that can't be restored yet (some No Hesi cars), and models whose key isn't in the built-in table stay locked; both are marked and not converted. Encrypted mods are never offered to other players and don't appear in evoview.
 - Runs in the background at low priority: half your CPU cores by default, fewer when memory is short (both adjustable).

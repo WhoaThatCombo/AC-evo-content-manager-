@@ -644,6 +644,21 @@ def build_native(out_dir=None):
     env = dict(os.environ)
     # ⚠ never saturate the build machine: two compile jobs
     env.setdefault("CARGO_BUILD_JOBS", "2")
+    # ⚠ cargo writes the source path of every crate into the panic messages,
+    # and with it the name of the Windows account that built the exe: 1.11.0
+    # and before carry it hundreds of times. ACECM's own crates get the flags
+    # here, the converter (its own cargo run) through ACECM_REMAP (build.rs)
+    home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+    roots = {subprocess.run(["rustc", "--print", "sysroot"], cwd=d, capture_output=True, text=True).stdout.strip()
+             for d in (native, os.path.join(HERE, "converter"))} - {""}
+    remap = [(os.path.join(home, "registry", "src"), "crates"), (home, "cargo"), (HERE, "acecm")]
+    remap += [(r, "rust") for r in sorted(roots)] + [(os.path.expanduser("~"), "home")]
+    remap.reverse()      # (rustc takes the LAST one that fits)
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(f"--remap-path-prefix={a}={b}" for a, b in remap)
+    env["ACECM_REMAP"] = "|".join(f"{a}={b}" for a, b in remap)
+    for v in ("CFLAGS", "CXXFLAGS"):
+        env[v] = env.get(v, "") + "".join(f" -ffile-prefix-map={p}=home" for p in
+                                          (os.path.expanduser("~"), os.path.expanduser("~").replace("\\", "/")))
     print(f"cargo build --release (v{cargo}) ...")
     r = subprocess.run(["cargo", "build", "--release"], cwd=native, env=env)
     if r.returncode:
@@ -653,6 +668,17 @@ def build_native(out_dir=None):
     import json
     target = json.loads(meta.stdout)["target_directory"]
     built = os.path.join(target, "release", "acecm.exe" if sys.platform == "win32" else "acecm")
+    # the exe itself and what is packed inside it
+    me = os.path.basename(os.path.expanduser("~")).lower().encode()
+    for f in (built, os.path.join(target, "converter", "release", "aceconv.exe"),
+              os.path.join(HERE, "tools", "evoview.exe")):
+        d = open(f, "rb").read().lower()
+        n = sum(d.count(b"users" + s + me) for s in (b"\\", b"/", b"\\\\")) + \
+            d.count(("users\\" + me.decode()).encode("utf-16-le"))
+        if n:
+            print(f"STOPPED: {f} names the account that built it, {n} times")
+            return 1
+        print(f"  no account name in {os.path.basename(f)}")
     out_dir = out_dir or DIST
     os.makedirs(out_dir, exist_ok=True)
     exe = os.path.join(out_dir, "ACECM.exe" if sys.platform == "win32" else "ACECM")
