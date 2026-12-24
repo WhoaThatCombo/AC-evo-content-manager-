@@ -176,6 +176,31 @@ pub fn create(body: &Value) -> Value {
 /// POST /api/maps/open {folder, replace?}: the editor.
 pub fn open(body: &Value) -> Value {
     let (dir, h) = match project(body["folder"].as_str().unwrap_or("")) { Ok(x) => x, Err(e) => return json!({"ok": false, "error": e}) };
+    edit(&dir, h["name"].as_str().unwrap_or(""), body["replace"] == true)
+}
+
+/// A map somebody shared (`.acemap`): the editor shows what it is and makes
+/// a project of it. `file` may go away afterwards.
+pub fn open_shared(file: &Path) -> Value {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let d = crate::paths::data().join("maps_received");
+    let mine = d.join(&name);
+    // (the ones before have become projects by now)
+    for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("acemap")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    if let Err(e) = std::fs::create_dir_all(&d).and_then(|_| std::fs::copy(file, &mine)) {
+        return json!({"ok": false, "error": format!("{}: {e}", mine.display())});
+    }
+    let mut r = edit(&mine, name.trim_end_matches(".acemap"), false);
+    r["kind"] = json!("map");
+    r
+}
+
+/// The track editor with `what`: a project's folder or a shared map.
+fn edit(what: &Path, name: &str, replace: bool) -> Value {
     let Some(exe) = viewer::viewer_exe() else { return json!({"ok": false, "error": "evoview is not here - it comes with ACECM" }) };
     if !able().0 {
         return json!({"ok": false, "error": "this evoview cannot edit maps yet - update ACECM"});
@@ -189,9 +214,11 @@ pub fn open(body: &Value) -> Value {
         env.push(("EVOVIEW_MAP_BUILDER".to_string(), c.to_string_lossy().into_owned()));
     }
     env.push(("EVOVIEW_MAP_OUT".to_string(), out_dir().to_string_lossy().into_owned()));
+    env.push(("EVOVIEW_MAP_PROJECTS".to_string(), root().to_string_lossy().into_owned()));
+    env.push(("EVOVIEW_MAP_TRACKS".to_string(), trackimport::tracks_dir()));
     env.push(("EVOVIEW_ACECM".to_string(), format!("http://127.0.0.1:{}/api/maps/editor/{}", crate::paths::listen().port, key())));
-    crate::evodrive::spawn(&exe, vec![pkg.to_string_lossy().into_owned(), "--edit".into(), dir.to_string_lossy().into_owned()], env,
-                           format!("track editor: {}", h["name"].as_str().unwrap_or("")), vec![], body["replace"] == true)
+    crate::evodrive::spawn(&exe, vec![pkg.to_string_lossy().into_owned(), "--edit".into(), what.to_string_lossy().into_owned()], env,
+                           format!("track editor: {name}"), vec![], replace)
 }
 
 /// What an editor started by this ACECM shows to be let in.
@@ -238,6 +265,19 @@ pub fn from_editor(what: &str, body: &Value) -> Value {
                         else { "the game is open: it reads the new version the next time you load the map" };
                     json!({"ok": true, "message": m, "game": open})
                 }
+            }
+        }
+        "share" => {
+            // only what was built for this ACECM, never any other folder
+            let dir = PathBuf::from(body["dir"].as_str().unwrap_or(""));
+            let ours = matches!((std::fs::canonicalize(&dir), std::fs::canonicalize(out_dir())), (Ok(a), Ok(b)) if a.parent() == Some(&b))
+                && dir.file_name().is_some_and(|n| n == id.as_str()) && dir.join("ui").join("track_decl.json").is_file();
+            if !ours {
+                return no("the map is not built yet - build it first".into());
+            }
+            match crate::install::export_built(&id, &dir) {
+                Ok((file, size)) => json!({"ok": true, "message": format!("{} MB, in your Downloads folder", (size >> 20).max(1)), "file": file}),
+                Err(e) => no(e),
             }
         }
         "drive" => {
@@ -369,6 +409,20 @@ mod tests {
         assert!(k.len() == 32 && k == key());
         assert!(from_editor(&format!("{k}/drive"), &json!({"id": "imola"}))["ok"] == false);
         assert!(from_editor(&format!("{k}/other"), &b)["ok"] == false);
+    }
+
+    /// Only a folder that a build made may be packed, whatever is asked.
+    #[test]
+    fn only_built_maps_are_shared() {
+        let d = std::env::temp_dir().join(format!("acecm_share_{}", std::process::id())).join("some_map");
+        std::fs::create_dir_all(d.join("ui")).unwrap();
+        std::fs::write(d.join("ui").join("track_decl.json"), "{}").unwrap();
+        let ask = |dir: &str| from_editor(&format!("{}/share", key()), &json!({"id": "some_map", "name": "Some map", "dir": dir}));
+        for dir in [d.to_string_lossy().as_ref(), "", "..", "C:\\"] {
+            let r = ask(dir);
+            assert!(r["ok"] == false && r["message"].as_str().unwrap().contains("not built"), "{dir}: {r}");
+        }
+        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
     }
 
     #[test]

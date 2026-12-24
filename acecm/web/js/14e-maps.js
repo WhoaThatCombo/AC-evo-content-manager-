@@ -27,7 +27,7 @@ async function mapsPage() {
   const txt = el('div', 'grow');
   txt.append(el('h2', null, 'Your maps'), el('div', 'tiny dim',
     'Draw a new map, or change one you have: roads, pits, cameras, scenery, people. '
-    + 'Build puts it in the game.'));
+    + 'Build puts it in the game. Somebody sent you a map (.acemap)? Drop it on this window.'));
   const add = el('button', 'primary', 'New map');
   add.onclick = () => mapsNew(d);
   row.append(txt, add);

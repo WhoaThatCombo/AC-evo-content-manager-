@@ -1097,6 +1097,9 @@ pub fn ingest(path: &str, overwrite: bool) -> Value {
     if low.ends_with(".acemod") {
         return install_acemod(p, overwrite);
     }
+    if low.ends_with(".acemap") {
+        return crate::mapeditor::open_shared(p);
+    }
     if low.ends_with(".tar") || low.ends_with(".tar.gz") || low.ends_with(".tgz") {
         return install_track_pack(p, None, overwrite);
     }
@@ -1460,6 +1463,17 @@ fn export_source(kind: &str, name: &str) -> Result<PathBuf, String> {
         return Err("no files for that track".into());
     }
     Ok(d)
+}
+
+/// A track that was built here, not installed: into Downloads. A file of
+/// that name that is there already stays.
+pub(crate) fn export_built(id: &str, dir: &Path) -> Result<(String, u64), String> {
+    let dd = downloads();
+    std::fs::create_dir_all(&dd).map_err(|e| e.to_string())?;
+    let out = (1..1000).map(|n| dd.join(if n == 1 { format!("{id}.acemod") } else { format!("{id} ({n}).acemod") })).find(|p| !p.exists())
+        .ok_or("too many files of that name in Downloads")?;
+    let r = crate::acemod::export("track", id, dir, &out)?;
+    Ok((show(&out), r["size"].as_u64().unwrap_or(0)))
 }
 
 fn export_acemod(kind: &str, name: &str, dest_dir: Option<&str>) -> Value {

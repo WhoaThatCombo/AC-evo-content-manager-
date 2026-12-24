@@ -532,6 +532,10 @@ function ingestToast(r) {
     toast((r && (r.error || r.warning)) || 'Install failed', true);
     return;
   }
+  if (r.kind === 'map') {
+    toast('The track editor opens the map');
+    return;
+  }
   if (r.kind === 'track') {
     toast(r.warning
       ? `Installed ${r.display_name || r.folder} — ${r.warning}`
@@ -747,7 +751,7 @@ async function libraryCard(p) {
   const inp = el('input');
   inp.type = 'file';
   inp.multiple = true;
-  inp.accept = '.acemod,.zip,.tar,.kspkg,.json,.tgz';
+  inp.accept = '.acemod,.acemap,.zip,.tar,.kspkg,.json,.tgz';
   inp.style.display = 'none';
   pick.onclick = () => inp.click();
   inp.onchange = async () => {
