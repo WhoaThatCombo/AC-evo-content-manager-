@@ -430,6 +430,7 @@ function setTheme(name) {
   // data-theme; teal is an ordinary theme now
   if (name === 'ember') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = name;
+  rgbStep();
   try { localStorage.setItem('acecm.theme', name); } catch (e) {}
   // ⚠ and in config, so it survives the profile wipe an update performs
   api('config', { ui_theme: name }).catch(() => {});
@@ -497,10 +498,11 @@ bindThemes();
 
 // the live feed first, so the first page subscribes to a running stream
 liveStart();
+rgbStep();
 go((location.hash || '#home').slice(1));
 // problems are worth noticing wherever you are, but they do not change
 // often - a slow tick is plenty and costs one small request.
-setInterval(refreshAttention, 20000);
+setInterval(() => { if (!document.hidden) refreshAttention(); }, 20000);
 // installing content is the one job that runs for minutes - show it wherever
 // the user happens to be, not only on the page that started it
 startProgressWatch();

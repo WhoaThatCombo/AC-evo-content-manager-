@@ -97,6 +97,13 @@ fn bind(host: &str, port: u16, handover: bool) -> Result<std::net::TcpListener, 
     }
 }
 
+/// The web server's threads: a few, not one per core (32 of them idled on a
+/// big PC). Whatever takes long runs on threads of its own (blocking()).
+fn runtime() -> tokio::runtime::Runtime {
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 4);
+    tokio::runtime::Builder::new_multi_thread().worker_threads(n).enable_all().build().expect("runtime")
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Mode { Window, Browser, Headless }
 
@@ -250,8 +257,12 @@ fn main() {
     });
     // fill the Convert page's car / track list caches once the window is up,
     // so the first visit is as quick as the second (cold tracks list: ~0.5 s)
+    // - for those who convert: it opens every AC1 car and starts the converter
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(3));
+        if !acecm::convert::used() {
+            return;
+        }
         let _ = acecm::convert::cars();
         let _ = acecm::converttrack::tracks();
     });
@@ -306,7 +317,7 @@ fn main() {
     let url = format!("http://127.0.0.1:{}/", listen.port);
     if mode != Mode::Window {
         // no window: serve until asked to quit
-        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let rt = runtime();
         let side_q = side.clone();
         acecm::api::set_quit(move || {
             let _ = acecm::backend::stop();
@@ -330,6 +341,9 @@ fn main() {
         });
         return;
     }
+    // (before tauri makes its own; lives as long as main, which never returns)
+    let rt = runtime();
+    tauri::async_runtime::set(rt.handle().clone());
     let app = tauri::Builder::default()
         .setup(move |app| {
             let be = backend.clone();

@@ -137,8 +137,19 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-fn entries_of(pkg: &str) -> Vec<crate::kspkg::Entry> {
-    crate::kspkg::entries(Path::new(pkg)).unwrap_or_default()
+fn entries_of(pkg: &str, under: &str) -> Vec<crate::kspkg::Entry> {
+    crate::kspkg::entries_under(Path::new(pkg), under).unwrap_or_default()
+}
+
+/// The folder all these paths are in.
+fn common_dir<'a>(mut paths: impl Iterator<Item = &'a String>) -> String {
+    let mut dir = paths.next().cloned().unwrap_or_default();
+    for p in paths {
+        let n = dir.bytes().zip(p.bytes()).take_while(|(a, b)| a == b && a.is_ascii()).count();
+        dir.truncate(n);
+    }
+    dir.truncate(dir.rfind('\\').map_or(0, |i| i + 1));
+    dir
 }
 
 fn norm_path(p: &str) -> String {
@@ -242,7 +253,7 @@ fn read_from_packages(want: &str, pkg: Option<&str>) -> Option<Vec<u8>> {
             continue;
         }
         tried.push(pk.clone());
-        if let Some(e) = entries_of(&pk).into_iter().find(|e| norm_path(&e.path) == want) {
+        if let Some(e) = entries_of(&pk, &want).into_iter().find(|e| norm_path(&e.path) == want) {
             if let Ok(b) = std::fs::File::open(&pk).and_then(|mut f| crate::kspkg::read_entry(&mut f, &e)) {
                 return Some(b);
             }
@@ -306,13 +317,14 @@ pub fn color_names(model: &str, paths: &[String]) -> Value {
     order.extend(crate::viewer::package());
     order.extend(crate::viewer::packages().into_iter().map(|(_, p)| p));
     let mut seen: Vec<String> = Vec::new();
+    let under = common_dir(want.keys());
     for pk in order {
         if pk.is_empty() || seen.contains(&pk) || !Path::new(&pk).is_file() || out.len() == want.len() {
             continue;
         }
         seen.push(pk.clone());
         let Ok(mut f) = std::fs::File::open(&pk) else { continue };
-        for e in entries_of(&pk) {
+        for e in entries_of(&pk, &under) {
             let low = norm_path(&e.path);
             let Some(orig) = want.get(&low) else { continue };
             if out.contains_key(orig) {
@@ -348,7 +360,7 @@ pub fn designs(model: &str) -> Vec<Value> {
     let prefix = format!("content\\cars\\{model}\\skins\\").to_lowercase();
     let Ok(mut f) = std::fs::File::open(&pkg) else { return Vec::new() };
     let mut out = Vec::new();
-    for e in entries_of(&pkg) {
+    for e in entries_of(&pkg, &prefix) {
         let low = e.path.to_lowercase();
         if !norm_path(&e.path).starts_with(&prefix) || !low.ends_with(".design") {
             continue;
@@ -603,7 +615,7 @@ pub fn apply_color(car_file: &str, slot: &str, color_path: &str, dry_run: bool) 
 /// model -> the .carfinalstate files the game ships for it.
 fn states_in_package(pkg: &str) -> std::collections::BTreeMap<String, Vec<crate::kspkg::Entry>> {
     let mut out: std::collections::BTreeMap<String, Vec<crate::kspkg::Entry>> = Default::default();
-    for e in entries_of(pkg) {
+    for e in entries_of(pkg, "content\\cars\\") {
         let low = norm_path(&e.path);
         if !low.ends_with(".carfinalstate") {
             continue;

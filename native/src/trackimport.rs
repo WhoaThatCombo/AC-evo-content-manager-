@@ -63,8 +63,13 @@ pub fn track_map(refresh: bool) -> Map<String, Value> {
 }
 
 fn read_track_table(pkg: &Path) -> Option<Map<String, Value>> {
-    let e = kspkg::entries(pkg).ok()?.into_iter()
-        .find(|e| e.path.to_lowercase() == "system\\tracks.table")?;
+    // the table is sorted: a search is 40 small reads, the whole list 64 MB
+    // (still there for an archive another tool left unsorted)
+    let name = "system\\tracks.table";
+    let e = match kspkg::find_entry(pkg, name).ok().flatten() {
+        Some(e) => e,
+        None => kspkg::entries_under(pkg, name).ok()?.into_iter().find(|e| e.path.to_lowercase() == name)?,
+    };
     let mut f = std::fs::File::open(pkg).ok()?;
     let blob = kspkg::read_entry(&mut f, &e).ok()?;
     let top = pb::walk(&blob).ok()?;

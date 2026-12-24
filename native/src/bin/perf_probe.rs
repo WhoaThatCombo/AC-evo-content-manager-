@@ -12,6 +12,22 @@ fn t<T>(name: &str, f: impl FnOnce() -> T) -> T {
 fn main() {
     for round in 0..2 {
         println!("--- round {round}");
+        if round == 0 {
+            // what the first page waits for, as a fresh start does it
+            acecm::startup::rescan_content();
+            t("config::load", acecm::config::load);
+            t("protos::has", || acecm::protos::has("BackendMessage"));
+            t("mods::installed", || (acecm::mods::installed("server"), acecm::mods::installed("client")));
+            t("carsmap::table", || acecm::carsmap::table(false));
+            t("viewer::index", || acecm::viewer::index(false));
+            t("trackimport::track_map", || acecm::trackimport::track_map(false));
+            t("trackimport::importable", acecm::trackimport::importable);
+            t("content::cars + tracks", acecm::content::cars);
+            t("backend::ensure_cert", || acecm::backend::ensure_cert(false));
+            t("backend::state", acecm::backend::state);
+            t("thumbs::ensure_renders", acecm::thumbs::ensure_renders);
+            t("drive::options", acecm::drive::options);
+        }
         t("config::load", acecm::config::load);
         t("profiles::load", acecm::profiles::load);
         let profs = acecm::profiles::load();

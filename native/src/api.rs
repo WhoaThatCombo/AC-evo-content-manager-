@@ -227,7 +227,7 @@ fn events_stream() -> Response {
 fn png(path: &std::path::Path) -> Response {
     match std::fs::read(path) {
         // cheap to regenerate, and a stale render after a repaint confuses
-        Ok(b) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=300")], b)
+        Ok(b) => ([(header::CONTENT_TYPE, if path.extension().is_some_and(|e| e == "jpg") { "image/jpeg" } else { "image/png" }), (header::CACHE_CONTROL, "max-age=300")], b)
             .into_response(),
         Err(_) => json_resp(404, &json!({"error": "no image"})),
     }
@@ -248,6 +248,7 @@ async fn thumb(peer: IpAddr, req: Request, path: &str, query: &str) -> Result<Re
     }
     if path == "/api/thumb/car" {
         let (big, make, force) = (q_flag(query, "big"), q_flag(query, "make"), q_flag(query, "force"));
+        let small = q_flag(query, "small");
         let id = q_get(query, "id").unwrap_or_default();
         let preset = q_get(query, "preset").unwrap_or_default();
         // ⚠ list rows only ever READ the cache; big (the car you opened) and
@@ -255,7 +256,7 @@ async fn thumb(peer: IpAddr, req: Request, path: &str, query: &str) -> Result<Re
         let hit = tokio::task::spawn_blocking(move || if big || make || force {
             crate::thumbs::car_for_request(&id, &preset, big, make, force)
         } else {
-            crate::thumbs::list_car(&id, &preset)
+            crate::thumbs::list_car(&id, &preset).map(|p| if small { crate::thumbs::small(&p).unwrap_or(p) } else { p })
         }).await.ok().flatten();
         return Ok(match hit {
             Some(p) => png(&p),
@@ -281,7 +282,9 @@ async fn thumb(peer: IpAddr, req: Request, path: &str, query: &str) -> Result<Re
     }
     let folder = q_get(query, "folder").unwrap_or_default();
     let _ = req;
-    let p = tokio::task::spawn_blocking(move || crate::thumbs::track_cover(&folder)).await.ok().flatten();
+    let small = q_flag(query, "small");
+    let p = tokio::task::spawn_blocking(move || crate::thumbs::track_cover(&folder)
+        .map(|p| if small { crate::thumbs::small(&p).unwrap_or(p) } else { p })).await.ok().flatten();
     Ok(match p {
         Some(p) if p.is_file() => png(&p),
         _ => json_resp(404, &json!({"error": "no image"})),
@@ -615,13 +618,17 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         }
         (false, "/api/cars") => json_resp(200, &blocking(crate::content::cars).await),
         (false, "/api/tracks") => json_resp(200, &blocking(crate::content::tracks).await),
-        (false, "/api/gamesettings") => json_resp(200, &blocking(|| {
+        (false, "/api/gamesettings") => { let only = q_flag(&query, "decodable"); json_resp(200, &blocking(move || {
             let mut v = crate::gamesettings::state();
-            if let (Some(a), Value::Object(b)) = (v.as_object_mut(), crate::gamesettings::discover()) {
+            if let (Some(a), Value::Object(mut b)) = (v.as_object_mut(), crate::gamesettings::discover()) {
+                // what the page lists; the folder holds thousands of others
+                if let Some(f) = b.get_mut("files").and_then(|f| f.as_array_mut()).filter(|_| only) {
+                    f.retain(|f| f["decodable"] == true);
+                }
                 a.extend(b);
             }
             v
-        }).await),
+        }).await) }
         (false, "/api/gamesettings/read") => {
             let f = q_get(&query, "file").unwrap_or_default();
             json_resp(200, &blocking(move || crate::gamesettings::read(&f)).await)
@@ -966,8 +973,9 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/events/snapshot") => { let f = q_flag(&query, "fresh"); json_resp(200, &blocking(move || crate::events::snapshot(f)).await) }
         (false, "/api/events") => events_stream(),
         (false, "/api/drive") => json_resp(200, &blocking(|| {
-            // fills in any car with no picture yet, in the background
-            crate::thumbs::ensure_renders();
+            // fills in any car with no picture yet, in the background (also
+            // the check itself: the page does not need its answer)
+            std::thread::spawn(crate::thumbs::ensure_renders);
             crate::drive::options()
         }).await),
         (false, "/api/drive/servers") => json_resp(200, &blocking(crate::drive::public_servers).await),

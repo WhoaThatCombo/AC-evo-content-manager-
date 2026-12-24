@@ -265,7 +265,7 @@ fn scan_pkg(pkg: &str, base_pkg: Option<&str>, base_curves: &HashMap<String, Ent
     let mut got: Vec<(String, HashMap<&'static str, Entry>)> = Vec::new();
     let mut curves: HashMap<String, HashMap<String, Entry>> = HashMap::new();
     let mut presets: Vec<(String, Entry)> = Vec::new();
-    for e in kspkg::entries(Path::new(pkg)).unwrap_or_default() {
+    for e in kspkg::entries_under(Path::new(pkg), "content\\cars\\").unwrap_or_default() {
         let low = e.path.to_lowercase().replace('/', "\\");
         let parts: Vec<&str> = low.split('\\').collect();
         if parts.len() < 3 || parts[0] != "content" || parts[1] != "cars" {

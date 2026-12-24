@@ -699,10 +699,11 @@ async fn control(sh: Arc<Shared>, port: u16) {
             }
         }}))
         .fallback(get(move || { let sh = s3.clone(); async move {
-            let (at, list) = sh.list.lock().unwrap().clone();
+            // (asked every few seconds: only the length, not a 3 MB copy)
+            let (at, count) = { let l = sh.list.lock().unwrap(); (l.0.clone(), l.1.len()) };
             let path = std::path::absolute(lobby_json()).unwrap_or(lobby_json());
             axum::Json(json!({"lobby": path.to_string_lossy(), "client_connected": sh.client.lock().unwrap().is_some(),
-                              "stats": sh.stats.lock().unwrap().clone(), "servers_captured": list.len(), "servers_at": at}))
+                              "stats": sh.stats.lock().unwrap().clone(), "servers_captured": count, "servers_at": at}))
         }}))
         .layer(axum::middleware::from_fn(control_gate));
     match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {

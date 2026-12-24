@@ -151,8 +151,16 @@ async function drivePage() {
   defaultServer();
   const aiModes = d.ai_modes || ['INSTANT_RACE', 'RACE_WEEKEND'];
 
+  // ⚠ looked up by id: the server list asks for the name of every car of
+  // every server, 35,000 times per repaint
+  let carMap = null, carMapOf = null;
   function carOf(id) {
-    return (d.cars || []).find(c => c.id === id) || null;
+    if (carMapOf !== d.cars) {
+      carMapOf = d.cars;
+      carMap = new Map();
+      for (const c of d.cars || []) if (!carMap.has(c.id)) carMap.set(c.id, c);
+    }
+    return carMap.get(id) || null;
   }
   function trackOf(idx) {
     return (d.tracks || []).find(t => t.index === idx) || null;
@@ -1451,7 +1459,7 @@ async function drivePage() {
             img.alt = '';
             // ⚠ preset too: trims share a model folder, so id alone showed
             // the same picture for every trim and never your livery.
-            img.src = 'api/thumb/car?id=' + encodeURIComponent(c.model || c.id)
+            img.src = 'api/thumb/car?small=1&id=' + encodeURIComponent(c.model || c.id)
                     + '&preset=' + encodeURIComponent(c.id) + picV();
             img.onerror = () => { img.style.visibility = 'hidden'; };
             r.append(img);
@@ -1658,7 +1666,7 @@ async function drivePage() {
     const img = el('img');
     img.loading = 'lazy';
     img.alt = '';
-    img.src = 'api/thumb/track?folder=' + encodeURIComponent(track || '');
+    img.src = 'api/thumb/track?small=1&folder=' + encodeURIComponent(track || '');
     img.onerror = () => { img.style.visibility = 'hidden'; };
     return img;
   }
@@ -1955,7 +1963,7 @@ async function drivePage() {
           const img = el('img');
           img.loading = 'lazy';
           img.alt = '';
-          img.src = 'api/thumb/track?folder=' + encodeURIComponent(t.track || '');
+          img.src = 'api/thumb/track?small=1&folder=' + encodeURIComponent(t.track || '');
           img.onerror = () => { img.style.visibility = 'hidden'; };
           const cap = el('div', 'grow');
           cap.innerHTML = `<div class="name">${esc(t.label || t.name)}</div>`

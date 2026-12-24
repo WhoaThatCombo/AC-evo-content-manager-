@@ -7,14 +7,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
 static STATE: Mutex<Option<Map<String, Value>>> = Mutex::new(None);
-static CACHE: Mutex<Option<(Instant, String, Value)>> = Mutex::new(None);
+static CACHE: Mutex<Option<(u64, String, Value)>> = Mutex::new(None);
 static MEASURING: Mutex<bool> = Mutex::new(false);
-const TTL: u64 = 90;
+/// ⚠ A measurement opens every file of the mods folder (90,000: half a
+/// minute of a whole core), so it is kept, also between runs, until ACECM
+/// changes that folder (forget), a mod comes or goes, or for a day.
+const TTL: u64 = 24 * 3600;
 
 pub fn supported() -> bool {
     cfg!(windows)
@@ -81,7 +83,7 @@ pub fn measure(force: bool, block: bool) -> Value {
     if root.is_empty() {
         return json!({"ok": false, "supported": true, "error": "no mods folder yet"});
     }
-    let cached = CACHE.lock().unwrap().as_ref().filter(|(_, r, _)| *r == root).map(|(t, _, v)| (t.elapsed().as_secs(), v.clone()));
+    let cached = kept().filter(|(_, r, _)| *r == root).map(|(t, _, v)| (if touched(&root) > t { u64::MAX } else { now().saturating_sub(t) }, v));
     if !force {
         if let Some((age, v)) = &cached {
             if *age < TTL {
@@ -95,8 +97,7 @@ pub fn measure(force: bool, block: bool) -> Value {
             *busy = true;
             let r = root.clone();
             std::thread::spawn(move || {
-                let v = walk(&r);
-                *CACHE.lock().unwrap() = Some((Instant::now(), r, v));
+                keep(r.clone(), walk(&r));
                 *MEASURING.lock().unwrap() = false;
             });
         }
@@ -106,8 +107,49 @@ pub fn measure(force: bool, block: bool) -> Value {
         };
     }
     let v = walk(&root);
-    *CACHE.lock().unwrap() = Some((Instant::now(), root, v.clone()));
+    keep(root, v.clone());
     v
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn file() -> PathBuf {
+    crate::paths::data().join("mods_size.json")
+}
+
+/// The last measurement: (when, folder, answer).
+fn kept() -> Option<(u64, String, Value)> {
+    let mut g = CACHE.lock().unwrap();
+    if g.is_none() {
+        let v: Value = serde_json::from_slice(&std::fs::read(file()).ok()?).ok()?;
+        *g = Some((v["at"].as_u64()?, v["path"].as_str()?.to_string(), v["size"].clone()));
+    }
+    g.clone()
+}
+
+fn keep(root: String, v: Value) {
+    let _ = std::fs::write(file(), json!({"at": now(), "path": root, "size": v}).to_string());
+    *CACHE.lock().unwrap() = Some((now(), root, v));
+}
+
+/// ACECM put something into the mods folder or took it out: measure again
+/// at the next look (the old numbers are shown meanwhile).
+pub fn forget() {
+    let _ = kept();
+    if let Some(c) = CACHE.lock().unwrap().as_mut() {
+        c.0 = 0;
+    }
+    let _ = std::fs::remove_file(file());
+}
+
+/// When something was last put into or taken out of the folder itself or
+/// its tracks (a mod copied in by hand).
+fn touched(root: &str) -> u64 {
+    [PathBuf::from(root), Path::new(root).join("content").join("tracks")].iter()
+        .filter_map(|d| std::fs::metadata(d).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs()).max().unwrap_or(0)
 }
 
 pub fn status() -> Value {

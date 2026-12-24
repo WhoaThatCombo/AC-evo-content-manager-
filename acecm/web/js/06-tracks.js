@@ -82,7 +82,7 @@ async function tracksPage() {
       img.alt = '';   // blank, not a broken-image glyph + caption
       img.style.cssText = 'width:100%;display:block;aspect-ratio:16/9;'
         + 'object-fit:cover;background:#0c0e11';
-      img.src = 'api/thumb/track?folder=' + encodeURIComponent(folder);
+      img.src = 'api/thumb/track?small=1&folder=' + encodeURIComponent(folder);
       // no cover: an empty frame of the same size, not a broken-image icon
       img.onerror = () => {
         const ph = el('div', 'no-pic');

@@ -120,6 +120,7 @@ pub fn ingest_end(detail: &str) {
 /// THE "content changed" hook.
 pub fn after_content_change() {
     crate::content::forget_lists();
+    crate::compress::forget();
     registry::forget_public_sizes();
 }
 

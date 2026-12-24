@@ -374,7 +374,7 @@ pub fn deploy_native(pkg_dir: &Path, dry_run: bool, folder: Option<&str>, displa
 pub fn read_entry(archive: &Path, path: &str) -> Option<Vec<u8>> {
     let e = crate::kspkg::find_entry(archive, path).ok().flatten().or_else(|| {
         let t = path.to_lowercase();
-        crate::kspkg::entries(archive).ok()?.into_iter().find(|e| e.path.to_lowercase() == t)
+        crate::kspkg::entries_under(archive, path).ok()?.into_iter().find(|e| e.path.to_lowercase() == t)
     })?;
     let mut f = std::fs::File::open(archive).ok()?;
     crate::kspkg::read_entry(&mut f, &e).ok()

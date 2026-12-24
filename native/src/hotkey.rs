@@ -240,6 +240,14 @@ pub fn watch() {
         let mut cfg = crate::config::load();
         let mut cfg_at = std::time::Instant::now();
         loop {
+            // back to the pits means the game: nothing to watch for without it
+            // (startup::watch_lobby looks every 5 s; the game takes longer than
+            // that to get to a track)
+            if !crate::procs::game_seen() {
+                last.clear();
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                continue;
+            }
             // the binding changes on a human timescale: re-read once a second
             if cfg_at.elapsed().as_secs() >= 1 {
                 cfg = crate::config::load();

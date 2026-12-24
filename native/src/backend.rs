@@ -196,6 +196,28 @@ pub(crate) fn exe_key(exe: &str) -> Option<String> {
     Some(format!("{exe}|{ns}|{}", m.len()))
 }
 
+/// What `look` finds in the game's exe, remembered on disk until the exe
+/// changes: it is 112 MB, and three questions about it (the lobby URL, the
+/// inspector, the start mods) each read all of it at every start.
+/// None: the exe cannot be read (not remembered).
+pub(crate) fn exe_facts(what: &str, exe: &str, look: impl FnOnce(&[u8]) -> Value) -> Result<Value, String> {
+    let key = exe_key(exe).ok_or("cannot stat the game exe")?;
+    let file = paths::data().join("exe_facts.json");
+    // (another build may look for other code)
+    let what = format!("{what} {}", env!("CARGO_PKG_VERSION"));
+    if let Some(v) = crate::jsoncache::read(&file).filter(|v| v["exe"].as_str() == Some(&key)).and_then(|v| v.get(&what).cloned()) {
+        return Ok(v);
+    }
+    let v = look(&std::fs::read(exe).map_err(|e| e.to_string())?);
+    static ONE: Mutex<()> = Mutex::new(());
+    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = crate::jsoncache::read(&file).filter(|v| v["exe"].as_str() == Some(&key)).unwrap_or(json!({"exe": key}));
+    all[&what] = v.clone();
+    let _ = crate::safefs::write_atomic(&file, all.to_string().as_bytes());
+    crate::jsoncache::forget(&file);
+    Ok(v)
+}
+
 /// Read the client's rdata slot (do not trust the .bak_prebackend file).
 pub fn probe_client_url() -> Value {
     let exe = game_exe();
@@ -208,17 +230,20 @@ pub fn probe_client_url() -> Value {
             return v.clone();
         }
     }
-    let Ok(data) = std::fs::read(&exe) else { return json!({"rdata_patched": null, "error": "cannot read the game exe"}) };
-    let slot = find_url_slot(&data);
-    let info = json!({
-        "exe": exe,
-        "rdata_patched": slot.map(|(_, k)| k == "local"),
-        "kunos_url_present": slot.map(|(_, k)| k == "kunos").unwrap_or(false),
-        "slot": slot.map(|(o, _)| format!("{o:#x}")),
-        "slot_kind": slot.map(|(_, k)| k),
-        "intended": redirect_url(),
-        "size": data.len(),
+    let seen = exe_facts("url", &exe, |data| {
+        let slot = find_url_slot(data);
+        json!({
+            "exe": exe,
+            "rdata_patched": slot.map(|(_, k)| k == "local"),
+            "kunos_url_present": slot.map(|(_, k)| k == "kunos").unwrap_or(false),
+            "slot": slot.map(|(o, _)| format!("{o:#x}")),
+            "slot_kind": slot.map(|(_, k)| k),
+            "intended": "",
+            "size": data.len(),
+        })
     });
+    let Ok(mut info) = seen else { return json!({"rdata_patched": null, "error": "cannot read the game exe"}) };
+    info["intended"] = json!(redirect_url());
     *PROBE.lock().unwrap() = Some((key, info.clone()));
     info
 }
@@ -301,16 +326,15 @@ fn find_inspector(data: &[u8]) -> Option<(usize, usize, bool)> {
     let port = inspector_port().to_le_bytes();
     for (want_port, low, patched) in [([0xffu8; 4], 0x00u8, false), (port, 0x01u8, true)] {
         let mut hits = vec![];
-        if data.len() >= 13 {
-            for i in 0..=data.len() - 13 {
-                if data[i] == 0xc7 && data[i + 1] == 0x45 && data[i + 3..i + 7] == want_port
-                    && data[i + 7] == 0x66 && data[i + 8] == 0xc7 && data[i + 9] == 0x45
-                    && data[i + 11] == low && data[i + 12] == 0x01
-                {
-                    hits.push(i);
-                    if hits.len() > 1 {
-                        break;
-                    }
+        let mut mid = want_port.to_vec();
+        mid.extend([0x66, 0xc7, 0x45]);
+        let mut from = 0;
+        while let Some(m) = memchr::memmem::find(&data[from..], &mid).map(|m| m + from) {
+            from = m + 1;
+            if m >= 3 && data[m - 3..m - 1] == [0xc7, 0x45] && data.get(m + 8..m + 10) == Some(&[low, 0x01]) {
+                hits.push(m - 3);
+                if hits.len() > 1 {
+                    break;
                 }
             }
         }
@@ -334,19 +358,16 @@ pub fn probe_inspector() -> Value {
             return v.clone();
         }
     }
-    let info = match std::fs::read(&exe) {
-        Err(e) => json!({"exe": exe, "inspector_patched": null, "error": e.to_string()}),
-        Ok(data) => match find_inspector(&data) {
-            None => json!({"exe": exe, "inspector_patched": null,
-                           "error": "inspector code pattern not found (or ambiguous) - the game may have changed too much to auto-locate"}),
-            Some((pf, gf, patched)) => {
-                let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-                json!({"exe": exe, "inspector_patched": patched, "port_site": format!("{pf:#x}"),
-                       "flag_site": format!("{gf:#x}"), "port_bytes": hex(&data[pf..pf + 7]),
-                       "flag_bytes": hex(&data[gf..gf + 6]), "port": inspector_port(), "known": true})
-            }
-        },
-    };
+    let info = exe_facts(&format!("inspector {}", inspector_port()), &exe, |data| match find_inspector(data) {
+        None => json!({"exe": exe, "inspector_patched": null,
+                       "error": "inspector code pattern not found (or ambiguous) - the game may have changed too much to auto-locate"}),
+        Some((pf, gf, patched)) => {
+            let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+            json!({"exe": exe, "inspector_patched": patched, "port_site": format!("{pf:#x}"),
+                   "flag_site": format!("{gf:#x}"), "port_bytes": hex(&data[pf..pf + 7]),
+                   "flag_bytes": hex(&data[gf..gf + 6]), "port": inspector_port(), "known": true})
+        }
+    }).unwrap_or_else(|e| json!({"exe": exe, "inspector_patched": null, "error": e}));
     *INSP.lock().unwrap() = Some((key, info.clone()));
     info
 }
@@ -556,7 +577,7 @@ pub fn start(mode: &str) -> Value {
         if !procs::alive(pid) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(50));
     }
     // ⚠ never leave a late child running after calling it a failure
     if let Some(m) = PROCS.lock().unwrap().as_mut() {
@@ -905,6 +926,20 @@ mod fix_tests {
         let mut k = vec![0u8; 10];
         k.extend(KUNOS_CLIENT_URL);
         assert_eq!(find_url_slot(&k), Some((10, "kunos")));
+    }
+
+    #[test]
+    fn the_inspector_site_is_found_once() {
+        let site = |port: [u8; 4], z: u8| [&[0xc7, 0x45, 0x10][..], &port, &[0x66, 0xc7, 0x45, 0x20, z, 0x01]].concat();
+        let pad = vec![0xffu8; 40];
+        let one = [&pad[..], &site([0xff; 4], 0), &pad].concat();
+        assert_eq!(find_inspector(&one), Some((40, 47, false)));
+        let ours = [&pad[..], &site(inspector_port().to_le_bytes(), 1), &pad].concat();
+        assert_eq!(find_inspector(&ours), Some((40, 47, true)));
+        assert_eq!(find_inspector(&[&one[..], &one].concat()), None);
+        assert_eq!(find_inspector(&site([0xff; 4], 0)[..12]), None);
+        assert_eq!(find_inspector(&site([0xff; 4], 0)), Some((0, 7, false)));
+        assert_eq!(find_inspector(b""), None);
     }
 
     #[test]

@@ -116,7 +116,7 @@ async function homePage() {
     const r = el('div', 'srow');
     const th = el('img');
     th.alt = '';
-    th.src = 'api/thumb/track?folder=' + encodeURIComponent(s.track || '');
+    th.src = 'api/thumb/track?small=1&folder=' + encodeURIComponent(s.track || '');
     th.onerror = () => { th.style.visibility = 'hidden'; };
     const g = el('div', 'grow');
     g.append(el('div', 'nm', esc(s.name)),

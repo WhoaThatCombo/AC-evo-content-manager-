@@ -5,8 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use sha2::Digest;
-
 include!(concat!(env!("OUT_DIR"), "/bundle_files.rs"));
 
 /// Release builds use the bundle; ACECM_BUNDLE=1 makes a debug build do so.
@@ -19,21 +17,12 @@ pub fn dir() -> PathBuf {
     crate::paths::data().join("bundle")
 }
 
-/// A digest of everything embedded: unpacking is skipped while it matches.
-fn stamp() -> String {
-    let mut h = sha2::Sha256::new();
-    for (rel, packed, size) in FILES {
-        h.update(rel.as_bytes());
-        h.update((*size as u64).to_le_bytes());
-        h.update(packed);
-    }
-    h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect()
-}
-
 fn inflate(packed: &[u8], size: usize) -> Vec<u8> {
     use std::io::Read;
     let mut out = Vec::with_capacity(size);
-    let _ = flate2::read::DeflateDecoder::new(packed).read_to_end(&mut out);
+    if let Ok(xz) = liblzma::stream::Stream::new_stream_decoder(64 << 20, 0) {
+        let _ = liblzma::read::XzDecoder::new_stream(packed, xz).read_to_end(&mut out);
+    }
     out
 }
 
@@ -46,7 +35,7 @@ pub fn ensure() {
         return;
     }
     let d = dir();
-    let want = stamp();
+    let want = STAMP.to_string(); // unpacking is skipped while it matches
     let stamp_file = d.join("bundle.stamp");
     if std::fs::read_to_string(&stamp_file).map(|s| s.trim() == want).unwrap_or(false) {
         return;

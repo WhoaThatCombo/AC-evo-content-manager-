@@ -462,7 +462,7 @@ function evoTile(box, img, title, sub, open) {
   if (img) {
     const i = el('img');
     i.alt = '';
-    i.src = img;
+    i.src = img.replace('small=1&', '');  // (the lists' size is too small here)
     i.onerror = () => { i.remove(); box.classList.add('empty-pick'); };
     box.append(i);
   }
@@ -480,11 +480,11 @@ function evoTile(box, img, title, sub, open) {
 // Convert page does
 const evoCarImg = c => c.ac1
   ? 'api/convert/preview?thumb=1&car=' + encodeURIComponent(c.folder)
-  : 'api/thumb/car?id=' + encodeURIComponent(c.id)
+  : 'api/thumb/car?small=1&id=' + encodeURIComponent(c.id)
     + (c.preset ? '&preset=' + encodeURIComponent(c.preset) : '') + picV();
 const evoTrackImg = f => String(f).startsWith('ac1:')
   ? 'api/convert/track_preview?thumb=1&car=' + encodeURIComponent(String(f).slice(4))
-  : 'api/thumb/track?folder=' + encodeURIComponent(f);
+  : 'api/thumb/track?small=1&folder=' + encodeURIComponent(f);
 const evoTag = x => (x.ac1 ? 'AC1' : (x.mod ? 'mod' : ''));
 const evoKm = m => (m ? (m / 1000).toFixed(m < 10000 ? 2 : 1) + ' km' : '');
 

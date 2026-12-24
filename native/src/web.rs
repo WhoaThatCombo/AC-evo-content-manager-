@@ -5,7 +5,6 @@
 //! remote viewer for a token. They carry no secrets; /api/ stays gated.
 
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -52,34 +51,20 @@ fn safe_rel(rel: &str) -> Option<PathBuf> {
     if out.as_os_str().is_empty() { None } else { Some(out) }
 }
 
-fn mtime(p: &Path) -> u64 {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// Bust the WebView2 disk / V8 code cache whenever the UI files change: the
-/// newest mtime of the scripts and stylesheets.
+/// Names the UI files by what is IN them, so the browser may keep them (and
+/// their compiled code) between starts and still never paints an old one.
 fn cache_tag(web: &Path) -> String {
-    let mut newest = mtime(&web.join("style.css")).max(mtime(&web.join("redesign.css")))
-        .max(mtime(&web.join("skin.css")));
+    let mut files: Vec<PathBuf> = ["style.css", "redesign.css", "skin.css"].iter().map(|n| web.join(n)).collect();
     if let Ok(rd) = std::fs::read_dir(web.join("js")) {
-        for e in rd.flatten() {
-            if e.path().extension().and_then(|x| x.to_str()) == Some("js") {
-                newest = newest.max(mtime(&e.path()));
-            }
-        }
+        files.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|x| x.to_str()) == Some("js")));
     }
-    // dev edition: rebuilt without a version bump, so the exe's own time too
-    if crate::edition::is_dev() {
-        if let Ok(exe) = std::env::current_exe() {
-            newest = newest.max(mtime(&exe));
-        }
+    files.sort();
+    let mut h = sha1_smol::Sha1::new();
+    for f in files {
+        h.update(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+        h.update(&std::fs::read(&f).unwrap_or_default());
     }
-    newest.to_string()
+    h.digest().to_string()[..16].to_string()
 }
 
 fn theme() -> String {
@@ -114,7 +99,7 @@ fn index_html(raw: String, tag: &str) -> String {
     out.replace("__ACECM_THEME__", &theme())
 }
 
-pub fn serve(path: &str) -> Response {
+pub fn serve(path: &str, query: &str) -> Response {
     let rel = match path {
         "/" | "" => "index.html",
         "/live" | "/live.html" => "live.html",
@@ -124,11 +109,13 @@ pub fn serve(path: &str) -> Response {
     let Some(rel) = safe_rel(rel) else { return StatusCode::NOT_FOUND.into_response() };
     let full = web.join(&rel);
     let Ok(bytes) = std::fs::read(&full) else { return StatusCode::NOT_FOUND.into_response() };
+    // ⚠ kept only under the name index.html gave it (?v=<what is in it>)
+    let keep = if query.starts_with("v=") { "max-age=31536000, immutable" } else { "no-store" };
     let body: Vec<u8> = if rel == Path::new("index.html") {
         index_html(String::from_utf8_lossy(&bytes).into_owned(), &cache_tag(&web)).into_bytes()
     } else {
         bytes
     };
-    ([(header::CONTENT_TYPE, mime(&full)), (header::CACHE_CONTROL, "no-store")], body)
+    ([(header::CONTENT_TYPE, mime(&full)), (header::CACHE_CONTROL, keep)], body)
         .into_response()
 }

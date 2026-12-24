@@ -40,7 +40,8 @@ async function settingsPage() {
          "could not measure" here made a working feature look broken. */
       if (m && m.measuring) {
         diskLine.textContent = 'Measuring the mods folder…';
-        setTimeout(() => api('compress').then(paintDisk).catch(() => {}), 3000);
+        // (not after you have left the page)
+        setTimeout(() => { if (diskLine.isConnected) api('compress').then(paintDisk).catch(() => {}); }, 3000);
         return;
       }
       diskLine.textContent = (m && m.supported === false)

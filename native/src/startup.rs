@@ -69,6 +69,16 @@ fn allow_share_port(port: u16) {
         logs::info(format!("share port {port}: if friends cannot fetch content, allow inbound TCP {port} in your firewall (firewalld: sudo firewall-cmd --add-port={port}/tcp)"));
         return;
     }
+    // nobody else can reach a server that listens on this PC only
+    if paths::listen().host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+        return;
+    }
+    // (netsh changes nothing without admin rights: three programs started at
+    // every launch only to be refused)
+    if !crate::launch::is_elevated() {
+        logs::warn(format!("firewall: could not open TCP {port} (need admin?): not running as administrator"));
+        return;
+    }
     let netsh = |args: &[String]| -> Option<std::process::Output> {
         let mut c = std::process::Command::new("netsh");
         c.args(args);
@@ -100,6 +110,8 @@ fn watch_lobby() {
         let mut seen: Option<BTreeSet<u32>> = None;
         loop {
             let now: BTreeSet<u32> = crate::serverproc::server_pids().into_iter().collect();
+            // the same process list tells hotkey::watch about the game
+            let _ = crate::procs::game_running();
             if seen.as_ref() != Some(&now) {
                 seen = Some(now);
                 let _ = crate::lobby::refresh(0);
@@ -162,7 +174,7 @@ pub fn run(port: u16) {
     }
     crate::updater::watch();
     // the third-party directory, so Drive's first open is not empty
-    std::thread::spawn(|| { let _ = crate::evoreg::fetch(true, true); });
+    crate::evoreg::kick();
     std::thread::spawn(|| {
         let _ = registry_backfill();
         // drop leftover "(hosted here)" rows, then publish what the saved

@@ -36,7 +36,7 @@ fn client() -> Option<PathBuf> {
 }
 
 fn walls(pkg: &Path) -> Result<Vec<kspkg::Entry>, String> {
-    let mut v: Vec<_> = kspkg::entries(pkg)
+    let mut v: Vec<_> = kspkg::entries_under(pkg, PREFIX)
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|e| {
