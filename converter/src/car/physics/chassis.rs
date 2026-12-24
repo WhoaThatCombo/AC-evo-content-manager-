@@ -7,6 +7,13 @@
 //! ks_mazda_mx5_na; `bodyMeshOffset.position` is AC1's GRAPHICS_OFFSET
 //! (mx5_na: (0, -0.5, -0.08) against AC1 (0, -0.47, -0.075)), i.e. the
 //! mesh origin relative to the physics CoG. Controls are car.ini [CONTROLS].
+//! `bodyMeshOffset.rotation.x` is AC1's GRAPHICS_PITCH_ROTATION, same sign
+//! and unit (degrees, nose down for +): both turn the drawn body on the
+//! physics so its wheel arches sit over the wheels. Checked by what the turn
+//! does: the angle between the model's wheel line and the one the wheels rest
+//! on follows it with slope 0.81 on 66 AC1 cars (r 0.63) and with slope 0.70
+//! on the 75 stock cars (r 0.77). It was written as 0: 251 of 397 cars were
+//! drawn at the wrong rake, bmw_m3_e30_dtm by 1.6 degrees.
 //!
 //! Mass and inertia. Both games build the body the same way (AC1
 //! `Car::initCarData` / `Car::updateBodyMass`, rustyAC chassis.rs; the
@@ -44,15 +51,16 @@
 //!
 //! Brake temperatures: AC1 runs disc temperatures (and fades the torque
 //! with [TEMPS_xx] PERF_CURVE, deg C -> factor) only when brakes.ini has
-//! [TEMPS_REAR]. EVO's disc model is physical (W/K, J/K, m^2), so AC1's
-//! COOL_TRANSFER / TORQUE_K do not carry: the cars Kunos brought over with
-//! AC1 temperatures (ks_ferrari_288_gto, ks_ferrari_f40_lm) carry the stock
-//! road disc record (`ROAD_DISC`, also common_phsx vintage_road_*.brakes)
-//! with AC1's curve as `TEMPS_FRONT_PERF.curve` / `TEMPS_REAR_PERF.curve`,
-//! and the stock vintage curve is AC1's road PERF_CURVE point for point
-//! (0 0.9 .. 600 1.0 .. 1200 0.8). A car without them gets the game's own
-//! disc record (no fade), as the stock road cars do; the discs heat either
-//! way, which is what the disc shader's glow reads.
+//! [TEMPS_REAR]. The game's disc has the same two terms and three more, so
+//! a BrakeDiscData with those three off is AC1's disc (`disc_record`). It
+//! has to be a `.brakes` file named by BrakesData f12 / f13: the car
+//! assembler empties the inline lists (f6 / f7) and fills them from those
+//! files alone (20261209 FUN_1418cd280). The records used to be inline, as
+//! ks_ferrari_288_gto's and ks_ferrari_f40_lm's old ones still are, so no
+//! converted car faded, or braked weaker cold, as in AC1. A car without
+//! temperatures names no file and gets the game's own disc (no fade), as the
+//! stock road cars do; the discs heat either way, which is what the disc
+//! shader's glow reads.
 //!
 //! ABS: AC1 cuts a wheel's brake while its slip ratio is below
 //! -SLIP_RATIO_LIMIT; the game below -(max .. min slip ratio, max going
@@ -109,6 +117,16 @@ pub fn explicit_box(i: [f64; 3], body_mass: f64) -> Option<[f64; 3]> {
     let sq = |a: f64, b: f64, c: f64| 6.0 * (a + b - c) / body_mass;
     let s = [sq(i[1], i[2], i[0]), sq(i[0], i[2], i[1]), sq(i[0], i[1], i[2])];
     (body_mass > 0.0 && s.iter().all(|v| v.is_finite() && *v > 0.0)).then(|| s.map(f64::sqrt))
+}
+
+/// `bodyMeshOffset.position` for a model AC1 turns by `pitch` degrees
+/// (GRAPHICS_PITCH_ROTATION, nose down for +, about the kn5's own origin):
+/// AC1 draws a kn5 point k at R k + GRAPHICS_OFFSET from the CoG, the game a
+/// mesh point m = k + datum at R m + position. Untilted that is -cog.
+fn mesh_offset(cog: [f64; 3], datum: [f64; 3], pitch: f64) -> [f64; 3] {
+    let (s, c) = pitch.to_radians().sin_cos();
+    let turned = [datum[0], c * datum[1] - s * datum[2], s * datum[1] + c * datum[2]];
+    [0, 1, 2].map(|k| datum[k] - cog[k] - turned[k])
 }
 
 /// `body_box_sizes` from car.ini: [EXPLICIT_INERTIA] INERTIA as a box at
@@ -173,11 +191,14 @@ pub fn general(c: &mut Ctx) -> Result<()> {
     pbx::set_v3(g, 9, bx);
     f(g, 10, ci.num("RIDE", "PICKUP_FRONT_HEIGHT").unwrap_or(-0.3));
     f(g, 11, ci.num("RIDE", "PICKUP_REAR_HEIGHT").unwrap_or(-0.3));
-    pbx::fo(g, 13, ci.num("RULES", "MIN_HEIGHT").filter(|v| *v > 0.0));
+    // mm, as the setup's ride heights (stock R8 LMS GT3 45, Sport Quattro 90);
+    // AC1's is in metres and went over as 0.055
+    pbx::fo(g, 13, ci.num("RULES", "MIN_HEIGHT").filter(|v| *v > 0.0).map(|v| v * 1000.0));
     // the mesh origin (on the ground, between the axles) relative to the CoG
+    let pitch = ci.num("BASIC", "GRAPHICS_PITCH_ROTATION").filter(|v| v.abs() < 30.0).unwrap_or(0.0) + 0.0;
     let bmo = at(&mut c.cd, &[18])?;
-    pbx::set_v3(bmo, 1, [-cog[0], -cog[1], -cog[2]]);
-    pbx::set_v3(bmo, 2, [0.0, 0.0, 0.0]);
+    pbx::set_v3(bmo, 1, mesh_offset(cog, c.frame.datum, pitch));
+    pbx::set_v3(bmo, 2, [pitch, 0.0, 0.0]);
     pbx::set_v3(bmo, 3, [1.0, 1.0, 1.0]);
     // box colliders (from the CoG): colliders.ini, else one floor plate
     let col = c.ini("colliders.ini").clone();
@@ -256,18 +277,21 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
         b.set(9, Val::Msg(m));
         curves.extend(files);
     }
-    // discs: inline records only (no shared .brakes compound files)
+    // discs: only the files f12 / f13 name count (module docs)
     for n in [6u32, 7, 12, 13] {
         b.remove(n);
     }
     if let Some(axles) = &temps {
-        for (k, perf) in axles.iter().enumerate() {
-            let path = perf.as_ref().map(|p| {
-                let path = format!("{base}\\data\\temps_{}_perf.curve", if k == 0 { "front" } else { "rear" });
+        for (k, disc) in axles.iter().enumerate() {
+            let end = if k == 0 { "front" } else { "rear" };
+            let perf = disc.perf.as_ref().map(|p| {
+                let path = format!("{base}\\data\\temps_{end}_perf.curve");
                 curves.push((path.clone(), pbx::curve(p)));
                 path
             });
-            b.set(6 + k as u32, Val::Msg(disc_record(path.as_deref())));
+            let path = format!("{base}\\data\\temps_{end}.brakes");
+            curves.push((path.clone(), disc_record(disc, perf.as_deref()).encode()));
+            b.push(12 + k as u32, Val::Bytes(path.into_bytes()));
         }
     }
     b.fields.sort_by_key(|x| x.num);
@@ -275,8 +299,8 @@ pub fn brakes_steering(c: &mut Ctx) -> Result<()> {
         c.put(&p, data);
     }
     if let Some(a) = &temps {
-        let fmt = |p: &Option<Vec<(f64, f64)>>| p.as_ref().map(|p| format!("{} points, {:.2} .. {:.2}", p.len(), p.iter().map(|x| x.1).fold(f64::MAX, f64::min), p.iter().map(|x| x.1).fold(f64::MIN, f64::max))).unwrap_or_else(|| "none".into());
-        c.note(format!("physics: brake temperatures (AC1 [TEMPS_xx]): stock road disc record, perf curve front {} / rear {}", fmt(&a[0]), fmt(&a[1])));
+        let fmt = |d: &DiscTemps| d.perf.as_ref().map(|p| format!("{} points, {:.2} .. {:.2}", p.len(), p.iter().map(|x| x.1).fold(f64::MAX, f64::min), p.iter().map(|x| x.1).fold(f64::MIN, f64::max))).unwrap_or_else(|| "none".into());
+        c.note(format!("physics: brake temperatures (AC1 [TEMPS_xx]) as AC1 runs them, perf curve front {} / rear {}", fmt(&a[0]), fmt(&a[1])));
     }
     if let Some(s) = &ebb {
         c.note(format!("physics: electronic brake balance from ctrl_ebb.ini ({} stages) in place of FRONT_SHARE", s.len()));
@@ -339,38 +363,58 @@ fn rear_steer(c: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-/// The stock road disc + pad record, BrakeDiscData field -> value: the
-/// fronts and rears of ks_ferrari_288_gto and ks_ferrari_f40_lm (the AC1
-/// cars Kunos carried with [TEMPS_xx]) and common_phsx
-/// vintage_road_front / _rear.brakes (ks_mini_jcs_1990, ks_peugeot_205_t16).
-/// 1 coolTransfer, 2 torqueK, 3 coolSpeedFactor, 4 rainCoolFactor, 5
-/// emissivity, 6 surface, 7 tReferenceWear, 8 / 9 thermal capacities, 10
-/// conductivity, 11 conduction thickness, 13-16 pad wear fade, 17 / 18 pad
-/// / disc mm, 19 / 20 wear rates.
-pub const ROAD_DISC: [(u32, f64); 19] = [
-    (1, 1.3), (2, 0.7), (3, 1.5), (4, 0.8), (5, 0.7), (6, 0.2), (7, 600.0), (8, 100.0), (9, 1600.0), (10, 250.0), (11, 0.005),
-    (13, 15.0), (14, 1.5), (15, 0.01), (16, 0.16), (17, 29.0), (18, 32.0), (19, 0.18), (20, 0.198),
-];
+/// One axle's AC1 disc ([TEMPS_FRONT] / [TEMPS_REAR]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiscTemps {
+    /// COOL_TRANSFER: cooling at standstill, 1/s
+    pub cool: f64,
+    /// COOL_SPEED_FACTOR: more of it per km/h
+    pub cool_speed: f64,
+    /// TORQUE_K: deg C per kJ of brake work
+    pub heat: f64,
+    /// PERF_CURVE: deg C -> torque factor
+    pub perf: Option<Vec<(f64, f64)>>,
+}
 
-/// A BrakeDiscData: the stock road record, with a perf curve path (12).
-pub fn disc_record(perf: Option<&str>) -> Msg {
+/// J/K of the converted disc's one mass, and its area in m2. Only the ratios
+/// below count; these are near the stock records' (1600 + 100, 0.2 .. 0.4).
+const DISC_CAP: f64 = 1000.0;
+const DISC_AREA: f64 = 0.2;
+
+/// AC1's disc as a BrakeDiscData, with its perf curve's path (12). Per step
+/// AC1 (BrakeSystem::stepTemps) and the game (20261209 FUN_142535560), T the
+/// disc, A the air, w the wheel's rad/s, M the faded torque, v km/h:
+/// - AC1:  dT = (A - T) COOL_TRANSFER (1 + COOL_SPEED_FACTOR v)
+///   + |w| M TORQUE_K / 1000
+/// - EVO:  dT = ((A - T) f6 f1 (1 + f3 v) + |w| M f2 + radiation (f5)
+///   + conduction to a core (f10)) / f8
+///
+/// so with f5 and f10 at 0 the game's is AC1's to the digit. 1 coolTransfer,
+/// 2 torqueK, 3 coolSpeedFactor, 4 rainCoolFactor, 5 emissivity, 6 surface,
+/// 7 tReferenceWear, 8 / 9 thermal capacities, 10 conductivity, 11 conduction
+/// thickness, 13-16 pad wear fade, 17 / 18 pad / disc mm, 19 / 20 wear
+/// rates; 4, 7 and the wear are the game's own disc's, which a car without
+/// temperatures has (AC1 has no pad wear).
+pub fn disc_record(d: &DiscTemps, perf: Option<&str>) -> Msg {
     let mut m = Msg::default();
-    for (n, v) in ROAD_DISC {
+    for (n, v) in [
+        (1u32, d.cool * DISC_CAP / DISC_AREA), (2, d.heat * DISC_CAP / 1000.0), (3, d.cool_speed), (4, 0.8), (6, DISC_AREA), (7, 600.0), (8, DISC_CAP),
+        (9, 1600.0), (11, 0.02), (13, 15.0), (14, 1.5), (15, 0.01), (16, 0.15), (17, 30.0), (18, 30.0), (19, 0.2), (20, 0.2),
+    ] {
         f(&mut m, n, v);
-        if n == 11 {
-            if let Some(p) = perf {
-                m.set_str(12, p);
-            }
-        }
     }
+    if let Some(p) = perf {
+        m.set_str(12, p);
+    }
+    m.fields.sort_by_key(|x| x.num);
     m
 }
 
 /// AC1 brake temperatures: None unless brakes.ini has [TEMPS_REAR] (AC1's
 /// flag: the rear section is read last and decides it); else the front /
-/// rear PERF_CURVE (deg C -> torque factor) when the axle's section has a
-/// usable one (two points or more, factors in 0 .. 2).
-pub fn disc_temps(bi: &crate::ac1::ini::Ini, lut: impl Fn(&str) -> Vec<(f64, f64)>) -> Option<[Option<Vec<(f64, f64)>>; 2]> {
+/// rear discs, each with its PERF_CURVE when that is usable (two points or
+/// more, factors in 0 .. 2).
+pub fn disc_temps(bi: &crate::ac1::ini::Ini, lut: impl Fn(&str) -> Vec<(f64, f64)>) -> Option<[DiscTemps; 2]> {
     if !bi.has("TEMPS_REAR") {
         return None;
     }
@@ -378,9 +422,12 @@ pub fn disc_temps(bi: &crate::ac1::ini::Ini, lut: impl Fn(&str) -> Vec<(f64, f64
         let mut p = lut(bi.get(sec, "PERF_CURVE")?);
         p.sort_by(|a, b| a.0.total_cmp(&b.0));
         p.dedup_by(|a, b| a.0 == b.0);
-        (p.len() >= 2 && p.iter().all(|x| x.1 > 0.0 && x.1 <= 2.0)).then_some(p)
+        (p.len() >= 2 && p.iter().all(|x| x.1 >= 0.0 && x.1 <= 2.0)).then_some(p)
     };
-    Some([perf("TEMPS_FRONT"), perf("TEMPS_REAR")])
+    Some(["TEMPS_FRONT", "TEMPS_REAR"].map(|sec| {
+        let n = |k: &str| bi.num(sec, k).filter(|v| *v > 0.0).unwrap_or(0.0);
+        DiscTemps { cool: n("COOL_TRANSFER"), cool_speed: n("COOL_SPEED_FACTOR"), heat: n("TORQUE_K"), perf: perf(sec) }
+    }))
 }
 
 /// Share of AC1's SLIP_RATIO_LIMIT the game's `minSlipRatio` gets (the
@@ -524,24 +571,59 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_model_lands_where_ac1_draws_it() {
+        // bmw_m3_e30_dtm turns its model 1.6 degrees nose down
+        let (go, datum, pitch) = ([0.0, -0.47, 0.12], [0.0, 0.03, -0.2], 1.6f64);
+        let cog = [0, 1, 2].map(|k| datum[k] - go[k]);
+        assert_eq!(mesh_offset(cog, datum, 0.0), cog.map(|v| -v));
+        let pos = mesh_offset(cog, datum, pitch);
+        let (s, c) = pitch.to_radians().sin_cos();
+        let turn = |p: [f64; 3]| [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+        for k in [[0.7, 0.3, 1.4], [-0.7, 0.3, -1.2]] {
+            let ac1 = turn(k);
+            let evo = turn([0, 1, 2].map(|n| k[n] + datum[n]));
+            for n in 0..3 {
+                assert!((ac1[n] + go[n] - (evo[n] + pos[n])).abs() < 1e-12);
+            }
+        }
+        // + is nose down
+        assert!(turn([0.0, 0.0, 1.0])[1] < 0.0);
+    }
+
+    #[test]
     fn disc_temps_follow_ac1() {
         // ks_ferrari_288_gto brakes.ini
         let gto = parse("[DATA]\nMAX_TORQUE=2300\nFRONT_SHARE=0.63\nHANDBRAKE_TORQUE=1000\n\n[TEMPS_FRONT]\nCOOL_TRANSFER=0.015\nTORQUE_K=1.35\nPERF_CURVE=(|0=0.70|300=0.8|500=1.0|600=1.0|800=0.7|1200=0.2|)\nCOOL_SPEED_FACTOR=0.034\n\n[TEMPS_REAR]\nCOOL_TRANSFER=0.012\nTORQUE_K=1.25\nPERF_CURVE=(|0=0.70|300=0.8|500=1.0|600=1.0|800=0.7|1200=0.2|)\nCOOL_SPEED_FACTOR=0.03\n");
         let [fr, rr] = disc_temps(&gto, lut).expect("temps");
-        let fr = fr.expect("front curve");
+        assert_eq!((fr.cool, fr.cool_speed, fr.heat), (0.015, 0.034, 1.35));
+        let (gto_front, fr) = (fr.clone(), fr.perf.expect("front curve"));
         assert_eq!(fr.len(), 6);
         assert_eq!(fr[0], (0.0, 0.7));
         assert_eq!(fr[5], (1200.0, 0.2));
-        assert_eq!(rr.map(|r| r.len()), Some(6));
+        assert_eq!(rr.perf.map(|r| r.len()), Some(6));
         // ks_mazda_miata: no temperatures (stock mx5_na: no disc record)
         assert!(disc_temps(&parse("[DATA]\nMAX_TORQUE=1400\n[DISCS_GRAPHICS]\nFRONT_MAX_GLOW=0\n"), lut).is_none());
         // AC1 decides on [TEMPS_REAR]: a front section alone runs no temperatures
         assert!(disc_temps(&parse("[TEMPS_FRONT]\nPERF_CURVE=(|0=0.9|600=1.0|)\n"), lut).is_none());
-        // the record is the stock road one, with the curve
-        let m = disc_record(Some("content\\cars\\x\\data\\temps_front_perf.curve"));
+        // the game's disc step on our record goes through AC1's temperatures:
+        // stops from 200 km/h (3 s, 700 N m on the wheel) with 10 s between
+        let m = disc_record(&gto_front, Some("content\\cars\\x\\data\\temps_front_perf.curve"));
         assert!(m.str(12).is_some_and(|p| p.ends_with("temps_front_perf.curve")));
-        assert_eq!(ROAD_DISC.iter().find(|x| x.0 == 1).map(|x| x.1), Some(1.3));
-        assert!(disc_record(None).str(12).is_none());
+        assert!(disc_record(&gto_front, None).str(12).is_none());
+        let g = |n: u32| m.f32(n).unwrap_or(0.0) as f64;
+        assert_eq!((g(5), g(10)), (0.0, 0.0), "no radiation, no core");
+        let (mut ac1, mut evo, mut top) = (26.0f64, 26.0f64, 0.0f64);
+        for k in 0..40_000 {
+            let t = (k as f64 * 0.003) % 13.0;
+            let (kmh, torque) = if t < 3.0 { (200.0 - 40.0 * t, 700.0) } else { (80.0 + 12.0 * (t - 3.0), 0.0) };
+            let w = kmh / 3.6 / 0.32;
+            let fade = |x: f64| pbx::lerp_lut(&fr, x);
+            ac1 += 0.003 * ((26.0 - ac1) * (1.0 + 0.034 * kmh) * 0.015 + w * torque * fade(ac1) * 1.35 * 0.001);
+            evo += 0.003 * ((26.0 - evo) * g(6) * g(1) * (1.0 + g(3) * kmh) + w * torque * fade(evo) * g(2)) / g(8);
+            top = top.max(ac1);
+            assert!((ac1 - evo).abs() < 0.01, "{ac1} {evo}");
+        }
+        assert!(top > 200.0 && top < 900.0, "{top}");
     }
 
     #[test]

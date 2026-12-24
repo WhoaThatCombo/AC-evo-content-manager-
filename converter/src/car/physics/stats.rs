@@ -277,9 +277,17 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>, game: Option<&crate::io::kspk
         }
     }
     if let Some(a) = cd.sub(12) {
-        let w: Vec<Option<Vec<u8>>> = a.all(3).map(|v| enc(v)).collect();
+        // each named file fills the wings or (`vertical`) the fins; an inline
+        // one no file is named for is not in the game (aero::list_wings)
+        let mut inline = [3u32, 4].map(|n| a.all(n).map(|v| enc(v)).collect::<Vec<_>>().into_iter());
         for (k, p) in strs(&a, 10).into_iter().enumerate() {
-            pairs.push((format!("wing {k}"), w.get(k).cloned().flatten(), p));
+            let fin = get(&p).and_then(|b| Msg::parse(&b).ok()).is_some_and(|m| m.varint(1) == Some(1));
+            pairs.push((format!("{} {k}", if fin { "fin" } else { "wing" }), inline[fin as usize].next().flatten(), p));
+        }
+        for (list, what) in inline.into_iter().zip(["wing", "fin"]) {
+            if list.len() > 0 {
+                err.push(format!("physics: {} {what}(s) no wings_path file is named for: the game drops them", list.len()));
+            }
         }
     }
     for (what, inline, p) in pairs {

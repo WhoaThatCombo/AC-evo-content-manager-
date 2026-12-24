@@ -144,12 +144,11 @@ pub struct Run {
 }
 
 /// Net forward force in a gear at speed v (full throttle).
-pub fn drive_force(d: &Derived, gear: usize, v: f64) -> (f64, f64) {
+/// `launch`: the rpm the clutch slips at in 1st.
+fn drive_force(d: &Derived, gear: usize, v: f64, launch: f64) -> (f64, f64) {
     let ratio = d.gears[gear] * d.final_drive;
     let r = driven_radius(d);
     let mut rpm = v / r * ratio * 60.0 / std::f64::consts::TAU;
-    // clutch slip at launch: the engine holds a launch rpm
-    let launch = (d.limiter * 0.55).max(d.idle);
     if gear == 0 && rpm < launch {
         rpm = launch;
     }
@@ -169,6 +168,11 @@ pub fn run(d: &Derived) -> Run {
         return out;
     }
     let m = d.mass_static * 1.05; // rotating inertia
+    // clutch slip at launch: the engine holds a launch rpm, one it pulls at
+    // (traffic_isuzu_hauler has no torque from 2000 rpm of its 9000: it never
+    // moved, and the game's AI ignores a car whose top speed is under 10 km/h)
+    let launch = (d.limiter * 0.55).min(peak_power(d).1).max(d.idle);
+    let drive_force = |d: &Derived, gear: usize, v: f64| drive_force(d, gear, v, launch);
     let dt = 0.01;
     let (mut t, mut v, mut gear) = (0.0, 0.0, 0usize);
     let mut shift_left = 0.0;
@@ -313,6 +317,21 @@ mod tests {
             steer_ratio: 15.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_engine_that_ends_far_below_its_limiter_still_drives() {
+        // traffic_isuzu_hauler / _npr: power.lut, ai.ini UP 1500
+        let d = Derived {
+            torque: vec![(0.0, 300.0), (500.0, 300.0), (900.0, 300.0), (1500.0, 35.0), (2000.0, 0.0), (9000.0, 0.0)],
+            limiter: 9000.0,
+            gears: vec![3.478, 2.021, 1.352, 1.0, 0.79],
+            final_drive: 4.0,
+            shift_up_rpm: 1500.0,
+            ..mx5ish()
+        };
+        let r = run(&d);
+        assert!(r.top_speed * 3.6 > 10.0, "{}", r.top_speed);
     }
 
     #[test]

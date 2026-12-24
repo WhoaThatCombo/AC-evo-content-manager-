@@ -22,8 +22,8 @@
 //!   wheel-node y, so the tyres touch y = 0.
 //!
 //! Without wheel nodes the AC1 physics positions are used instead (below).
-//! `GRAPHICS_PITCH_ROTATION` (a fraction of a degree on Kunos cars) is not
-//! applied.
+//! `GRAPHICS_PITCH_ROTATION` is not in this space: it turns the finished
+//! model on the physics, as CarData's bodyMeshOffset does (physics::chassis).
 //!
 //! # AC1 physics in this space
 //!

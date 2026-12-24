@@ -170,18 +170,8 @@ pub fn write(c: &mut Ctx) -> Result<()> {
     ae.remove(3);
     ae.remove(4);
     ae.remove(5);
-    ae.remove(10);
-    let mut k = 0;
-    for (w, vertical) in wings {
-        if vertical {
-            ae.push(4, Val::Msg(w));
-        } else {
-            ae.push(3, Val::Msg(w));
-            ae.push(10, Val::Bytes(format!("{base}\\data\\{id}{k}.wing").into_bytes()));
-            k += 1;
-        }
-    }
-    ae.fields.sort_by_key(|x| x.num);
+    let k = wings.iter().filter(|w| !w.1).count();
+    list_wings(ae, wings, &format!("{base}\\data\\{id}"));
     c.note(format!("physics: aero {k} wings, CL.A {cl_area:+.3} m2, CD.A {cd_area:.3} m2"));
     // DRS: never keep the donor's
     c.cd.remove(14);
@@ -461,9 +451,51 @@ pub fn drs(d: &Ini, wings: &[(String, String, f64)], notes: &mut Vec<String>) ->
     Some(m)
 }
 
+/// AeroData's wings (f3), fins (f4) and `wings_path` (f10: a file each, the
+/// wings first, then the fins). The game's car assembler empties both lists
+/// and fills them again from wings_path alone, a WingData with `vertical` (f1)
+/// set going to the fins (20261209 FUN_1418cd280); the three stock cars with
+/// a fin name its file there too. Ours named the wings only, so every AC1
+/// [FIN_n] (53 of 281 cars) was lost on loading.
+pub fn list_wings(ae: &mut Msg, wings: Vec<(Msg, bool)>, stem: &str) {
+    for n in [3, 4, 10] {
+        ae.remove(n);
+    }
+    for (n, _) in wings.iter().enumerate() {
+        ae.push(10, Val::Bytes(format!("{stem}{n}.wing").into_bytes()));
+    }
+    for (w, vertical) in wings {
+        ae.push(if vertical { 4 } else { 3 }, Val::Msg(w));
+    }
+    ae.fields.sort_by_key(|x| x.num);
+}
+
+/// The `.wing` files `list_wings` names: (path, WingData).
+pub fn wing_files(ae: &Msg) -> Vec<(String, Vec<u8>)> {
+    let paths = ae.all(10).filter_map(|v| match v { Val::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()), _ => None });
+    paths.zip(ae.all(3).chain(ae.all(4)).filter_map(super::encoded)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// what the game keeps of the aero: the files wings_path names
+    #[test]
+    fn fins_are_named_in_wings_path() {
+        let w = |name: &str, vertical: bool| {
+            let mut m = Msg::default();
+            pbx::b(&mut m, 1, vertical);
+            m.set_str(2, name);
+            (m, vertical)
+        };
+        let mut ae = Msg::default();
+        list_wings(&mut ae, vec![w("BODY", false), w("FIN", true), w("REAR", false)], "content\\cars\\x\\data\\x");
+        let files: Vec<(String, Msg)> = wing_files(&ae).into_iter().map(|(p, b)| (p, Msg::parse(&b).unwrap())).collect();
+        let got: Vec<_> = files.iter().map(|(p, m)| (p.rsplit('\\').next().unwrap(), m.str(2).unwrap(), m.varint(1).is_some())).collect();
+        // the wings keep their order (drs.ini counts them), the fins follow
+        assert_eq!(got, [("x0.wing", "BODY".into(), false), ("x1.wing", "REAR".into(), false), ("x2.wing", "FIN".into(), true)]);
+    }
 
     fn wings(v: &[(&str, &str, f64)]) -> Vec<(String, String, f64)> {
         v.iter().map(|(s, n, a)| (s.to_string(), n.to_string(), *a)).collect()

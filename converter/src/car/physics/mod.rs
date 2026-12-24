@@ -243,10 +243,8 @@ fn sync(c: &mut Ctx) -> Result<()> {
         c.put(&p, v);
     }
     if let Some(a) = c.cd.sub(12) {
-        let wings: Vec<Vec<u8>> = a.all(3).filter_map(encoded).collect();
-        let paths: Vec<String> = a.all(10).filter_map(|v| match v { Val::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()), _ => None }).collect();
-        for (w, p) in wings.iter().zip(&paths) {
-            c.put(p, w.clone());
+        for (p, w) in aero::wing_files(&a) {
+            c.put(&p, w);
         }
     }
     // turbos: the inline TurboData list <-> turbos_to_load files
