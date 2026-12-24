@@ -69,9 +69,7 @@ async function serversPage() {
   const pens = await api('penalties');
   pc.innerHTML = '<h2>Penalties</h2>';
   const pdim = el('div', 'tiny dim',
-    'A Kunos content update replaces content.kspkg wholesale, which silently '
-    + 'resets this to on along with everything else in the archive - if it '
-    + 'looks flipped after an update, that is why, not a bug.');
+    'A game update turns them on again.');
   const prow = el('div', 'row');
   // ⚠ server only. The client/single-player switch moved to Drive > Assists,
   // where it reads as the personal setting it is.

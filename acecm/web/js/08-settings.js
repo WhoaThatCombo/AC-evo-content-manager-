@@ -168,7 +168,7 @@ async function settingsPage() {
 
   // ---- faster start ------------------------------------------------------
   const boot = el('div', 'card');
-  boot.innerHTML = '<h2>Faster start</h2>'
+  boot.innerHTML = '<h2>Starting and switching</h2>'
     + '<div class="tiny dim" style="margin-bottom:10px">Small changes to '
     + 'the game\'s program file. ACECM keeps a copy of it and puts them back '
     + 'after a game update. Close the game before you switch the first three.</div>';
@@ -177,14 +177,11 @@ async function settingsPage() {
       'The game reads your mods once and no longer waits for its shaders. '
       + 'With 47 car mods it starts in about 30 seconds instead of 80.'],
     ['skip', 'Drive goes straight to the track',
-      'Drive starts or joins from the loading screen. The menu opens when '
-      + 'you leave the session, or when a server turns you away. The '
-      + 'game also no longer hides its menu when you do nothing for 40 '
-      + 'seconds.'],
+      'Drive starts or joins from the loading screen; the menu opens when you '
+      + 'leave. It also no longer goes away after 40 seconds without input.'],
     ['live', 'Add new cars and tracks while the game runs',
-      'A car or track you convert, build or install goes into the running '
-      + 'game, once you are in the garage. Open the list again to see it. A '
-      + 'car that is already in the game still needs a restart to change.'],
+      'What you convert, build or install goes into the open game once you are '
+      + 'in the garage. A car that is already in it needs a restart to change.'],
   ];
   const mboxes = {};
   for (const [id, name, about] of mods) {

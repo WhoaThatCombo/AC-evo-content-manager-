@@ -789,9 +789,10 @@ async function drivePage() {
     frSel.value = names.includes(sel.fr_place) ? sel.fr_place : '';
     sel.fr_place = frSel.value;
   }
+  const SP_HINT = 'Starts the session and opens the pit menu, where you can '
+    + 'change the setup. An open game goes on from where it is.';
   const hint = el('div', 'tiny dim',
-    'Writes the session, launches the game, and opens the pit menu '
-    + 'so you can change setup. Close the game first so the save sticks.');
+    SP_HINT);
   // the step checklist sits right under the button it reports on
   const stepsBox = el('div', 'jobsteps');
   stepsBox.hidden = true;
@@ -2130,9 +2131,7 @@ async function drivePage() {
       driveBtn.textContent = 'Drive';
     } else {
       pwField.style.display = 'none';
-      hint.textContent = 'Writes the session, launches the game, and opens '
-        + 'the pit menu so you can change setup. Close the game first so '
-        + 'the save sticks.';
+      hint.textContent = SP_HINT;
       driveBtn.textContent = 'Drive';
       paintExtras();
     }

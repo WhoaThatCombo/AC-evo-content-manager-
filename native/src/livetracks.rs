@@ -79,7 +79,7 @@ mod tests {
         let cfg: Value = serde_json::from_slice(&std::fs::read(data.join("config.json")).expect("no config.json in ACECM_DATA")).unwrap();
         let own = PathBuf::from(cfg["client_mods_dir"].as_str().expect("no client_mods_dir in it"));
         let plain = own.components().all(|c| c != std::path::Component::ParentDir);
-        assert!(plain && (own.starts_with(r"L:\evoview_work") || own.starts_with(std::env::temp_dir())), "{} is not a folder for tests", own.display());
+        assert!(plain && (own.starts_with(std::env::temp_dir()) || std::env::var("ACECM_TEST_ROOT").is_ok_and(|r| r.len() > 3 && own.starts_with(r))), "{} is not a folder for tests", own.display());
         assert!(PathBuf::from(mods::client_mods_dir()) == own && PathBuf::from(crate::trackimport::tracks_dir()).starts_with(&own), "ACECM uses another folder");
         assert!(crate::trackdeploy::client_kspkg() == std::env::var("ACECM_CLIENT_KSPKG").ok(), "not the test's archive");
 

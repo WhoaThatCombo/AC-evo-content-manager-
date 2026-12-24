@@ -71,7 +71,8 @@ async function api(path, body) {
       if (askForToken()) return api(path, body);
       return j;
     }
-    if (j && j.error && !j.confirm) toast(j.error, true);  // confirm: the caller asks
+    // confirm: the caller asks; measuring: not done yet, no error
+    if (j && j.error && !j.confirm && !j.measuring) toast(j.error, true);
     return j;
   } catch (e) {
     const msg = (e && e.name === 'AbortError')

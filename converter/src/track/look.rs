@@ -19,7 +19,7 @@
 //!   and `ksPerPixelMultiMap_AT_NMDetail`, which output txNormal's alpha
 //!   (txDiffuse's alpha is the detail weight there) - [`cutout_slot`].
 //!
-//! # EVO layered track shader (the game's DXIL, `L:\evoview_work\shaderre`)
+//! # EVO layered track shader (the game's DXIL)
 //!
 //! The track uber shader behind DynamicTrack / DynamicTrackMultilayer
 //! (pixel shader 0x034e5ce0 and its permutations) weighs a Base layer and

@@ -20,7 +20,7 @@
 //!   mx5_na's rear setup toe_out_linear -0.00037 is toe-in too).
 //! - The setup's `camber` / `toe` (TyreAlignment f2 / f3) are the alignment
 //!   AT REST, the targets the setup screen solves `static_camber` /
-//!   `toe_out_linear` (f5 / f6) for (L:/evoview_work/q/REST_2026-12-15.md).
+//!   `toe_out_linear` (f5 / f6) for.
 //!   Checked here against the game's own solves: stock mx5_na's two setups
 //!   (ride 165 / 170 and 135 / 140 mm) give -0.31 / -0.90 deg and -0.05 /
 //!   +0.12 deg from their f5 / f6 on one rest pose each, against the files'
