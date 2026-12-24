@@ -41,8 +41,12 @@ const BEYOND: f32 = 5000.0;
 
 pub const KINDS: usize = 9;
 
-/// Colours of the ground kinds (project.rs PAINT order).
-const COLOUR: [u32; KINDS] = [0x4d5a33, 0x756f48, 0x6f5f4c, 0x857e73, 0xa08e68, 0x736e65, 0x4c4d50, 0x75726b, 0x474a2d];
+/// Colours of the ground kinds (project.rs PAINT order). The grass kinds are
+/// as dark and as green as stock's: the ground alone has a linear
+/// brightness of 0.084 at Brands Hatch, 0.088 at Monza, with its tufts 0.061
+/// (0.039 at the Nurburgring), red over green 0.80 to 0.89. (Ours were 0.13
+/// and 1.1: a bright straw yellow.)
+const COLOUR: [u32; KINDS] = [0x4c5a32, 0x6a663f, 0x5e5142, 0x757067, 0x978662, 0x69655d, 0x4c4d50, 0x75726b, 0x383b24];
 /// Which pattern a kind shows: 0 grass, 1 soil, 2 rock, 3 tarmac.
 const PATTERN: [usize; KINDS] = [0, 0, 1, 1, 1, 2, 3, 3, 1];
 
@@ -506,9 +510,19 @@ fn colour(kind: usize, x: f32, z: f32) -> C3 {
     let t = 1.0 + 0.16 * big + 0.12 * mid + 0.09 * small;
     match kind {
         // meadows: greener in the hollows, straw where it is dry
-        0 => mix(scale(c, t), scale(rgb(0x6f6c42), t), (0.18 + 0.7 * big + 0.45 * mid).clamp(0.0, 0.8)),
-        1 => mix(scale(c, t), scale(rgb(0x59603a), t), (0.15 + 0.8 * big + 0.5 * mid).clamp(0.0, 0.7)),
-        8 => mix(scale(c, t), scale(rgb(0x55483a), t), (0.22 + 0.7 * mid + 0.4 * big).clamp(0.0, 0.75)),
+        0 | 1 => {
+            // tufts of a dark green, dry stalks and thin places among them,
+            // a step or two across: what stock's lawns are made of near the car
+            let tuft = smooth(-0.1, 0.5, noise(x / 1.7, z / 1.7, 471) + 0.5 * fbm(x / 6.5, z / 6.5, 3, 472));
+            let dry = smooth(0.12, 0.62, noise(x / 2.6, z / 2.6, 473) + 0.7 * mid + 0.5 * big);
+            let thin = smooth(0.48, 0.8, noise(x / 1.4, z / 1.4, 474) + 0.6 * fbm(x / 9.0, z / 9.0, 3, 475));
+            let (other, share) = if kind == 0 { (rgb(0x6b683f), 0.08 + 0.45 * big + 0.3 * mid) } else { (rgb(0x4f5a34), 0.2 + 0.8 * big + 0.5 * mid) };
+            let q = mix(scale(c, t), scale(other, t), share.clamp(0.0, 0.6));
+            let q = mix(q, scale(rgb(0x3a4c22), t), 0.55 * tuft);
+            let q = mix(q, scale(rgb(0x837c52), t), 0.42 * dry * (1.0 - 0.6 * tuft));
+            mix(q, scale(rgb(0x675b45), t), 0.5 * thin)
+        }
+        8 => mix(scale(c, t), scale(rgb(0x453a2e), t), (0.22 + 0.7 * mid + 0.4 * big).clamp(0.0, 0.75)),
         6 | 7 => {
             // laid in strips, patched and stained
             let strip = 0.05 * noise((x / 4.0).floor() * 3.7, (z / 40.0).floor() * 1.3, 7);
@@ -616,8 +630,8 @@ pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<V
             let grass = w[0] + w[1] + w[8];
             if sp.out < 3.0 && grass > 0.0 {
                 let e = sp.out + 0.45 * fbm(x / 1.7, z / 1.7, 3, 495) + 0.5 * fbm(x / 14.0, z / 14.0, 2, 496);
-                let bare = grass * smooth(0.75, 0.05, e);
-                c = mix(c, scale(rgb(0x75654e), 1.0 + 0.15 * noise(x, z, 497)), 0.85 * bare);
+                let bare = grass * smooth(0.95, 0.1, e);
+                c = mix(c, scale(rgb(0x5f5442), 1.0 + 0.15 * noise(x, z, 497)), 0.85 * bare);
                 p[1] += bare;
                 p[0] *= 1.0 - bare;
             }
@@ -712,7 +726,7 @@ pub struct Far<'a> {
 
 /// How much of a wood stands at a point `d` metres outside the map.
 fn wooded(x: f32, z: f32, d: f32) -> f32 {
-    smooth(0.02, 0.10, fbm(x / 620.0, z / 620.0, 5, 511) + 0.10 * noise(x / 40.0, z / 40.0, 512) + 0.00004 * d - 0.03)
+    smooth(0.02, 0.10, fbm(x / 620.0, z / 620.0, 5, 511) + 0.10 * noise(x / 40.0, z / 40.0, 512) + 0.00005 * d + 0.02)
 }
 
 impl<'a> Far<'a> {
@@ -735,6 +749,9 @@ impl<'a> Far<'a> {
         }
         let hills = self.relief * (0.55 * fbm(x / 1500.0, z / 1500.0, 5, 501) + 0.42) + 0.022 * d.min(4000.0) * (0.6 + 0.9 * fbm(x / 2600.0, z / 2600.0, 4, 503));
         let base = v::lerp(rim, self.mean, smooth(0.0, 1500.0, d));
+        // ranges behind each other, higher the farther: no plain ends in a line
+        let range = |from: f32, wide: f32, high: f32, seed: u32| high * smooth(from, from + 900.0, d) * (0.35 + 1.1 * fbm(x / wide, z / wide, 4, seed)).max(0.0);
+        let hills = hills + range(700.0, 1100.0, 38.0, 505) + range(2100.0, 1900.0, 95.0, 506) + range(3600.0, 2600.0, 120.0, 507);
         base + hills * smooth(60.0, 1400.0, d) - 0.25 - 1.2 * smooth(60.0, 0.0, d) * if d <= 0.0 { 2.0 } else { 0.0 }
     }
     /// Trees for the woods one sees beyond the rim: the near ones all, then
@@ -764,6 +781,12 @@ impl<'a> Far<'a> {
             l
         }).collect();
         if out.len() > MOST {
+            // the near ones all, the farther woods thinner but none left bare
+            const ALL: f32 = 350.0;
+            let near = out.iter().filter(|t| t.2 < ALL).count();
+            let keep = MOST.saturating_sub(near) as f32 / (out.len() - near).max(1) as f32;
+            let mut r = v::Rng::new(0x7171);
+            out.retain(|t| r.f() < if t.2 < ALL { 1.0 } else { keep });
             out.sort_by(|a, b| a.2.total_cmp(&b.2));
             out.truncate(MOST);
         }
@@ -836,10 +859,10 @@ pub fn beyond(land: &Land, sea: Option<f32>, quick: bool) -> (Buf, Image, C3) {
         let wood = wooded(x, z, d);
         let (a, b2, id) = super::paint::cells((x / 2600.0 + 0.02 * noise(x / 300.0, z / 300.0, 513)).rem_euclid(1.0), (z / 2600.0).rem_euclid(1.0), [11, 11], 514);
         let tone = super::paint::chance(id, 1);
-        let field = scale([rgb(0x5a653a), rgb(0x7a7449), rgb(0x4e5c33), rgb(0x857c54)][(tone * 3.99) as usize], 0.85 + 0.3 * super::paint::chance(id, 2));
+        let field = scale([rgb(0x4f5c35), rgb(0x706a43), rgb(0x445230), rgb(0x78714b)][(tone * 3.99) as usize], 0.85 + 0.3 * super::paint::chance(id, 2));
         let hedge = smooth(0.035, 0.01, b2 - a);
-        let c = mix(field, rgb(0x36432a), hedge * 0.8);
-        let c = mix(c, scale(rgb(0x37472a), 0.85 + 0.35 * noise(x / 25.0, z / 25.0, 515)), wood);
+        let c = mix(field, rgb(0x2b3620), hedge * 0.85);
+        let c = mix(c, scale(rgb(0x2a3720), 0.85 + 0.35 * noise(x / 25.0, z / 25.0, 515)), wood);
         if d > 420.0 { c } else { mix(colour(land.ground.kind(cx, cz) as usize, x, z), c, smooth(20.0, 420.0, d)) }
     }).collect();
     let mut mean = [0f64; 3];
@@ -864,6 +887,18 @@ mod tests {
             ..Default::default()
         };
         (p, Ground::flat(256.0, 8.0, 0.0))
+    }
+
+    /// Lawns are as dark and as green as stock's and never one flat colour.
+    #[test]
+    fn lawns_have_stocks_colour() {
+        let l: Vec<C3> = (0..90_000).map(|k| colour(0, (k % 300) as f32 * 0.9, (k / 300) as f32 * 0.9)).collect();
+        let y = |c: &C3| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let m = [0, 1, 2].map(|i| l.iter().map(|c| c[i]).sum::<f32>() / l.len() as f32);
+        let sd = (l.iter().map(|c| (y(c) - y(&m)).powi(2)).sum::<f32>() / l.len() as f32).sqrt();
+        assert!((0.070..0.100).contains(&y(&m)), "{m:?}");
+        assert!((0.76..0.95).contains(&(m[0] / m[1])), "{m:?}");
+        assert!(sd / y(&m) > 0.18, "{}", sd / y(&m));
     }
 
     #[test]

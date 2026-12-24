@@ -19,12 +19,17 @@ use super::curve::Station;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Skin {
     Paved(Paving),
+    /// a race track's tarmac, dark with rubber
+    Raced,
     /// a paved area where roads meet (texture laid from above)
     Joint(Paving),
     Ground((i32, i32)),
     Kerb,
     Line(LineColour),
     Concrete,
+    /// grit, earth and stalks over a road's edge (a see-through picture):
+    /// true = a race track's, which is swept
+    Edge(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -228,9 +233,55 @@ fn merges<'a>(roads: &'a Roads, p: &Piece) -> Vec<&'a BuiltRoad> {
     v.into_iter().map(|t| &roads.roads[t]).collect()
 }
 
+/// Metres the picture of a frayed edge covers across and along, and how much
+/// of it lies on the road.
+pub const FRAY: [f32; 2] = [1.6, 12.0];
+const FRAY_IN: f32 = 0.4;
+
+/// No road ends in a ruled line: earth, grit and grass lie over its edge.
+fn frayed(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: bool, race: bool) {
+    let on_road = if race { 0.10 } else { FRAY_IN };
+    // (metres from the edge, height over what lies there)
+    let prof: [(f32, f32); 5] = [(-on_road, 0.004), (0.0, 0.012), (0.35, 0.014), (0.8, 0.016), (FRAY[0] - FRAY_IN, 0.02)];
+    let mut along = 0.0f32;
+    for w in edge.windows(2) {
+        let (a, c) = (&w[0], &w[1]);
+        let l = v::flat(a.0, c.0);
+        let (v0, v1) = (along / FRAY[1], (along + l) / FRAY[1]);
+        along += l;
+        // beside kerbs, pavements and other roads there is nothing to fray
+        let soft = |e: &(V3, V3, f32)| e.2 < 0.01 && matches!(land.kind(e.0[0] + e.1[0] * 0.6, e.0[2] + e.1[2] * 0.6), 0 | 1 | 2 | 8);
+        if l < 0.02 || !soft(a) || !soft(c) || land.roads.near(a.0[0] + a.1[0] * 0.5, a.0[2] + a.1[2] * 0.5).iter().any(|n| n.out < 0.3) {
+            continue;
+        }
+        let pt = |e: &(V3, V3, f32), k: usize| -> V3 {
+            let (d, lift) = prof[k];
+            let (x, z) = (e.0[0] + e.1[0] * d, e.0[2] + e.1[2] * d);
+            // (as `strip` lays the ground; the road goes on in its own slope)
+            let y = if d <= 0.0 { e.0[1] + 0.02 * -d } else { v::lerp(e.0[1] - 0.02 * d, land.height(x, z), smooth(0.0, 1.2, d)) };
+            [x, y + lift, z]
+        };
+        let m = v::mul(v::add(a.0, c.0), 0.5);
+        let b = out.at(format!("fray_{name}_{}_{}", (m[0] / terrain::CHUNK).floor() as i32, (m[2] / terrain::CHUNK).floor() as i32), Skin::Edge(race), None, false);
+        for k in 0..prof.len() - 1 {
+            let u = |k: usize| (prof[k].0 + FRAY_IN) / FRAY[0];
+            let q = [(pt(a, k), [u(k), v0]), (pt(a, k + 1), [u(k + 1), v0]), (pt(c, k + 1), [u(k + 1), v1]), (pt(c, k), [u(k), v1])];
+            let i = q.map(|(p, t)| b.vert(p, land.normal(p[0], p[2], 0.5), t));
+            let o = if left { [0, 3, 2, 1] } else { [0, 1, 2, 3] };
+            let n = v::cross(v::sub(q[o[1]].0, q[o[0]].0), v::sub(q[o[2]].0, q[o[0]].0));
+            let o = if n[1] >= 0.0 { o } else { [o[0], o[3], o[2], o[1]] };
+            b.tri(i[o[0]], i[o[1]], i[o[2]]);
+            b.tri(i[o[0]], i[o[2]], i[o[3]]);
+        }
+    }
+}
+
 /// The strip beside an edge: from points on the edge (with the way out) to
 /// the ground, `drop` metres lower at the edge (behind a kerb).
-fn strip(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: bool) {
+fn strip(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: bool, dirt: Option<bool>) {
+    if let Some(race) = dirt {
+        frayed(out, name, land, edge, left, race);
+    }
     // out from the edge: metres, dip under the ground's height
     let prof: [(f32, f32); 7] = [(0.0, 0.0), (0.3, 0.0), (0.8, 0.0), (1.5, 0.0), (2.3, 0.0), (APRON, 0.0), (APRON + 0.7, 0.22)];
     // rows: (edge point, out way, metres the strip starts out)
@@ -312,12 +363,13 @@ pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
                     to = st.len() - 1;
                 }
                 let rows: Vec<_> = st[from..=to].iter().map(|s| row(r, s, n, wide, &into)).collect();
-                let b = out.at(format!("road_{safe}_{pi}_{part}"), Skin::Paved(r.paving), Some(surface_of(r)), false);
+                let b = out.at(format!("road_{safe}_{pi}_{part}"), if r.race && r.paving == Paving::Asphalt { Skin::Raced } else { Skin::Paved(r.paving) }, Some(surface_of(r)), false);
                 sheet(b, &rows);
                 from = to;
                 part += 1;
             }
             // ---- the ground beside it
+            let fray = (r.def.extra.get("roadside").and_then(|x| x.as_str()) != Some("none") && !r.paving.loose()).then_some(r.race || r.pit);
             let raised = |s: &Station| decked(land, ri, s.s) && land.height(s.pos[0], s.pos[2]) < s.pos[1] - deck_from(r);
             for left in [true, false] {
                 let sg = if left { 1.0 } else { -1.0 };
@@ -346,7 +398,7 @@ pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
                             }
                         }
                         if run.len() > 1 {
-                            strip(&mut out, &format!("side_{safe}"), land, &run, left);
+                            strip(&mut out, &format!("side_{safe}"), land, &run, left, fray);
                         }
                         run.clear();
                         continue;
@@ -360,7 +412,7 @@ pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
                     run.push(at(s));
                 }
                 if run.len() > 1 {
-                    strip(&mut out, &format!("side_{safe}"), land, &run, left);
+                    strip(&mut out, &format!("side_{safe}"), land, &run, left, fray);
                 }
             }
             // ---- free ends: the ground closes in
@@ -368,7 +420,7 @@ pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
                 if e == End::Free && !raised(s) {
                     let f = v::mul(v::norm([s.fwd[0], 0.0, s.fwd[2]]), sg);
                     let row: Vec<(V3, V3, f32)> = across(s.half).iter().map(|u| (surface(s, *u, r.race), f, 0.0)).collect();
-                    strip(&mut out, &format!("end_{safe}"), land, &row, sg < 0.0);
+                    strip(&mut out, &format!("end_{safe}"), land, &row, sg < 0.0, None);
                 }
             }
             deck(&mut out, ri, r, &safe, &st, land);
@@ -618,7 +670,7 @@ fn joint(out: &mut Out, roads: &Roads, ji: usize, j: &Joint, land: &Land) {
     }
     for c in &j.corners {
         let run: Vec<(V3, V3, f32)> = c.iter().map(|(p, o)| (*p, *o, 0.0)).collect();
-        strip(out, &format!("corner_{ji}"), land, &run, true);
+        strip(out, &format!("corner_{ji}"), land, &run, true, Some(false));
     }
     // ---- where to give way
     if j.kind == "plain" || j.arms.iter().any(|a| { let r = &roads.roads[a.road]; r.pit || r.race || r.paving.loose() }) {
@@ -805,6 +857,35 @@ mod tests {
         for i in 0..400 {
             let x = -40.0 + i as f32 * 0.25;
             assert!(g.below(x, 50.0, 3.0).is_some(), "hole at {x}");
+        }
+    }
+
+    /// The frayed edge is a picture only: it lies just over the road and the
+    /// ground, no car feels it, and a paved verge has none.
+    #[test]
+    fn edges_fray_where_the_ground_is_soft() {
+        let make = |edge: &str, look: Option<&str>| {
+            let mut a = road("a", &[[0.0, 0.5, -120.0], [6.0, 0.5, 0.0], [0.0, 1.5, 120.0]], 8.0);
+            (a.edge_left, a.edge_right) = (edge.into(), edge.into());
+            if let Some(l) = look { a.extra.insert("roadside".into(), l.into()); }
+            Project { roads: vec![a], ..Default::default() }
+        };
+        for (edge, look, there) in [("grass", None, true), ("dirt", None, true), ("concrete", None, false), ("grass", Some("none"), false)] {
+            let p = make(edge, look);
+            let r = roads::build(&p);
+            let ix = Index::new(&r, 80.0);
+            let land = Land::new(Ground::flat(320.0, 8.0, 0.0), &ix);
+            let parts = build(&r, &land);
+            let fray: Vec<&Part> = parts.iter().filter(|p| matches!(p.skin, Skin::Edge(_))).collect();
+            assert_eq!(!fray.is_empty(), there, "{edge} {look:?}");
+            for x in fray {
+                assert!(x.surface.is_none() && !x.cast && faces_up(x));
+                for q in &x.buf.pos {
+                    let n = &land.roads.near(q[0], q[2])[0];
+                    let under = if n.out < 0.0 { let s = r.roads[0].at(n.s); surface(&s, n.u, false)[1] } else { land.height(q[0], q[2]) };
+                    assert!((-0.02..0.09).contains(&(q[1] - under)), "{q:?} over {under}, {} m out", n.out);
+                }
+            }
         }
     }
 

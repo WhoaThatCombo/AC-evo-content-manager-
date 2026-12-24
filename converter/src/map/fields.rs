@@ -92,9 +92,9 @@ impl Field {
         let t = 1.0 + 0.13 * big + 0.07 * small;
         let soil = scale(rgb(0x6b5740), 1.0 + 0.12 * big + 0.1 * small);
         match self.crop {
-            Crop::Wheat => mix(scale(rgb(0x94814b), t * (0.96 + 0.04 * row(3.0))), scale(rgb(0x6d5c38), t), 0.75 * lane),
-            Crop::Barley => mix(scale(rgb(0x767b4a), t * (0.96 + 0.04 * row(3.0))), scale(rgb(0x55552f), t), 0.75 * lane),
-            Crop::Maize => mix(scale(rgb(0x46592a), t), scale(rgb(0x35401f), t), 0.6 * row(2.4)),
+            Crop::Wheat => mix(scale(rgb(0x87764a), t * (0.96 + 0.04 * row(3.0))), scale(rgb(0x6d5c38), t), 0.75 * lane),
+            Crop::Barley => mix(scale(rgb(0x646841), t * (0.96 + 0.04 * row(3.0))), scale(rgb(0x55552f), t), 0.75 * lane),
+            Crop::Maize => mix(scale(rgb(0x3a4a25), t), scale(rgb(0x2b341a), t), 0.6 * row(2.4)),
             Crop::Rape => mix(scale(rgb(0x9c9234), t), scale(rgb(0x5f6a2c), t), (0.18 + 0.6 * lane + 0.25 * big).clamp(0.0, 0.9)),
             Crop::Plough => scale(soil, 0.80 + 0.28 * row(2.6)),
             Crop::Potatoes => mix(soil, scale(rgb(0x46582c), t), smooth(0.35, 0.65, row(2.4) + 0.12 * small)),
@@ -102,7 +102,7 @@ impl Field {
             Crop::Meadow => {
                 // mown in strips, up and down
                 let up = smooth(-0.12, 0.12, (w / 12.0 * std::f32::consts::TAU).sin());
-                scale(mix(rgb(0x55673a), rgb(0x647544), up), t)
+                scale(mix(rgb(0x46562d), rgb(0x546638), up), t)
             }
         }
     }

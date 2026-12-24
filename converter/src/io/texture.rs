@@ -547,6 +547,13 @@ fn paged_cached(img: &Image, fmt: Fmt, srgb: bool, key: u64) -> Paged {
 }
 
 /// Full chain: mips down to 1x1, encode, tile into pages, header.
+/// One without smaller versions of itself, as the game's map tiles are (each
+/// further level would take 64 KB at least).
+pub fn encode_flat(img: &Image, fmt: Fmt, source_name: &str) -> Encoded {
+    let p = paged_to(img, fmt, false, 1);
+    Encoded { header: header(img, fmt, source_name, &p), mips: p.out }
+}
+
 pub fn encode(img: &Image, fmt: Fmt, srgb: bool, source_name: &str) -> Encoded {
     let p = paged_cached(img, fmt, srgb, cache_key(img, fmt, srgb));
     Encoded { header: header(img, fmt, source_name, &p), mips: p.out }
@@ -584,9 +591,13 @@ pub fn encode_batch(items: &[(&Image, Fmt, bool, &str)]) -> Vec<Encoded> {
 }
 
 fn paged(img: &Image, fmt: Fmt, srgb: bool) -> Paged {
+    paged_to(img, fmt, srgb, usize::MAX)
+}
+
+fn paged_to(img: &Image, fmt: Fmt, srgb: bool, most: usize) -> Paged {
     let mut levels = vec![img.clone()];
     // raw masks (function / LED masks, fB) carry a single level
-    while (fmt.block() || fmt == Fmt::Ui) && (levels.last().unwrap().w > 1 || levels.last().unwrap().h > 1) {
+    while levels.len() < most && (fmt.block() || fmt == Fmt::Ui) && (levels.last().unwrap().w > 1 || levels.last().unwrap().h > 1) {
         let n = half(levels.last().unwrap(), srgb);
         levels.push(n);
     }

@@ -2,6 +2,9 @@
 //! falls away, reflector posts, boards and warnings at tight bends,
 //! kilometre posts; and the wires between power poles.
 //!
+//! Bushes stand in the meadows behind them (`thickets`), along every country
+//! road.
+//!
 //! Roads with marked lanes for 55 km/h and more get it, unless their edge is
 //! a pavement or the road says `"roadside": "none"`.
 
@@ -151,6 +154,62 @@ pub fn add(p: &Project, rs: &Roads, land: &Land, puts: &mut Vec<Put>, shapes: &m
         }
     }
     puts.len() - first
+}
+
+/// Thickets in the meadows along country roads, long gaps between them.
+/// None along race tracks, in fields, close to buildings, places and other
+/// things; nobody bumps into them.
+pub fn thickets(rs: &Roads, land: &Land, puts: &mut Vec<Put>, shapes: &mut Shapes, store: &mut Store, g: &Ground) -> usize {
+    const MOST: usize = 2500;
+    if ["bush", "bush_big", "tree_small"].iter().any(|k| shapes.get(k, store).is_none()) {
+        return 0;
+    }
+    // what stands already, by squares of 16 m
+    let sq = |x: f32| (x / 16.0).floor() as i32;
+    let mut there: std::collections::BTreeMap<(i32, i32), Vec<[f32; 2]>> = Default::default();
+    for p in puts.iter() {
+        there.entry((sq(p.pos[0]), sq(p.pos[2]))).or_default().push([p.pos[0], p.pos[2]]);
+    }
+    let mut out: Vec<Put> = Vec::new();
+    for (ri, r) in rs.roads.iter().enumerate() {
+        if r.race || r.pit || r.def.shape_terrain == Some(0.0) || r.def.extra.get("roadside").and_then(|x| x.as_str()) == Some("none") {
+            continue;
+        }
+        let mut rng = v::Rng::new(crate::ids::fnv1a64(&r.id) ^ 0xb5);
+        for left in [true, false] {
+            let mut s = 6.0;
+            while s < r.length - 6.0 {
+                let (d, roll, pick, yaw, size) = (6.0 + 34.0 * rng.f().powf(1.6), rng.f(), rng.f(), rng.range(0.0, 360.0), rng.range(0.7, 1.15));
+                let at = s;
+                s += 2.2;
+                let q = beside(r, at, left, d);
+                let thick = v::smooth(0.12, 0.45, v::noise(q[0] / 38.0, q[2] / 38.0, 651) + 0.35 * v::noise(q[0] / 9.0, q[2] / 9.0, 652));
+                if roll > 0.8 * thick || !matches!(land.kind(q[0], q[2]), 0 | 1) || land.field_at(q[0], q[2]).is_some() || land.pads.out(q[0], q[2]) < 12.0 {
+                    continue;
+                }
+                if land.on_deck(ri, at).is_some() || land.in_bore(ri, at).is_some() || land.roads.near(q[0], q[2]).iter().any(|n| n.out < 5.0) {
+                    continue;
+                }
+                let near = (-1..=1).any(|i| (-1..=1).any(|j| there.get(&(sq(q[0]) + i, sq(q[2]) + j)).map_or(false, |l| l.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[2]) < 5.0))));
+                let Some(h) = g.below(q[0], land.height(q[0], q[2]) + 1.5, q[2]).filter(|h| !h.drivable && h.normal[1] > 0.8) else { continue };
+                if near {
+                    continue;
+                }
+                let kind = if pick < 0.6 { "bush" } else if pick < 0.93 { "bush_big" } else { "tree_small" };
+                let mut t = Put::new(kind, [q[0], h.y - 0.05, q[2]], yaw);
+                t.scale = [size, size * 0.95, size];
+                t.solid = false;
+                out.push(t);
+            }
+        }
+    }
+    if out.len() > MOST {
+        let step = out.len() as f32 / MOST as f32;
+        out = (0..MOST).map(|k| out[(k as f32 * step) as usize].clone()).collect();
+    }
+    let n = out.len();
+    puts.extend(out);
+    n
 }
 
 /// `d` metres outside the edge at `s`.

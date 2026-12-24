@@ -16,12 +16,15 @@ pub fn make(name: &str) -> Option<Canvas> {
         "det_asphalt" => det_asphalt(),
         "road_asphalt" => road(false),
         "road_old_asphalt" => road(true),
+        "road_race" => raced(),
         "road_concrete" => road_concrete(),
         "road_loose" => road_loose(),
         "road_cobbles" => cobbles(),
         "kerb" => kerb(),
         "paint_line" => paint_line(),
         "tyre_marks" => tyre_marks(),
+        "edge_frayed" => edge(false),
+        "edge_swept" => edge(true),
         "concrete" => concrete(),
         "plaster" => plaster(),
         "brick" => brick(),
@@ -46,8 +49,8 @@ pub fn make(name: &str) -> Option<Canvas> {
     })
 }
 
-pub const ALL: [&str; 30] = [
-    "det_grass", "det_soil", "det_rock", "det_asphalt", "road_asphalt", "road_old_asphalt", "road_concrete", "road_loose", "road_cobbles", "kerb", "paint_line",
+pub const ALL: [&str; 33] = [
+    "road_race", "edge_frayed", "edge_swept", "det_grass", "det_soil", "det_rock", "det_asphalt", "road_asphalt", "road_old_asphalt", "road_concrete", "road_loose", "road_cobbles", "kerb", "paint_line",
     "concrete", "plaster", "brick", "roof_tiles", "metal_sheet", "metal_plain", "wood", "tyres", "chain_link", "bark", "leaves_broad", "leaves_oak", "leaves_needle",
     "leaves_bush", "stone", "facade", "water", "signs", "boards",
 ];
@@ -215,7 +218,7 @@ fn crack(c: &mut Canvas, r: &mut Rng, p: [f32; 2], a: f32, len: f32, half: f32, 
 /// The stones come from `det_asphalt`; this has what is larger.
 fn road(old: bool) -> Canvas {
     let size = [8.0, 32.0];
-    let base = if old { rgb(0x5c5b58) } else { rgb(0x46474a) };
+    let base = if old { rgb(0x5c5a55) } else { rgb(0x484744) };
     let mut c = Canvas::new(1024, 4096, size).fill(|u, v| {
         let big = tfbm(u, v, [2, 8], 4, 51);
         let mid = tfbm(u, v, [12, 48], 4, 52);
@@ -291,6 +294,42 @@ fn road(old: bool) -> Canvas {
             });
         }
     }
+    c
+}
+
+/// A race track's tarmac: no lanes, few repairs; streaks and long patches of
+/// rubber where cars run, grey and dusty at the sides. u across 8 m, v along
+/// 32 m.
+fn raced() -> Canvas {
+    let size = [8.0, 32.0];
+    let base = rgb(0x55534f);
+    let mut c = Canvas::new(1024, 4096, size).fill(|u, v| {
+        let big = tfbm(u, v, [2, 6], 4, 151);
+        let mid = tfbm(u, v, [10, 24], 4, 152);
+        // long streaks, some fine, some a tyre wide
+        let fine = tfbm(u, v, [90, 3], 3, 153);
+        let tyre = tfbm(u, v, [22, 2], 3, 154);
+        // most of it off the sides
+        let run = smooth(0.04, 0.24, u + 0.05 * big) * smooth(0.96, 0.76, u + 0.05 * big);
+        let band = tfbm(u, v, [5, 3], 3, 155);
+        let rubber = (run * (0.34 + 0.55 * tyre + 0.40 * band + 0.22 * fine)).clamp(0.0, 0.85);
+        let col = scale(base, 1.0 + 0.12 * big + 0.09 * mid + 0.05 * fine);
+        let col = mix(col, rgb(0x1f1f1f), rubber);
+        let edge = (u.min(1.0 - u) * 8.0 + 0.25 * tfbm(u, v, [4, 60], 4, 156)).max(0.0);
+        let dust = (1.0 - smooth(0.05, 1.1, edge)) * (0.55 + 0.45 * tfbm(u, v, [8, 90], 3, 157));
+        (mix(col, rgb(0x857b69), 0.38 * dust), 0.0015 * big, (0.88 - 0.10 * rubber + 0.04 * dust).min(1.0), 1.0)
+    });
+    let mut r = Rng::new(158);
+    let seam: Vec<[f32; 2]> = (0..=80).map(|i| [4.0 + 0.03 * tnoise(i as f32 * 0.4, 0.5, 32, 4, 9), i as f32 * 0.4]).collect();
+    c.groove(&seam, 0.008, 0.004, scale(base, 0.42), 0.45);
+    for _ in 0..3 {
+        let p = [r.range(0.6, 7.4), r.range(0.0, 32.0)];
+        let len = r.range(1.0, 4.0);
+        crack(&mut c, &mut r, p, std::f32::consts::FRAC_PI_2, len, 0.003, scale(base, 0.42), 1);
+    }
+    // (the stones' relief is det_asphalt's; six megabytes for this one's
+    // seam are not worth it)
+    c.hgt.fill(0.0);
     c
 }
 
@@ -414,6 +453,53 @@ fn tyre_marks() -> Canvas {
         let side = smooth(0.0, 0.42, u.min(1.0 - u));
         (scale(rgb(0x191919), 0.8 + 0.4 * streak), 0.0, 0.62, side * (0.12 + 0.42 * streak * along))
     })
+}
+
+/// What lies over a road's edge: u from 0.4 m on the road to 1.2 m beside
+/// it, v along (roadmesh::FRAY). `swept`: a race track's, only a line of
+/// earth at the edge and thin grass behind it.
+fn edge(swept: bool) -> Canvas {
+    let size = super::roadmesh::FRAY;
+    let mut c = Canvas::new(512, 2048, size).fill(|u, v| {
+        let d = u * size[0] - 0.4;
+        let n = tfbm(u, v, [2, 16], 5, 141);
+        let fine = tfbm(u, v, [14, 110], 4, 142);
+        let long = tfbm(0.5, v, [1, 5], 3, 143);
+        // earth runs out ragged to both sides
+        let (inn, outer) = if swept { (0.03, 0.50 + 0.22 * long) } else { (0.10 + 0.09 * long, 0.55 + 0.25 * long) };
+        let e = d + 0.16 * n + 0.10 * fine;
+        let body = smooth(-inn - 0.10, -inn + 0.05, e) * (1.0 - smooth(outer - 0.18, outer + 0.32, e + 0.12 * n));
+        // grit thrown on the tarmac
+        let grit = if swept { 0.0 } else { smooth(0.18, 0.55, fine + 0.35 * n) * smooth(-0.4, -0.05, d) * (1.0 - smooth(0.0, 0.3, d)) };
+        // grass grows in from outside
+        let grass = smooth(0.0, 0.4, fine + 0.8 * n) * smooth(0.0, 0.3, d);
+        let earth = mix(rgb(0x514637), rgb(0x7f745f), (0.5 + 0.8 * fine).clamp(0.0, 1.0));
+        // most of it dry
+        let col = mix(earth, mix(rgb(0x3b4424), rgb(0x857b55), (0.55 + 1.0 * fine + 0.5 * n).clamp(0.0, 1.0)), 0.75 * grass);
+        // the very edge of the tarmac lies in its own shade
+        let crack = (-((d + 0.02 * n) / 0.035).powi(2)).exp();
+        let a = body.max(0.75 * grit).max(0.6 * crack) * smooth(0.0, 0.06, u) * smooth(1.0, 0.86, u);
+        (scale(col, 1.0 - 0.5 * crack), 0.0, 0.95, 0.92 * a)
+    });
+    // single stones
+    let mut r = Rng::new(if swept { 144 } else { 145 });
+    for k in 0..if swept { 1500u32 } else { 2600 } {
+        let p = [0.4 + if swept { r.range(0.0, 0.55) } else { r.range(-0.25, 0.75) }, r.f() * size[1]];
+        let rad = 0.005 + 0.012 * r.f().powf(3.0);
+        let t = r.range(0.6, 1.4);
+        let (sx, sy) = (c.w as f32 / size[0], c.h as f32 / size[1]);
+        for j in ((p[1] - rad) * sy).floor() as i64..=((p[1] + rad) * sy) as i64 {
+            for i in ((p[0] - rad) * sx).floor() as i64..=((p[0] + rad) * sx) as i64 {
+                let q = [(i as f32 + 0.5) / sx - p[0], (j as f32 + 0.5) / sy - p[1]];
+                if q[0].hypot(q[1]) < rad && i > 1 && (i as usize) < c.w - 2 {
+                    let o = j.rem_euclid(c.h as i64) as usize * c.w + i as usize;
+                    c.col[o] = scale(rgb([0x6e695f, 0x625b4c, 0x7c766b][k as usize % 3]), t);
+                    c.alpha[o] = c.alpha[o].max(0.9);
+                }
+            }
+        }
+    }
+    c
 }
 
 fn concrete() -> Canvas {

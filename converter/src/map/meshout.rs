@@ -282,6 +282,13 @@ pub struct Flags {
 }
 
 /// The bytes of a `.mesh` and its bounds; None when nothing is in it.
+/// A number to the nearest 1/`per`: what lies below (a quarter of a
+/// millimetre, a twentieth of a degree) nobody sees or feels, and digits of
+/// chance are what does not pack.
+fn fine(x: f32, per: f32) -> f32 {
+    (x * per).round() / per
+}
+
 pub fn encode(name: &str, levels: &[Level], f: Flags) -> Option<(Vec<u8>, V3, V3)> {
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     let mut top = Msg::default();
@@ -316,10 +323,10 @@ pub fn encode(name: &str, levels: &[Level], f: Flags) -> Option<(Vec<u8>, V3, V3
             batch.set_str(4, mat);
             body.push(4, Val::Msg(batch));
             let base = (pos.len() / 3) as u32;
-            pos.extend(b.pos.iter().flatten());
-            nrm.extend(b.nrm.iter().flat_map(|n| if n.iter().all(|x| x.is_finite()) && v::len(*n) > 0.5 { v::norm(*n) } else { [0.0, 1.0, 0.0] }));
-            uv.extend(b.uv.iter().flatten());
-            tan.extend(tangents(b));
+            pos.extend(b.pos.iter().flatten().map(|x| fine(*x, 2048.0)));
+            nrm.extend(b.nrm.iter().flat_map(|n| if n.iter().all(|x| x.is_finite()) && v::len(*n) > 0.5 { v::norm(*n) } else { [0.0, 1.0, 0.0] }).map(|x| fine(x, 1024.0)));
+            uv.extend(b.uv.iter().flatten().map(|x| fine(*x, 16384.0)));
+            tan.extend(tangents(b).into_iter().map(|x| fine(x, 512.0)));
             // (the leaves' shader multiplies it by 505, others by 255)
             ao.extend((0..b.pos.len()).map(|i| b.ao.get(i).copied().unwrap_or(1.0)));
             idx.extend(b.idx.iter().map(|i| i + base));

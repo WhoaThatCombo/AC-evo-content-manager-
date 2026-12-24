@@ -120,7 +120,7 @@ pub fn write(out: &Path, id: &str, ways: &[Way], area: ([f32; 2], [f32; 2]), lan
         let px = if z < 3 { PX } else { PX / 2 };
         let mut n = 0;
         let mut put = |kind: &str, img: &Image, fmt: Fmt| -> Result<()> {
-            let e = texture::encode(img, fmt, true, &format!("{kind}_{z}_{a}_{b}.png"));
+            let e = texture::encode_flat(img, fmt, &format!("{kind}_{z}_{a}_{b}.png"));
             let f = format!("generated\\chart\\{kind}_{z}_{a}_{b}");
             write_file(out, &format!("{f}.texture"), &e.header)?;
             write_file(out, &format!("{f}.texturemips"), &e.mips)?;

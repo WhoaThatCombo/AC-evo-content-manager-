@@ -360,6 +360,10 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     if n > 0 {
         report.push(format!("{n} rails, posts and signs along the country roads"));
     }
+    let n = roadside::thickets(&rs, &land, &mut puts, &mut shapes, &mut store, &g);
+    if n > 0 {
+        report.push(format!("{n} bushes along the country roads"));
+    }
     if shapes.get("traffic_light", &mut store).is_some() {
         street::lights(&rs, &land, &mut puts);
     }
@@ -533,7 +537,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
             let r = if s.plant { 0.25 } else { (s.hi[0] - s.lo[0]).min(s.hi[2] - s.lo[2]) * 0.5 };
             (r > 0.2).then_some(([q.pos[0], q.pos[2]], r.min(14.0)))
         }).collect();
-        let n = cover::grow(&land, &cat, &g, &keep, if quick { 0.3 } else { 1.0 }, &mut b);
+        let n = cover::grow(&land, &cat, pk, &g, &keep, if quick { 0.3 } else { 1.0 }, &mut b);
         report.push(format!("{n} tufts of grass"));
     }
 
@@ -748,6 +752,10 @@ fn skin(s: &Skin, store: &mut Store) -> String {
     match s {
         Skin::Paved(p) => paved(p, false, store),
         Skin::Joint(p) => paved(p, true, store),
+        Skin::Raced => {
+            let pic = store.own_picture("road_race");
+            store.layered("asphalt_race", &pic, one, [asphalt, None, None], "", 0.84)
+        }
         Skin::Kerb => {
             let pic = store.own_picture("kerb");
             store.layered("kerb", &pic, one, [None; 3], "", 0.65)
@@ -759,6 +767,10 @@ fn skin(s: &Skin, store: &mut Store) -> String {
             store.decal(n, &pic, t, 0.6)
         }
         Skin::Concrete => store.own("concrete"),
+        Skin::Edge(race) => {
+            let pic = store.own_picture(if *race { "edge_swept" } else { "edge_frayed" });
+            store.decal(if *race { "edge_swept" } else { "edge_frayed" }, &pic, one, 0.95)
+        }
         Skin::Ground(_) => String::new(),
     }
 }

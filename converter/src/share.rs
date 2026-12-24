@@ -263,6 +263,13 @@ fn xz(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn xz_at(data: &[u8], preset: u32) -> Result<Vec<u8>> {
+    xz_for(data, preset, false)
+}
+
+/// `blocks`: 16-byte texture blocks - what a byte is like goes by its place
+/// in the block, not by the byte before it (4..5 % smaller). The stream says
+/// so itself: every version reads it.
+fn xz_for(data: &[u8], preset: u32, blocks: bool) -> Result<Vec<u8>> {
     // the preset's dictionary, but no bigger than the input: the encoder
     // needs ~10x its dictionary in memory (674 MB at preset 9), so a 16 MB
     // segment would otherwise cost as much as a 96 MB one - per thread. The
@@ -273,6 +280,9 @@ fn xz_at(data: &[u8], preset: u32) -> Result<Vec<u8>> {
     // liblzma's preset dictionaries (xz(1) "-0" .. "-9")
     let preset_dict: u32 = [256 << 10, 1 << 20, 2 << 20, 4 << 20, 4 << 20, 8 << 20, 8 << 20, 16 << 20, 32 << 20, 64 << 20][(preset & 0x1f).min(9) as usize];
     o.dict_size(want.min(preset_dict));
+    if blocks {
+        o.literal_context_bits(0).literal_position_bits(4).position_bits(4);
+    }
     let mut f = Filters::new();
     f.lzma2(&o);
     let s = Stream::new_stream_encoder(&f, Check::Crc64)?;
@@ -311,8 +321,13 @@ impl Codec {
     }
 
     pub fn compress(&self, data: &[u8]) -> Result<Vec<u8>> {
+        self.compress_group(data, "")
+    }
+
+    /// `group`: [`group_of`] the files in it.
+    pub fn compress_group(&self, data: &[u8], group: &str) -> Result<Vec<u8>> {
         match *self {
-            Codec::Xz(p) => xz_at(data, p),
+            Codec::Xz(p) => xz_for(data, p, group == "tex"),
             Codec::Zstd(level) => {
                 use std::io::Write as _;
                 let mut e = zstd::stream::Encoder::new(Vec::with_capacity(data.len() / 4), level)?;
@@ -637,7 +652,7 @@ pub fn pack(src: &Path, out: &Path, game: Option<&Path>) -> Result<PackReport> {
     let (ts, _) = seg_of("misc", table_at);
     let (gs, _) = seg_of("misc", gaps_at);
     let packed: Vec<Vec<u8>> = pl.install(|| {
-        segs.par_iter().map(|(_, g, a, e)| cod.compress(&streams[*g][*a..*e])).collect::<Result<Vec<_>>>()
+        segs.par_iter().map(|(_, g, a, e)| cod.compress_group(&streams[*g][*a..*e], g)).collect::<Result<Vec<_>>>()
     })?;
     if timing {
         eprintln!("timing: compress {:.2} s ({} segments)", t.elapsed().as_secs_f64(), segs.len());

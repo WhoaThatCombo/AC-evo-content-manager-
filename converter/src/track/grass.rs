@@ -586,7 +586,7 @@ pub fn build(inp: &Inputs) -> Carpet {
                 let fp = [f[0] - dot * n[0], f[1] - dot * n[1], f[2] - dot * n[2]];
                 let rot = super::scene::euler_of(fp, n);
                 let sp = if pick_b { b.unwrap_or(a) } else { a };
-                v.push((sp, Inst { pos: [x, h.y - 0.02, z], rot, scale: [s, sy, s] }, dd));
+                v.push((sp, super::vegetation::tuft([x, h.y - 0.02, z], rot, [s, sy, s]), dd));
             }
         }
         v

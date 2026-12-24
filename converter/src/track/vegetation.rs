@@ -1094,6 +1094,14 @@ pub struct Inst {
     pub scale: [f32; 3],
 }
 
+/// A tuft of grass, to 1.6 cm, a degree and 1.6 %: nobody sees what lies
+/// below, and its 36 bytes pack into 8 instead of 25 (a fifth of a small map's
+/// package were such digits).
+pub fn tuft(pos: [f32; 3], rot: [f32; 3], scale: [f32; 3]) -> Inst {
+    let r = |v: f32| (v * 64.0).round() / 64.0;
+    Inst { pos: pos.map(r), rot: rot.map(f32::round), scale: scale.map(|v| r(v).max(1.0 / 64.0)) }
+}
+
 /// An ISMesh entity over `inst` (world positions; entity at the origin).
 /// `margin` widens the xz box (the mesh's own half width).
 pub fn ismesh(name: &str, mesh: &str, inst: &[Inst], cull: f32, margin: f32) -> Entity {

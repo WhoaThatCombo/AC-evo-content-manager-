@@ -516,7 +516,8 @@ pub fn build(g: &Ground, kinds: &[Kind], lines: &[&Line], frame: &Frame) -> (Pre
             cells[2 * k] = rubber;
             cells[2 * k + 1] = grip;
         }
-        p.tiles.push(Tile { id, cells, heights: b.h });
+        // (to 4 mm: the digits below do not pack)
+        p.tiles.push(Tile { id, cells, heights: b.h.iter().map(|h| if *h == EMPTY_HEIGHT { *h } else { (h * 256.0).round() / 256.0 }).collect() });
     }
     road_grip.sort();
     if !road_grip.is_empty() {
