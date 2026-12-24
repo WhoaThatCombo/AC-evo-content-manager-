@@ -416,6 +416,19 @@ fn check_session(ev: &Value, mode: &str) -> Result<(), String> {
     }
 }
 
+/// `now` is "Name/Layout" of the game's page.
+fn same_track(want: &str, now: &str) -> bool {
+    let name = now.rsplit_once('/').map_or(now, |x| x.0);
+    name.trim().to_lowercase() == want.trim().to_lowercase()
+}
+
+fn no_such_track(pick: &Map<String, Value>) -> String {
+    match s_or(get(pick, "custom_track")).trim() {
+        "" => "that track is not in the list - pick one again".into(),
+        n => format!("{n} is not in the game (yet) - is it still being built, or was it removed?"),
+    }
+}
+
 fn event(pick: &Map<String, Value>) -> Option<Value> {
     let tracks = content::tracks().get("tracks").and_then(|t| t.as_array()).cloned().unwrap_or_default();
     let name = s_or(get(pick, "custom_track")).trim().to_string();
@@ -426,6 +439,9 @@ fn event(pick: &Map<String, Value>) -> Option<Value> {
         }) {
             return Some(hit.clone());
         }
+        // ⚠ never another track instead: a map that is not built yet started
+        // the last one
+        return None;
     }
     let idx = int0(get(pick, "track_index"));
     tracks.into_iter().find(|t| t.get("index").and_then(py_int) == Some(idx) && t.get("index").map(|v| v.is_number()).unwrap_or(false))
@@ -502,7 +518,7 @@ pub fn write_gamemode_into(root: &Path, pick: &Map<String, Value>, check_game: b
         return json!({"ok": false, "error": "close the game first — it reads these saves at boot and overwrites them on exit"});
     }
     let Some(ev) = event(pick) else {
-        return json!({"ok": false, "error": "that track index is not in the list"});
+        return json!({"ok": false, "error": no_such_track(pick)});
     };
     let mode = mode_name(pick);
     if let Err(e) = check_session(&ev, &mode) {
@@ -1614,7 +1630,7 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         // the saves are for the next start: the page is told instead
         let mode = mode_name(pick);
         match event(pick).map(|ev| check_session(&ev, &mode).map(|_| session_for_mode(&ev, &mode))) {
-            None => json!({"ok": false, "error": "that track index is not in the list"}),
+            None => json!({"ok": false, "error": no_such_track(pick)}),
             Some(Err(e)) => json!({"ok": false, "error": e}),
             Some(Ok(ev)) => json!({"ok": true, "mode": mode, "track": ev["track"], "layout": ev["layout"], "car_model": car_model(&s_or(get(pick, "car")))}),
         }
@@ -1936,6 +1952,12 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
     let track_now = gameui::selected_track(10.0);
     if track_now.is_empty() {
         return Ok(json!({"ok": false, "error": "Single Player still has no track selected after asking the game to set it, so Start was not pressed (it would crash the game). Pick the track in-game and press Drive again."}));
+    }
+    // (another one than asked for: the game does not know this track)
+    if let Some(want) = event(pick).map(|e| s_or(e.get("track"))).filter(|w| !w.is_empty()) {
+        if !same_track(&want, &track_now) {
+            return Ok(json!({"ok": false, "error": format!("the game does not have {want} in its list (it chose {track_now} instead), so Start was not pressed. Close the game once, then press Drive again.")}));
+        }
     }
     logs::info(format!("drive track confirmed: {track_now}"));
     set(json!({"phase": "starting_session", "hint": "starting the session"}));
@@ -2529,6 +2551,13 @@ mod tests {
         assert!(!log_says_connected(garage));
         assert!(log_says_connected(&format!("{garage}{real}{garage}")));
         assert!(!log_says_connected(""));
+    }
+
+    #[test]
+    fn another_track_is_not_the_one_asked_for() {
+        assert!(same_track("Imola", "Imola/GP"));
+        assert!(same_track("Circuit de Spa Francorchamps", "circuit de spa francorchamps/GP"));
+        assert!(!same_track("Night Lot", "EK Usui Circuit IDAS Downhill/Full"));
     }
 
     #[test]

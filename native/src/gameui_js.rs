@@ -439,9 +439,10 @@ pub const SET_TRACK: &str = r###"
           norm(t.layout) === norm(want.layout)) { item = t; break; }
     }
     if (!item) {
+      // (the event alone is not enough: "Full Time Attack" is on many tracks)
       for (var j = 0; j < list.length; j++) {
         var u = list[j] || {};
-        if (norm(u.event_name) && norm(u.event_name) === norm(want.event_name)) {
+        if (norm(u.name) === norm(want.name) && norm(u.event_name) === norm(want.event_name)) {
           item = u; break;
         }
       }
