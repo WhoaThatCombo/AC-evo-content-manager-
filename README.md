@@ -4,7 +4,7 @@ ACECM is a desktop manager for [Assetto Corsa EVO](https://store.steampowered.co
 
 Runs on Windows 10/11 with Edge WebView2 (included with Windows 11). The
 latest version is on the [Releases](https://github.com/WhoaThatCombo/AC-evo-content-manager-/releases/latest)
-page. Linux is on an older build for now - see [Linux](#linux).
+page. There is no Linux download at the moment - see [Linux](#linux).
 
 ## What it is
 
@@ -28,95 +28,18 @@ downloaded. ACECM updates itself from inside the app; every update is checked
 against a signature made with the project's release key before it is
 installed.
 
-Settings, server profiles, logs, and thumbnails live in `%LOCALAPPDATA%\ACECM`
-(`~/.local/share/ACECM` on Linux). Override the data folder with the
-`ACECM_DATA` environment variable if you need a clean profile.
+Settings, server profiles, logs, and thumbnails live in `%LOCALAPPDATA%\ACECM`.
+Override the data folder with the `ACECM_DATA` environment variable if you need
+a clean profile.
 
 ### Linux
 
-> **Linux is paused for now.** Windows moved to a rewritten native app in
-> 1.0.22. The Linux build is still the older Python app, last released as
-> [1.0.21](https://github.com/WhoaThatCombo/AC-evo-content-manager-/releases/tag/v1.0.21),
-> and does not have the fixes since. Everything below describes that build.
+There is no Linux version to download right now. ACECM became a new native
+Windows app in 1.0.22, and that app has not been ported to Linux. The last
+Linux build, 1.0.21, was the older Python app and is no longer offered.
 
-Download **ACECM** (no extension) from the 1.0.21 release, make it executable,
-run it. It is one self-contained file — no Python, no pip, nothing to install.
-
-```
-chmod +x ACECM
-./ACECM
-```
-
-To get it in your app launcher, put it on your PATH and add a desktop entry:
-
-```
-mkdir -p ~/.local/bin ~/.local/share/applications
-mv ACECM ~/.local/bin/ && chmod +x ~/.local/bin/ACECM
-cat > ~/.local/share/applications/ACECM.desktop <<EOF
-[Desktop Entry]
-Type=Application
-Name=AC EVO Content Manager
-Exec=$HOME/.local/bin/ACECM
-Terminal=false
-Categories=Game;Utility;
-EOF
-```
-
-Settings and profiles live in `~/.local/share/ACECM`.
-
-#### Two things to set up once
-
-**1. The game needs a launch option.** In Steam, right-click Assetto Corsa EVO
-→ Properties → Launch Options:
-
-```
-VKD3D_CONFIG=force_raw_va_cbv %command%
-```
-
-Without it the client dies at renderer init with `Failed to create command
-signature` — vkd3d-proton cannot build a command signature that updates a root
-descriptor unless root CBVs are raw VAs. ACECM sets this itself when it
-launches the game, but Steam launches need it too.
-
-**2. The lobby proxy needs port 448, which Linux reserves for root.** The game
-connects there, so it cannot be moved:
-
-```
-sudo sysctl -w net.ipv4.ip_unprivileged_port_start=448
-echo 'net.ipv4.ip_unprivileged_port_start=448' | sudo tee /etc/sysctl.d/50-acecm.conf
-```
-
-Everything except the lobby (Drive, Content, servers, thumbnails) works
-without it.
-
-#### How it runs the game
-
-The game and the dedicated server are Windows binaries. ACECM runs them
-through the **Proton prefix Steam already uses for AC EVO**, so launch the game
-from Steam once before first use — that is what creates the prefix. The 3D car
-viewer (`evoview.exe`) goes through the same prefix.
-
-#### Window
-
-ACECM uses a native window when the desktop can provide one:
-
-1. A WebKitGTK window, hosted by your system Python. Needs `python3-gobject`
-   and `webkit2gtk4.1`, which most desktops already have.
-2. A Chromium-family browser in `--app` mode.
-3. Otherwise your default browser.
-
-The single binary carries its own Python, so it cannot import the distro's
-PyGObject directly (different ABI) — it asks the system Python to draw the
-window instead. Nothing to install either way.
-
-#### Optional
-
-* `xdotool` or `wmctrl` — lets ACECM raise the game window, and enables the
-  keyboard pit hotkey. Without focus detection that binding stays **off** on
-  purpose: `ctrl+y` is redo in most editors and firing it there would teleport
-  a car in a session running behind. Wheel and pad buttons need none of this.
-* Reading wheel buttons needs membership of the `input` group:
-  `sudo usermod -aG input $USER` (log out and in).
+If you already have 1.0.21, its setup notes are in the
+[README of 2.0.0](https://github.com/WhoaThatCombo/AC-evo-content-manager-/blob/v2.0.0/README.md#linux).
 
 ## Quick start
 
@@ -262,8 +185,8 @@ on its own (`aceconv car <ac1 car> <out>`, `aceconv track <ac1 track> <out>`,
 `aceconv check-car` / `check-track`). Third-party crates and their licences
 are listed in [CREDITS.md](CREDITS.md).
 
-The older Python app that Linux 1.0.21 was built from is no longer in this
-repository; it returns when Linux is ported.
+The older Python app that the last Linux build (1.0.21) was made from is no
+longer in this repository.
 
 Windows releases are built and signed locally, then published with
 `tools/publish_release.py`, which refuses to upload without a signature that
