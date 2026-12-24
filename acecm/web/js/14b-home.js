@@ -18,7 +18,7 @@ async function homePage() {
   }
   const pick = d.pick || {};
   const car = (d.cars || []).find(c => c.id === pick.car) || null;
-  const via = pick.via === 'local' || pick.via === 'server' ? pick.via : 'sp';
+  const via = ['local', 'server', 'roam'].includes(pick.via) ? pick.via : 'sp';
   const local = via === 'local'
     ? (d.local_servers || []).find(s => s.id === pick.local_id) : null;
   const track = via === 'sp'
@@ -32,7 +32,7 @@ async function homePage() {
   /* ---- continue -------------------------------------------------------- */
   const hero = el('section', 'hero');
   hero.setAttribute('aria-label', 'Continue');
-  const trackFolder = (track && track.track) || (local && local.track) || '';
+  const trackFolder = (track && track.track) || (local && local.track) || (via === 'roam' ? 'Eifel' : '');
   if (trackFolder) {
     const bg = el('img', 'bg');
     bg.alt = '';
@@ -43,6 +43,7 @@ async function homePage() {
   const txt = el('div', 'txt');
   const where = via === 'sp'
     ? (track ? (track.label || track.name) : 'Pick a track')
+    : via === 'roam' ? 'Eifel, ' + (pick.fr_place || 'free roam')
     : (via === 'local' ? (local ? local.name : 'Your server')
                        : (pick.server_ip ? pick.server_ip + ':' + pick.server_tcp_port
                                          : 'A public server'));
@@ -53,7 +54,7 @@ async function homePage() {
   if (car) {
     const chips = el('div', 'chips');
     const mode = String(pick.game_mode || '').replace(/_/g, ' ').toLowerCase();
-    [via === 'sp' ? mode : (via === 'local' ? 'your server' : 'online'),
+    [via === 'sp' ? mode : (via === 'roam' ? 'free roam' : via === 'local' ? 'your server' : 'online'),
      via === 'sp' ? String(pick.weather || '').toLowerCase().replace(/_/g, ' ') : '',
      via === 'sp' && pick.tod_hour != null
        ? String(pick.tod_hour).padStart(2, '0') + ':00' : '']
@@ -62,7 +63,7 @@ async function homePage() {
   }
   const acts = el('div', 'acts');
   const goBtn = el('button', 'primary bigbtn',
-    car ? (via === 'sp' ? 'Drive again' : 'Join again') : 'Choose');
+    car ? (via === 'sp' || via === 'roam' ? 'Drive again' : 'Join again') : 'Choose');
   goBtn.onclick = async () => {
     if (!car) { go('drive'); return; }
     goBtn.disabled = true;

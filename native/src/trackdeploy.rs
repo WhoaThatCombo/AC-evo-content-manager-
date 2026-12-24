@@ -41,7 +41,12 @@ pub fn client_kspkg() -> Option<String> {
 }
 
 pub fn server_running() -> bool {
-    !procs::pids_named(&["AssettoCorsaEVOServer", "AssettoCorsaEVOServer.stock"]).is_empty()
+    // (one started from another folder does not hold this one's archive)
+    let dir = detect::effective_server_dir().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    procs::pids_named(&["AssettoCorsaEVOServer", "AssettoCorsaEVOServer.stock"]).into_iter().any(|p| {
+        let exe = procs::exe_path(p).replace('/', "\\").to_lowercase();
+        exe.is_empty() || dir.is_empty() || exe.starts_with(&format!("{dir}\\"))
+    })
 }
 
 fn home() -> PathBuf {

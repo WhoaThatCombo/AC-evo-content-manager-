@@ -1085,6 +1085,60 @@ fn py_repr(v: &Value) -> String {
     v.to_string()
 }
 
+/// Free roam alone on the game's own map.
+fn run_roam(pick: &Map<String, Value>) -> Result<(), Cancelled> {
+    stop_leftover_server();
+    close_running_game()?;
+    std::thread::spawn(|| { ensure_backend(); });
+    set(json!({"phase": "launching_game", "hint": "launching free roam", "fault": ""}));
+    job_put("t_launch", json!(now_f()));
+    if let Err(f) = launch_game() {
+        set(json!({"phase": "failed", "fault": f}));
+        return Ok(());
+    }
+    set(json!({"phase": "waiting_for_menu", "hint": if early() { "waiting for the game" } else { "waiting for the menu" }}));
+    let fail = |e: String| {
+        open_menu_if_waiting(&e);
+        set(json!({"phase": "failed", "fault": e}));
+    };
+    match wait_ready(Instant::now() + Duration::from_secs(180), false)?.as_str() {
+        "gone" => { fail("the game closed before the start".into()); return Ok(()) }
+        "live" => { set(json!({"phase": "launched", "hint": "already in a session"})); return Ok(()) }
+        "ready" | "loading" => {}
+        _ => { fail(menu_not_ready_error("Start")); return Ok(()) }
+    }
+    let car = s_or(get(pick, "car"));
+    let model = car_model(&car);
+    if !model.is_empty() && gameui::current_car_name() != model {
+        set(json!({"phase": "selecting_car", "hint": format!("setting {model}")}));
+        match gameui::select_car(&model, &car, "", "") {
+            Ok(c) => logs::info(format!("drive set car: {}", py_repr(&c))),
+            Err(e) => { fail(format!("could not set car: {e}")); return Ok(()) }
+        }
+    }
+    let one_of = |k: &str, all: &[&str], d: &str| { let v = s_or(get(pick, k)); if all.contains(&v.as_str()) { v } else { d.to_string() } };
+    let weather = { let w = s_or(get(pick, "weather")).to_uppercase(); if w.is_empty() { "CLEAR".into() } else { w } };
+    set(json!({"phase": "starting_session", "hint": "starting free roam"}));
+    let want = json!({
+        "place": s_or(get(pick, "fr_place")), "hour": pint(pick, "tod_hour", 0, 23, 13), "minute": pint(pick, "tod_minute", 0, 59, 0),
+        "time_mult": time_mult(pick), "weather": weather,
+        "traffic": one_of("fr_traffic", &["Off", "Low", "Medium", "High"], "Medium"),
+        "traffic_mode": one_of("fr_traffic_mode", &["Standard", "Realistic"], "Standard"),
+        "experience": one_of("fr_experience", &["Easy", "Realistic"], "Realistic"),
+        "collisions": pick.get("fr_collisions").map_or(true, |v| truthy(Some(v))),
+    });
+    let said = gameui::open_world(&want).map(|r| val_str(&r)).unwrap_or_else(|e| format!("fail:{e}"));
+    logs::info(format!("drive free roam: {said}"));
+    if !said.starts_with("started") {
+        fail(format!("free roam did not start: {}", said.trim_start_matches("fail:")));
+        return Ok(());
+    }
+    boot_took("session started");
+    gameui::focus_game();
+    set(json!({"phase": "launched", "hint": "loading the map"}));
+    Ok(())
+}
+
 /// Home screen, set an allowed car, then Connect once on the list.
 fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn() -> bool>) -> Result<Value, Cancelled> {
     // ⚠ the first boot after a game update took 98 s to reach the menu
@@ -1410,6 +1464,7 @@ fn run_job(pick: Map<String, Value>) {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match via.as_str() {
         "server" => run_server(&pick),
         "local" => run_local(&pick),
+        "roam" => run_roam(&pick),
         _ => run_sp(&pick),
     }));
     match r {
@@ -1722,7 +1777,7 @@ pub fn start(body: &Value) -> Value {
     let body = body.as_object().unwrap_or(&empty);
     let prev = load_pick();
     let mut via = { let v = s_or(body.get("via")); let v = if v.is_empty() { s_or(prev.get("via")) } else { v }; if v.is_empty() { "sp".into() } else { v } }.trim().to_lowercase();
-    if !["sp", "server", "local"].contains(&via.as_str()) {
+    if !["sp", "server", "local", "roam"].contains(&via.as_str()) {
         via = "sp".into();
     }
     let up = |k: &str, d: &str| { let v = s_or(body.get(k)); (if v.is_empty() { d.to_string() } else { v }).trim().to_uppercase() };
@@ -1751,6 +1806,11 @@ pub fn start(body: &Value) -> Value {
     }
     let ag = { let a = s_or(body.get("aggressiveness")); let a = if a.is_empty() { s_or(prev.get("aggressiveness")) } else { a }; if a.is_empty() { "Safe".into() } else { a } };
     m.insert("aggressiveness".into(), json!(ag));
+    for (k, d) in [("fr_place", ""), ("fr_traffic", "Medium"), ("fr_traffic_mode", "Standard"), ("fr_experience", "Realistic")] {
+        let v = strip_or(body, &prev, k);
+        m.insert(k.into(), json!(if v.is_empty() { d.to_string() } else { v }));
+    }
+    m.insert("fr_collisions".into(), json!(match body.get("fr_collisions").or_else(|| prev.get("fr_collisions")) { None => true, v => truthy(v) }));
     let sm = if body.contains_key("single_make") { truthy(body.get("single_make")) } else { match prev.get("single_make") { None => true, v => truthy(v) } };
     m.insert("single_make".into(), json!(sm));
     for (k, d) in [("duration_min", 90), ("practice_min", 10), ("quali_min", 15), ("warmup_min", 10), ("race_laps", 10), ("starting_position", 0)] {
@@ -1774,6 +1834,7 @@ pub fn start(body: &Value) -> Value {
                 return json!({"ok": false, "error": "that car is not allowed on this server"});
             }
         }
+        "roam" => {}
         _ => {
             let gm = s_of(pick.get("game_mode"));
             if !SP_MODES.contains(&gm.as_str()) {
@@ -2174,6 +2235,7 @@ pub fn options() -> Value {
         "cars": cars.get("cars").filter(|v| truthy(Some(v))).cloned().unwrap_or(json!([])),
         "cars_error": cars.get("error").cloned().unwrap_or(Value::Null),
         "servers": [], "car_pool": [], "servers_pending": true, "servers_meta": {},
+        "fr_places": serverproc::freeroam_spawns(),
         "local_servers": local_briefs(),
         "backend": {"listening": truthy(be.get("listening")), "client_patched": truthy(be.get("client_patched"))},
     })

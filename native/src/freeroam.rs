@@ -256,6 +256,26 @@ pub fn ensure_in(server: &Path, pkg: &Path, display: &str, t: &trackdeploy::Trac
     json!({"ok": true, "changed": changed, "spawns": gs.iter().map(|g| format!("{} ({})", g.name, g.places.len())).collect::<Vec<_>>()})
 }
 
+/// The number the server knows a start place by (`freeroam_spawn_park`): its
+/// position among ALL the places to start from in the spawn table, Eifel's
+/// towns first. ⚠ Not its position in the event's own list: with that the car
+/// starts at Eifel's coordinates, in empty air.
+fn number_in(table: &[u8], name: &str) -> Option<usize> {
+    let top = crate::pb::walk(table).ok()?;
+    let rows = crate::pb::walk(top.first()?.val.bytes()).ok()?;
+    rows.iter().filter(|r| r.num == 3 && r.wire == 2).filter(|r| {
+        crate::pb::walk(r.val.bytes()).unwrap_or_default().iter().filter(|g| g.num == 29 && g.wire == 2).any(|g| {
+            crate::pb::walk(g.val.bytes()).unwrap_or_default().iter().any(|f| f.num == 4 && matches!(f.val, Val::Int(1)))
+        })
+    }).position(|r| group_name(r.val.bytes()) == name)
+}
+
+/// ... of the event's `n`th place.
+pub fn place_number(ev: &Value, n: usize) -> Option<usize> {
+    let name = ev["spawns"][n]["name"].as_str()?;
+    number_in(&trackdeploy::read_entry(&trackdeploy::server_kspkg(), SPAWNS)?, name)
+}
+
 /// The event of `display` in the server's list.
 pub fn find_event(events: &[Value], display: &str) -> Option<Value> {
     events.iter().find(|e| e["track"] == display).cloned()
@@ -283,6 +303,34 @@ mod tests {
         }
     }
 
+    /// ACECM_TEST_SERVER=<a COPY of the server folder>, ACECM_TEST_TRACK=<a
+    /// track folder>, ACECM_TEST_NAME=<its name>: deploys it there, sets it up
+    /// for free roam and prints the start options.
+    #[test]
+    fn a_real_server_folder() {
+        let (Ok(s), Ok(t), Ok(name)) = (std::env::var("ACECM_TEST_SERVER"), std::env::var("ACECM_TEST_TRACK"), std::env::var("ACECM_TEST_NAME")) else { return };
+        let (s, t) = (std::path::PathBuf::from(s), std::path::PathBuf::from(t));
+        let pkg = s.join("content.kspkg");
+        let r = trackdeploy::deploy_native_into(&pkg, &t, false, None, Some(&name), false);
+        assert_eq!(r["ok"], true, "{r}");
+        let f = trackdeploy::read_track_folder(&t, None).unwrap();
+        let r = ensure_in(&s, &pkg, &name, &f, false);
+        println!("first: {r}");
+        assert_eq!((&r["ok"], &r["changed"]), (&json!(true), &json!(true)));
+        let r = ensure_in(&s, &pkg, &name, &f, false);
+        assert_eq!((&r["ok"], &r["changed"]), (&json!(true), &json!(false)), "{r}");
+        let mut p = Value::Object(crate::serverproc::template());
+        for (k, v) in [("game_mode", json!("FREEROAM")), ("fr_map", json!(name)), ("tcp_port", json!(9740)), ("http_port", json!(8099)),
+                       ("damage_pct", json!(std::env::var("ACECM_TEST_DAMAGE").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(100)))] {
+            p[k] = v;
+        }
+        let (cfg, season) = crate::serverproc::build_blobs(&p).unwrap();
+        assert_eq!((season["event"]["track"].as_str(), season["event"]["layout"].as_str()), (Some(name.as_str()), Some(LAYOUT)));
+        if let Ok(o) = std::env::var("ACECM_TEST_OUT") {
+            std::fs::write(o, json!([cfg, season]).to_string()).unwrap();
+        }
+    }
+
     #[test]
     fn places_come_from_the_track() {
         let gs = groups("My Map", &track());
@@ -293,6 +341,8 @@ mod tests {
         let other = with_groups(&empty, "Other", &gs[..1]).unwrap();
         let once = with_groups(&other, "My Map", &gs).unwrap();
         assert_eq!(once, with_groups(&once, "My Map", &gs).unwrap());
+        assert_eq!(number_in(&once, "My Map - Start grid"), Some(1));
+        assert_eq!(number_in(&once, "Nowhere"), None);
         assert!(once.len() > other.len());
     }
 

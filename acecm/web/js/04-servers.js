@@ -2,6 +2,8 @@
    index.html; they share one global scope (see 01-core.js). */
 /* -------------------------------------------------------------- servers -- */
 let editing = null;
+// what a "new server" button elsewhere wants the form to open with
+let _newServer = null;
 // stop-functions for every log currently following, so a page rebuild or a
 // navigation does not leave them polling a <pre> that is no longer on screen
 let openLogTimers = [];
@@ -107,6 +109,10 @@ async function serversPage() {
   head.append(stopAll, add);
   p.append(el('div', 'card').appendChild(head).parentElement);
 
+  if (_newServer) {
+    editing = { ...template, ..._newServer };
+    _newServer = null;
+  }
   if (editing) {
     // Real choices for the two fields that used to be typed by hand: tracks
     // this machine can actually load, and the car catalogue.
@@ -134,7 +140,7 @@ async function serversPage() {
     // event the index happened to hold - "Watkins Glen" on a Miami server.
     // That is the same lie that made a profile look configured when it was not.
     const shown = (prof.game_mode || '').toUpperCase() === 'FREEROAM'
-      ? 'Eifel (free roam)'
+      ? (prof.fr_map || 'Eifel') + ' (free roam)'
       : prof.custom_track
       ? prof.custom_track + ' (deployed)'
       : (t ? t.label : 'track ' + prof.track_index);
@@ -650,6 +656,11 @@ function editor(prof, trk, opts, extra) {
 
   g = section('Session', 'what the server actually runs');
   mk(g, 'game_mode', 'Game mode', 'select', opts.game_mode);
+  // choosing free roam opens its settings
+  g.lastChild.querySelector('select').addEventListener('change', e => {
+    const f = c.querySelector('details.fr-fold');
+    if (f && e.target.value === 'FREEROAM') f.open = true;
+  });
   mk(g, 'session_type', 'Listing type', 'select', opts.session_type);
   mk(g, 'practice_duration', 'Session duration (min)', 'number');
   mk(g, 'max_players', 'Player slots', 'number');
@@ -657,11 +668,54 @@ function editor(prof, trk, opts, extra) {
 
   // Free roam hosts the Eifel map from events_freeroam.json; the track
   // picker above does not apply to it.
-  if (prof.fr_collisions == null) prof.fr_collisions = true;
-  g = section('Free roam', 'used when Game mode is Free roam. The map is Eifel; the track above is ignored',
+  // what the server does with nothing set, so that the form says the same
+  const frDefaults = { fr_collisions: true, fr_traffic: 'Medium', fr_traffic_mode: 'Standard', fr_experience: 'Realistic', fr_spawn: 0 };
+  for (const k in frDefaults) if (prof[k] == null) prof[k] = frDefaults[k];
+  g = section('Free roam', 'used when Game mode is Free roam, instead of the track above',
               (prof.game_mode || '').toUpperCase() !== 'FREEROAM');
-  mk(g, 'fr_spawn', 'Spawn town', 'select',
-     (opts.fr_spawn || []).map((n, i) => ({ value: i, label: n })));
+  if (g.closest('details')) g.closest('details').classList.add('fr-fold');
+  /* The map: Eifel, or any map installed here. Each has its own places to
+     start from, and only some have roads for the traffic. */
+  {
+    const l = el('label', 'f', '<span>Map</span>');
+    const s = el('select');
+    const add = (v, lab) => {
+      const o = el('option', null, esc(lab));
+      o.value = v;
+      if (v === (prof.fr_map || '')) o.selected = true;
+      s.append(o);
+    };
+    add('', 'Eifel (the game\'s own)');
+    const mods = (extra && extra.modTracks) || [];
+    mods.forEach(([name]) => add(name, name));
+    if (prof.fr_map && !mods.some(([n]) => n === prof.fr_map))
+      add(prof.fr_map, `${prof.fr_map}  (not installed here)`);
+    l.append(s);
+    const pl = el('label', 'f', '<span>Start place</span>');
+    const ps = el('select');
+    ps.onchange = () => { prof.fr_spawn = Number(ps.value); };
+    pl.append(ps);
+    const note = el('div', 'tiny dim');
+    note.style.gridColumn = '1/-1';
+    const paint = async () => {
+      const m = prof.fr_map ? await api('freeroam/map?track=' + encodeURIComponent(prof.fr_map))
+        : { ok: true, spawns: opts.fr_spawn || [], traffic: true };
+      ps.innerHTML = '';
+      (m.spawns || []).forEach((n, i) => {
+        const o = el('option', null, esc(n));
+        o.value = i;
+        if (i === Number(prof.fr_spawn || 0)) o.selected = true;
+        ps.append(o);
+      });
+      note.textContent = !m.ok ? (m.error || 'This map cannot host free roam')
+        : prof.fr_map ? 'Everyone who joins needs this map installed.'
+          + (m.traffic ? '' : ' It has no roads for traffic, so there is none.') : '';
+      note.style.display = note.textContent ? '' : 'none';
+    };
+    s.onchange = () => { prof.fr_map = s.value; prof.fr_spawn = 0; paint(); };
+    g.append(l, pl, note);
+    paint();
+  }
   mk(g, 'fr_traffic', 'Traffic', 'select',
      (opts.fr_traffic || []).map(v => ({ value: v, label: v })));
   mk(g, 'fr_traffic_mode', 'Traffic mix', 'select',
@@ -682,7 +736,26 @@ function editor(prof, trk, opts, extra) {
   mk(g, 'weather', 'Weather', 'select', opts.weather);
   mk(g, 'weather_behaviour', 'Weather behaviour', 'select', opts.weather_behaviour);
   mk(g, 'grip', 'Initial grip', 'select', opts.grip);
-  mk(g, 'damage_pct', 'Mechanical damage % (0 = off, 100 = normal)', 'number', { min: 0, max: 100 });
+  /* Damage: a switch first, the amount beside it. */
+  {
+    if (prof.damage_pct == null) prof.damage_pct = 100;
+    const l = el('label', 'ctl');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = Number(prof.damage_pct) > 0;
+    l.append(box, el('span', null, 'Car damage'));
+    g.append(l);
+    mk(g, 'damage_pct', 'Damage amount (%)', 'number', { min: 1, max: 100 });
+    const amount = g.lastChild;
+    const inp = amount.querySelector('input');
+    const show = () => { amount.style.visibility = box.checked ? '' : 'hidden'; };
+    box.onchange = () => {
+      prof.damage_pct = box.checked ? 100 : 0;
+      if (box.checked) inp.value = 100;
+      show();
+    };
+    show();
+  }
 
   g = section('Rules');
   mk(g, 'tuning', 'Tuning', 'select', opts.tuning);

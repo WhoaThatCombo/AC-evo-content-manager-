@@ -240,6 +240,35 @@ pub const JOIN_PUBLIC: &str = r###"
 })
 "###;
 
+/// Free roam alone: set the options the game keeps for it, then start. Works
+/// on the menu pages and on the loading page.
+pub const OPEN_WORLD: &str = r###"
+(async function(w){
+  if (!window.GAMEMODESELECTION) return 'no-GAMEMODESELECTION';
+  var early = (location.href||'').indexOf('intro.html') >= 0;
+  try {
+    var d = await GAMEMODESELECTION.getFreeroamOptions(false);
+    var o = d.options;
+    var at = (d.spawn_points || []).filter(function(p){ return p.name === w.place; })[0];
+    if (at) o.starting_spawn_group_guid = at.guid;
+    o.time_of_day.hour = w.hour;
+    o.time_of_day.minute = w.minute;
+    o.time_of_day.time_multiplier = w.time_mult;
+    o.weather_preset.type = 'GameModeSelectionWeatherType_' + w.weather;
+    o.traffic_quantity = 'FreeRoamTrafficQuantity_' + w.traffic;
+    o.traffic_mode = 'FreeRoamTrafficMode_' + w.traffic_mode;
+    o.experience = 'FreeRoamExperience_' + w.experience;
+    o.enable_traffic_collisions = !!w.collisions;
+    await GAMEMODESELECTION.saveFreeroamOptions(o);
+    if (!early && window.ksUI) ksUI.setOriginAsReturnPage();
+    GAMEMODESELECTION.startOpenWorld();
+    return 'started:' + (at ? at.name : '');
+  } catch (e) {
+    return 'fail:' + String((e && (e.response || e.message)) || e);
+  }
+})
+"###;
+
 /// Join a server by its address from any page, as the game's own "direct
 /// connection" window does. Ask again until it answers: "" while waiting,
 /// "JoinErrorMessage_..." then. ⚠ Never before the lobby is connected and

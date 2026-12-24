@@ -530,7 +530,11 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
         if let Some(gc) = season.get_mut("game_config").and_then(|g| g.as_object_mut()) {
             let t = gc.get("practice_time_of_day").cloned().unwrap_or(json!({}));
             gc.insert("freeroam_time_of_day".into(), t);
-            gc.insert("freeroam_spawn_park".into(), json!(iv(profile, "fr_spawn", 0).clamp(0, (spawns - 1).max(0))));
+            let place = iv(profile, "fr_spawn", 0).clamp(0, (spawns - 1).max(0)) as usize;
+            let place = if map.is_empty() { place } else {
+                crate::freeroam::place_number(&ev, place).ok_or_else(|| format!("the server has no start place for '{map}'"))?
+            };
+            gc.insert("freeroam_spawn_park".into(), json!(place));
             gc.insert("freeroam_experience".into(),
                 json!(format!("FreeRoamExperience_{}", pick("fr_experience", &["Easy", "Realistic"], "Realistic"))));
             gc.insert("freeroam_traffic_quantity".into(),

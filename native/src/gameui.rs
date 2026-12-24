@@ -407,6 +407,11 @@ pub fn quit_game() -> Value {
     run(js::QUIT, &menu_page(), 3.0, 1, true).unwrap_or_else(|e| json!({"ok": false, "error": e}))
 }
 
+/// Start free roam alone with these options (see OPEN_WORLD).
+pub fn open_world(want: &Value) -> Result<Value, String> {
+    run(&format!("({})({})", js::OPEN_WORLD, want), &menu_page(), 12.0, 1, true)
+}
+
 pub fn press_start() -> Result<Value, String> {
     run(js::START, &menu_page(), 8.0, 2, true)
 }

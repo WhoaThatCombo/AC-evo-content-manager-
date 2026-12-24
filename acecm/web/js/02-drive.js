@@ -81,7 +81,14 @@ async function drivePage() {
     /* ⚠ 'local' is a real sub-mode (Online > My servers). The old ternary
        collapsed anything that was not 'server' to 'sp', so a rebuild while
        you were on My servers dumped you into Single player. */
-    via: (pick.via === 'server' || pick.via === 'local') ? pick.via : 'sp',
+    via: ['server', 'local', 'roam'].includes(pick.via) ? pick.via : 'sp',
+    // the Free roam tab: driving alone, its servers, your own ones
+    roam: pick.via === 'roam',
+    fr_start: pick.fr_place || '',
+    fr_traffic: pick.fr_traffic || 'Medium',
+    fr_traffic_mode: pick.fr_traffic_mode || 'Standard',
+    fr_experience: pick.fr_experience || 'Realistic',
+    fr_collisions: pick.fr_collisions !== false,
     server_id: pick.server_id || '',
     local_id: pick.local_id || '',
     server_ip: pick.server_ip || '',
@@ -122,7 +129,8 @@ async function drivePage() {
     for (const k of ['via', 'onlineVia', 'server_id', 'local_id', 'server_ip',
                      'server_tcp_port', 'server_udp_port', 'password', 'car',
                      'livery', 'track_index', 'custom_track', 'game_mode',
-                     'favTab']) {
+                     'favTab', 'roam', 'roamVia', 'fr_start', 'fr_traffic',
+                     'fr_traffic_mode', 'fr_experience', 'fr_collisions']) {
       if (_driveSel[k] !== undefined && _driveSel[k] !== '' &&
           _driveSel[k] !== null) sel[k] = _driveSel[k];
     }
@@ -133,7 +141,7 @@ async function drivePage() {
   // default to and "Join" would have had no server picked.
   function defaultServer() {
     if (sel.via !== 'server' || sel.server_id || sel.server_ip) return;
-    const s0 = (d.servers || [])[0];
+    const s0 = (d.servers || []).find(s => !sel.roam || s.free_roam);
     if (!s0) return;
     sel.server_id = s0.id;
     sel.server_ip = s0.server_ip;
@@ -244,17 +252,31 @@ async function drivePage() {
 
   function setVia(v) {
     sel.via = v;
-    if (ONLINE.includes(v)) sel.onlineVia = v;
+    if (sel.roam) sel.roamVia = v;
+    else if (ONLINE.includes(v)) sel.onlineVia = v;
+    // a server picked in the other tab is not one of this tab's
+    if (sel.roam && v === 'server') {
+      const s = serverOf();
+      if (s && !s.free_roam) {
+        sel.server_id = sel.server_ip = '';
+        sel.server_tcp_port = sel.server_udp_port = 0;
+        defaultServer();
+      }
+    }
     paintModeBar();
     paintVia();
   }
   function paintModeBar() {
     modeRow.innerHTML = '';
     subRow.innerHTML = '';
-    [['sp', 'Single player'], ['online', 'Online']].forEach(([v, lab]) => {
-      const on = v === 'sp' ? sel.via === 'sp' : isOnline();
+    [['sp', 'Single player'], ['roam', 'Free roam'], ['online', 'Online']].forEach(([v, lab]) => {
+      const on = v === (sel.roam ? 'roam' : sel.via === 'sp' ? 'sp' : 'online');
       const b = el('button', 'sm' + (on ? ' primary' : ''), lab);
-      b.onclick = () => setVia(v === 'sp' ? 'sp' : sel.onlineVia);
+      b.onclick = () => {
+        sel.roam = v === 'roam';
+        if (sel.roam) sel.favTab = false;
+        setVia(v === 'sp' ? 'sp' : v === 'roam' ? (sel.roamVia || 'server') : sel.onlineVia);
+      };
       modeRow.append(b);
     });
     // the online sub-modes are tabs inside the Online panel (paintOnlTabs)
@@ -825,6 +847,38 @@ async function drivePage() {
   onlTools.append(slotSearch, filtBtn, refreshBtn, manageBtn, ipWrap);
   onlBar.append(onlTabs, onlTools);
   const onlBody = el('div', 'onl-body');
+  /* Free roam alone: what the game's own free roam page offers. */
+  const roamOpts = el('div', 'roam-opts');
+  roamOpts.style.display = 'none';
+  {
+    const pickOne = (label, key, choices, num) => {
+      const s = el('select');
+      choices.forEach(([v, lab]) => {
+        const o = el('option', null, esc(lab));
+        o.value = String(v);
+        if (String(v) === String(sel[key])) o.selected = true;
+        s.append(o);
+      });
+      s.onchange = () => { sel[key] = num ? Number(s.value) : s.value; };
+      const l = el('label', 'f');
+      l.append(el('span', null, label), s);
+      roamOpts.append(l);
+    };
+    pickOne('Time', 'tod_hour', Array.from({ length: 24 }, (_, h) => [h, String(h).padStart(2, '0') + ':00']), true);
+    pickOne('Clock speed', 'time_mult', [1, 2, 4, 6, 12, 24, 48].map(v => [v, v + '×']), true);
+    pickOne('Weather', 'weather', (d.weather || ['CLEAR']).map(w => [w, enumLabel(w)]));
+    pickOne('Traffic', 'fr_traffic', ['Off', 'Low', 'Medium', 'High'].map(v => [v, v]));
+    pickOne('Traffic mix', 'fr_traffic_mode', [['Standard', 'Standard'], ['Realistic', 'By time of day']]);
+    pickOne('Experience', 'fr_experience', [['Easy', 'Easy'], ['Realistic', 'Realistic']]);
+    const cl = el('label', 'ctl');
+    const cb = el('input');
+    cb.type = 'checkbox';
+    cb.checked = sel.fr_collisions;
+    cb.onchange = () => { sel.fr_collisions = cb.checked; };
+    cl.append(cb, el('span', null, 'Traffic can hit you'));
+    roamOpts.append(cl);
+  }
+  onlBody.append(roamOpts);
   const onlFoot = el('div', 'onl-foot');
   const footSel = el('div', 'onl-sel');
   const footCar = el('div', 'onl-car');
@@ -876,17 +930,22 @@ async function drivePage() {
 
   function paintOnlTabs() {
     onlTabs.innerHTML = '';
-    const tab = sel.via === 'local' ? 'mine' : (sel.favTab ? 'favs' : 'public');
-    [['public', 'Public', (d.servers || []).length],
-     ['favs', 'Favourites', favs.length],
-     ['mine', 'My servers', (d.local_servers || []).length]].forEach(([k, lab, n]) => {
+    const tab = sel.via === 'roam' ? 'alone' : sel.via === 'local' ? 'mine'
+      : (sel.favTab ? 'favs' : 'public');
+    (sel.roam
+      ? [['public', 'Servers', (d.servers || []).filter(s => s.free_roam).length],
+         ['alone', 'Drive alone', 0],
+         ['mine', 'My servers', (d.local_servers || []).filter(isRoamServer).length]]
+      : [['public', 'Public', (d.servers || []).length],
+         ['favs', 'Favourites', favs.length],
+         ['mine', 'My servers', (d.local_servers || []).length]]).forEach(([k, lab, n]) => {
       const b = el('button', k === tab ? 'on' : '');
       b.append(document.createTextNode(lab));
       if (n) b.append(el('span', 'n', String(n)));
       b.onclick = () => {
         sel.favTab = k === 'favs';
         if (sel.favTab && !favsLoaded) loadFavs();
-        setVia(k === 'mine' ? 'local' : 'server');
+        setVia(k === 'mine' ? 'local' : k === 'alone' ? 'roam' : 'server');
         paintTracks();
       };
       onlTabs.append(b);
@@ -896,7 +955,8 @@ async function drivePage() {
     filtBtn.style.display = pub ? '' : 'none';
     refreshBtn.style.display = pub ? '' : 'none';
     manageBtn.style.display = tab === 'mine' ? '' : 'none';
-    ipWrap.style.display = tab === 'mine' ? 'none' : '';
+    ipWrap.style.display = tab === 'mine' || tab === 'alone' ? 'none' : '';
+    roamOpts.style.display = tab === 'alone' ? '' : 'none';
     paintFavBtn();
     if (!pub) {
       onl.classList.remove('filters-open');
@@ -935,7 +995,7 @@ async function drivePage() {
                    [trkHead, footSel], [favBtn, footSel], [carHead, footCar],
                    [pwField, footGo], [frField, footGo], [assistBtn, footGo], [driveBtn, footGo], [evoBtn, footGo],
                    [st, onlFoot]];
-    evoBtn.style.display = on ? '' : 'none';
+    evoBtn.style.display = on && sel.via !== 'roam' ? '' : 'none';
     if (on) {
       parts.forEach(([n, into]) => borrow(n, into));
       hint.style.display = 'none';
@@ -1510,6 +1570,11 @@ async function drivePage() {
     // shown with the server list, which is inline - only the car and the
     // single-player track use the card-and-dialog form
     srvFilters.style.display = sel.via === 'server' ? '' : 'none';
+    // the Free roam tab lists free roam servers and nothing else
+    if (srvFilters._mode) {
+      srvFilters._mode.style.display = sel.roam ? 'none' : '';
+      srvFilters._maps.style.display = sel.roam ? '' : 'none';
+    }
     if (sel.via !== 'server' || srvFilters.dataset.ready) return;
     srvFilters.dataset.ready = '1';
     const sort = el('select');
@@ -1521,8 +1586,9 @@ async function drivePage() {
       sort.append(o);
     });
     sort.onchange = () => { driveFilter.sort = sort.value; paintServers(); };
-    const modeSel = el('select');
-    modeSel.title = 'Free roam servers are the open Eifel map; the rest run '
+    const modeSel = srvFilters._mode = el('select');
+    modeSel.style.display = sel.roam ? 'none' : '';
+    modeSel.title = 'Free roam servers are open maps to drive around; the rest run '
       + 'practice, qualifying and race sessions';
     [['', 'All modes'], ['roam', 'Free roam'], ['race', 'Sessions']].forEach(([v, lab]) => {
       const o = el('option', null, lab);
@@ -1540,7 +1606,9 @@ async function drivePage() {
       l.append(c, el('span', null, lab));
       return l;
     };
-    srvFilters.append(sort, modeSel,
+    const maps = srvFilters._maps = chk('customMap', 'Custom maps only');
+    maps.style.display = sel.roam ? '' : 'none';
+    srvFilters.append(sort, modeSel, maps,
       chk('hideFull', 'Hide full'),
       chk('hideLocked', 'Hide password'),
       chk('hasPlayers', 'Has players'),
@@ -1577,8 +1645,8 @@ async function drivePage() {
         // the user may have clicked away, or switched to a different source
         if (_page !== 'drive') return;
         defaultServer();
-        paintServers();
-        if (sel.via === 'server') paintVia();
+        // (the list on screen may be another tab's by now)
+        if (sel.via === 'server') { paintServers(); paintVia(); }
       });
     }
   }
@@ -1633,8 +1701,10 @@ async function drivePage() {
       if (driveFilter.hideFull && num(s.players) >= num(s.max_players)
           && num(s.max_players) > 0) return false;
       if (driveFilter.hideLocked && s.locked) return false;
-      if (driveFilter.mode === 'roam' && !s.free_roam) return false;
-      if (driveFilter.mode === 'race' && s.free_roam) return false;
+      const kind = sel.roam ? 'roam' : driveFilter.mode;
+      if (kind === 'roam' && !s.free_roam) return false;
+      if (kind === 'race' && s.free_roam) return false;
+      if (sel.roam && driveFilter.customMap && String(s.track || '').toLowerCase() === 'eifel') return false;
       if (driveFilter.hasPlayers && num(s.players) < 1) return false;
       if (driveFilter.haveTrack && !ownTrack(s)) return false;
       if (driveFilter.haveCar && !ownCarOn(s)) return false;
@@ -1672,7 +1742,12 @@ async function drivePage() {
       const name = el('div', 'name');
       name.append(el('span', 'nm',
         esc((s.name || '(unnamed)') + (s.locked ? ' 🔒' : ''))));
-      if (s.free_roam) name.append(el('span', 'pill roam', 'Free roam'));
+      if (s.free_roam && !sel.roam) name.append(el('span', 'pill roam', 'Free roam'));
+      if (sel.roam && String(s.track || '').toLowerCase() !== 'eifel') {
+        const pill = el('span', 'pill roam', 'Custom map');
+        pill.title = 'You need this map installed to join';
+        name.append(pill);
+      }
       if (isAcecm(s)) {
         name.append(el('span', 'pill acecm', '<i class="dot"></i>ACECM'));
       }
@@ -1743,6 +1818,36 @@ async function drivePage() {
     return h;
   }
 
+  const isRoamServer = s => String(s.game_mode || '').toUpperCase().endsWith('FREEROAM');
+
+  /* Free roam alone: pick where you start, the game's own places. */
+  function paintAlone() {
+    srvFilters.style.display = 'none';
+    delete trkList.dataset.built;
+    const q = (trkSearch.value || '').toLowerCase();
+    const places = d.fr_places || [];
+    trkList.innerHTML = '';
+    if (!places.length) {
+      trkList.append(el('div', 'empty',
+        'No start places found. They come with the dedicated server (free, on Steam): install it, or set its folder in Settings.'));
+      return;
+    }
+    if (!places.includes(sel.fr_start)) sel.fr_start = places[0];
+    places.filter(n => n.toLowerCase().includes(q)).forEach(n => {
+      const r = el('div', 'drive-row' + (n === sel.fr_start ? ' on' : ''));
+      const t = el('div', 'grow');
+      t.append(el('div', 'name', esc(n)), el('div', 'tiny dim', 'Eifel'));
+      r.append(trackThumb('Eifel'), t);
+      r.onclick = () => { sel.fr_start = n; paintAlone(); paintSelected(); };
+      trkList.append(r);
+    });
+  }
+
+  function newRoamServer() {
+    _newServer = { game_mode: 'FREEROAM', name: 'Free roam' };
+    go('servers');
+  }
+
   function paintLocal() {
     srvFilters.style.display = 'none';
     delete trkList.dataset.built;
@@ -1752,17 +1857,27 @@ async function drivePage() {
     trkList.innerHTML = '';
     const be = d.backend || {};
     const rows = (d.local_servers || []).filter(s => {
+      if (sel.roam && !isRoamServer(s)) return false;
       if (!q) return true;
       const blob = [s.name, s.track, s.layout, s.game_mode]
         .concat(s.cars || []).join(' ').toLowerCase();
       return blob.includes(q);
     });
     if (!rows.length) {
-      trkList.append(el('div', 'empty',
-        'No ACECM server profiles yet. Open Servers and create one, then come back.'));
+      const e = el('div', 'empty', sel.roam
+        ? 'No free roam server yet. Host Eifel, or any map you have installed.'
+        : 'No ACECM server profiles yet. Open Servers and create one, then come back.');
+      if (sel.roam) {
+        sel.local_id = '';
+        const b = el('button', 'primary', 'New free roam server');
+        b.style.cssText = 'display:block;margin:12px auto 0';
+        b.onclick = newRoamServer;
+        e.append(b);
+      }
+      trkList.append(e);
       return;
     }
-    if (!sel.local_id && rows[0]) sel.local_id = (rows.find(s => s.running) || rows[0]).id;
+    if (rows[0] && !rows.some(s => s.id === sel.local_id)) sel.local_id = (rows.find(s => s.running) || rows[0]).id;
     const note = el('div', 'tiny dim');
     note.style.padding = '6px 4px 10px';
     note.innerHTML = 'Join starts the host if it is stopped, writes the lobby '
@@ -1819,6 +1934,7 @@ async function drivePage() {
   function paintTracks() {
     if (sel.via === 'server') { paintServers(); return; }
     if (sel.via === 'local') { paintLocal(); return; }
+    if (sel.via === 'roam') { paintAlone(); return; }
     srvFilters.style.display = 'none';
     trkCol.querySelector('h2').textContent = 'Track';
     trkSearch.placeholder = 'Filter tracks…';
@@ -1929,6 +2045,12 @@ async function drivePage() {
       showTrackList(true);
       return;
     }
+    if (sel.via === 'roam') {
+      paintHead(trkHead, 'api/thumb/track?folder=Eifel',
+                sel.fr_start || 'Pick a start place', 'Eifel · free roam alone', null);
+      showTrackList(true);
+      return;
+    }
     const t = trackOf(sel.track_index);
     paintHead(trkHead,
       'api/thumb/track?folder=' + encodeURIComponent((t && t.track) || ''),
@@ -1958,13 +2080,14 @@ async function drivePage() {
     trkList.style.display = inline ? '' : 'none';
     trkSearch.placeholder = sel.via === 'server'
       ? 'Filter name, track, car…'
-      : (sel.via === 'local' ? 'Filter your servers…' : 'Filter tracks…');
+      : (sel.via === 'local' ? 'Filter your servers…'
+        : (sel.via === 'roam' ? 'Filter places…' : 'Filter tracks…'));
   }
 
   function paintVia() {
     paintDirect();
     if (_onlReady) paintFavBtn();
-    const on = sel.via === 'server' || sel.via === 'local';
+    const on = sel.via !== 'sp';
     spFields.forEach(n => { n.style.display = on ? 'none' : ''; });
     extras.style.display = on ? 'none' : '';
     /* The preview card never moves - it is the left column's second tile in
@@ -1994,6 +2117,9 @@ async function drivePage() {
         : 'Create a server on the Servers tab, then pick it here.';
       driveBtn.textContent = s && !s.running ? 'Start & Join' : 'Join';
       pwField.style.display = (s && s.locked) ? '' : 'none';
+    } else if (sel.via === 'roam') {
+      pwField.style.display = 'none';
+      driveBtn.textContent = 'Drive';
     } else {
       pwField.style.display = 'none';
       hint.textContent = 'Writes the session, launches the game, and opens '
@@ -2062,7 +2188,8 @@ async function drivePage() {
       ? 'Pick your ACECM server and an allowed car, then Join.'
       : (sel.via === 'server'
         ? 'Pick a public server and an allowed car, then Join.'
-        : 'Pick a car and track, then Drive.');
+        : (sel.via === 'roam' ? 'Pick a car and a start place, then Drive.'
+          : 'Pick a car and track, then Drive.'));
     // a finished list capture brings new servers: rebuild once for it
     if (r.kind === 'capture' && phase === 'launched' && (r.captured || 0) > 0
         && drivePage._reloadedFor !== r.started) {
@@ -2146,6 +2273,11 @@ async function drivePage() {
       race_minutes: sel.race_minutes,
       time_mult: sel.time_mult,
       starting_position: sel.starting_position,
+      fr_place: sel.fr_start,
+      fr_traffic: sel.fr_traffic,
+      fr_traffic_mode: sel.fr_traffic_mode,
+      fr_experience: sel.fr_experience,
+      fr_collisions: sel.fr_collisions,
     });
     if (!r.ok) {
       driveBtn.disabled = false;
