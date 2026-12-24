@@ -225,6 +225,14 @@ fn normal_tex(scan: &Scan, g: usize) -> Option<usize> {
     (sh.contains("nm") || sh.contains("multimap")).then(|| scan.material_texture(g, "txNormal")).flatten()
 }
 
+/// A lawn, by the ground it is and by its name: grey gravel on a GRASS surface
+/// is none. One that is only drawn, over a hidden collision mesh (New Jersey),
+/// has no ground kind: its name tells.
+fn lawn(c: &super::classes::MatClass, material: &str, texture: &str) -> bool {
+    let n = format!("{material} {texture}").to_uppercase();
+    (c.kind == Some(super::classes::Kind::Grass) || c.kind.is_none() && c.grassy) && ["GRAS", "ERBA", "LAWN", "MEADOW"].iter().any(|w| n.contains(w)) && !["SAND", "GRAVEL", "GRVL", "DIRT", "SNOW", "STONE", "ROCK"].iter().any(|w| n.contains(w))
+}
+
 /// Plan the textures of one material.
 fn plan_textures(scan: &Scan, id: &str, looks: &Looks, tx: &mut Textures, g: usize, v: &Variant, lift: f32) -> Planned {
     let mat = scan.material(g);
@@ -285,6 +293,7 @@ fn plan_textures(scan: &Scan, id: &str, looks: &Looks, tx: &mut Textures, g: usi
                 let cut = scan.material_texture(g, super::look::cutout_slot(&scan.material(g).shader));
                 let src = match cut {
                     Some(c) if alpha && c != t => Src::AlphaOf { color: t, alpha: c },
+                    _ if !alpha && lawn(&looks.class[g], &mat.name, &scan.textures[t].name) && super::textures::colourless(tx.mean(scan, t, false)) => Src::GreyGrass(t),
                     _ => Src::Ac1(t),
                 };
                 p.albedo = Some(tx.want(scan, id, Job { src, kind: Kind::Albedo { alpha }, gain, name: name(t) }));
@@ -919,6 +928,15 @@ pub fn write(scan: &Scan, id: &str, out: &Path, used: &HashSet<(usize, bool, u16
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_a_lawn() {
+        use super::super::classes::{Kind as K, MatClass};
+        let c = |kind, grassy| MatClass { drivable: false, tarmac: false, grassy, kind };
+        // New Jersey: drawn only, by its name; on GRASS; gravel there is none
+        assert!(lawn(&c(None, true), "GRASS_LAND1", "grassgreendetail1.dds") && lawn(&c(Some(K::Grass), true), "verge", "erba.dds"));
+        assert!(!lawn(&c(Some(K::Grass), true), "GRVL_LAND1", "gravel_grass.dds") && !lawn(&c(None, false), "GRASS_SIGN", "x.dds") && !lawn(&c(Some(K::Road), false), "grass", "grass.dds"));
+    }
 
     #[test]
     fn fit_moves_grass_not_sand() {

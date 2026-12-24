@@ -11,6 +11,11 @@
 //! - `pit lane`: a pit lane whose file runs on round the track after the pits
 //!   (or begins long before them) is cut to its part at the pits
 //!   (pits.rs `stretch`), in its file and in the layout's scene.
+//! - `solid plants`: drawn grass or tree cards that cars crash into, because
+//!   their AC1 name was taken for a wall's (scan.rs `is_plant`). Only a mesh
+//!   that is drawn, has the surface WALL, and of which every material is a
+//!   two-sided cut-out picture with a plant's name loses its surface: it is
+//!   drawn as before.
 //! - `pit zones`: an entry, main or exit zone of the pit lane over the racing
 //!   line or a grid place (pits.rs): the AI drives into the pits after a lap
 //!   and stays. The outlines are laid anew from the layout's own racing line
@@ -81,6 +86,13 @@ struct Lay {
     layout: String,
     grid: Option<String>,
     zones: Vec<String>,
+}
+
+/// The id in `track_decl.json` ([`layouts`] has checked the file).
+fn id_of(dir: &Path) -> Result<String> {
+    let b = std::fs::read(dir.join("ui").join("track_decl.json"))?;
+    let j: serde_json::Value = serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b))?;
+    j["track_id"].as_str().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).map(String::from).context("track_decl.json has no usable track_id")
 }
 
 /// The layouts of a folder our converter or map builder made; an error for
@@ -268,6 +280,14 @@ impl Work<'_> {
 /// What a step found: None = nothing, Ok(why) = mended, Err = it cannot.
 type Step = Option<std::result::Result<String, String>>;
 
+fn told(s: Step, check: bool) -> (State, String) {
+    match s {
+        None => (State::Fine, String::new()),
+        Some(Ok(why)) => (if check { State::Wrong } else { State::Mended }, why),
+        Some(Err(why)) => (State::Stuck, why),
+    }
+}
+
 /// `pit lane`: cut a lane that goes on round the track.
 fn lane(w: &mut Work, l: &Lay) -> Step {
     let (Some(b), Some(i)) = (w.read(&w.line(l, "pitlane")), w.read(&w.line(l, "ideal_line"))) else { return None };
@@ -354,6 +374,66 @@ fn limiter(w: &mut Work, l: &Lay) -> Step {
     done.map_err(|e| format!("{e:#}")).transpose()
 }
 
+/// `solid plants`: the files changed and how many meshes.
+fn plants(w: &mut Work, id: &str) -> Step {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(w.dir.join("containers")).into_iter().flatten().filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().map_or(false, |x| x == "scene")).collect();
+    files.sort();
+    files.push(w.dir.join(format!("{id}.scene")));
+    let here = format!("content\\tracks\\{id}\\");
+    let local = |p: &str| -> Option<PathBuf> {
+        let l = p.get(..here.len()).filter(|a| a.eq_ignore_ascii_case(&here)).map(|_| &p[here.len()..])?;
+        (!l.contains("..") && !l.contains(':')).then(|| w.dir.join(l.replace('\\', "/")))
+    };
+    // a cut-out picture seen from both sides, called after a plant
+    let mut known: crate::det::HashMap<String, bool> = Default::default();
+    let mut plant = |m: &str| -> bool {
+        *known.entry(m.to_lowercase()).or_insert_with(|| {
+            let n = m.rsplit('\\').next().unwrap_or("").to_lowercase();
+            ["gras", "tree", "bush", "leaf", "leaves", "plant", "foliage"].iter().any(|w| n.contains(w)) && !["wall", "fence", "tarmac", "road"].iter().any(|w| n.contains(w))
+                && local(m).and_then(|p| std::fs::read(p).ok()).and_then(|b| Msg::parse(&b).ok()).map_or(false, |m| m.varint(2) == Some(1) && m.varint(6) == Some(2))
+        })
+    };
+    let mut n = 0;
+    let mut new: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for p in files {
+        let Some(b) = w.read(&p).filter(|b| b.windows(6).any(|x| x == b"\x12\x04WALL")) else { continue };
+        let Ok(mut m) = Msg::parse(&b) else { continue };
+        let mut here = 0;
+        for i in m.idx(2) {
+            let hit = (|| -> Option<bool> {
+                let e = match &m.fields[i].val { Val::Bytes(b) => Msg::parse(b).ok()?, _ => return None };
+                let s = e.sub(50)?.sub(100)?;
+                // (f3: collision only, not drawn)
+                if s.str(2)? != "WALL" || s.varint(3).unwrap_or(0) != 0 {
+                    return None;
+                }
+                let mesh = Msg::parse(&std::fs::read(local(&s.str(1)?)?).ok()?).ok()?;
+                let mats: Vec<String> = mesh.subs(5).iter().flat_map(|l| l.subs(4)).filter_map(|b| b.str(4)).collect();
+                Some(!mats.is_empty() && mats.iter().all(|m| plant(m)))
+            })();
+            if hit == Some(true) {
+                let Ok(s) = m.open(i).and_then(|e| e.msg_mut(50)).and_then(|a| a.msg_mut(100)) else { continue };
+                s.remove(2);
+                here += 1;
+            }
+        }
+        if here > 0 {
+            if Msg::parse(&b).map_or(true, |x| x.encode() != b) {
+                return Some(Err("a scene file holds something unknown".into()));
+            }
+            n += here;
+            new.push((p, m.encode()));
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    for (p, b) in new {
+        w.put(p, b);
+    }
+    Some(Ok(format!("{n} pieces of grass or trees were solid as walls")))
+}
+
 /// Look for the known faults of a track folder and mend them; `check` writes
 /// nothing. An error means that the folder was refused, or that a file could
 /// not be replaced (the ones before it may be: run it again).
@@ -361,6 +441,9 @@ pub fn run(dir: &Path, check: bool) -> Result<Report> {
     let lays = layouts(dir)?;
     let mut r = Report::default();
     let mut w = Work { dir, new: Vec::new() };
+    let id = id_of(dir)?;
+    let (state, why) = told(plants(&mut w, &id), check);
+    r.found.push(Found { step: "solid plants", layout: "all".into(), state, why });
     for step in ["pit lane", "pit zones", "pit limiter"] {
         for l in &lays {
             let done = match step {
@@ -368,11 +451,7 @@ pub fn run(dir: &Path, check: bool) -> Result<Report> {
                 "pit zones" => zones(&mut w, l, &lays),
                 _ => limiter(&mut w, l),
             };
-            let (state, why) = match done {
-                None => (State::Fine, String::new()),
-                Some(Ok(why)) => (if check { State::Wrong } else { State::Mended }, why),
-                Some(Err(why)) => (State::Stuck, why),
-            };
+            let (state, why) = told(done, check);
             r.found.push(Found { step, layout: l.name.clone(), state, why });
         }
     }
@@ -456,9 +535,9 @@ mod tests {
         let (old, new) = (track("old", true), track("new", false));
         let before = files(&old);
         let r = run(&old, true).unwrap();
-        assert_eq!((r.found.len(), r.found[1].state, r.found[2].state, r.files.len()), (3, State::Wrong, State::Wrong, 2), "{:?}", r.found);
+        assert_eq!((r.found.len(), r.found[2].state, r.found[3].state, r.files.len()), (4, State::Wrong, State::Wrong, 2), "{:?}", r.found);
         assert_eq!(files(&old), before, "a check writes nothing");
-        assert!(run(&old, false).unwrap().found[1..].iter().all(|f| f.state == State::Mended));
+        assert!(run(&old, false).unwrap().found[2..].iter().all(|f| f.state == State::Mended));
         assert_ne!(files(&old), before);
         assert_eq!(files(&old), files(&new));
         for d in [&old, &new] {
@@ -474,7 +553,7 @@ mod tests {
         std::fs::write(&p, m.encode()).unwrap();
         let before = files(&odd);
         let r = run(&odd, false).unwrap();
-        assert_eq!(r.found[1].state, State::Stuck);
+        assert_eq!(r.found[2].state, State::Stuck);
         assert_eq!(files(&odd)["pitlane_zones_full.scene"], before["pitlane_zones_full.scene"]);
         for d in [old, new, odd] {
             let _ = std::fs::remove_dir_all(d.parent().unwrap());
@@ -518,9 +597,9 @@ mod tests {
             }
             std::fs::write(d.join("containers/layout_full.scene"), b.containers["layout_full"].scene.encode()).unwrap();
         }
-        assert_eq!(run(&short, true).unwrap().found[0].state, State::Fine);
+        assert_eq!(run(&short, true).unwrap().found[1].state, State::Fine);
         let r = run(&long, false).unwrap();
-        assert_eq!((r.found[0].state, r.files.len()), (State::Mended, 2), "{:?}", r.found);
+        assert_eq!((r.found[1].state, r.files.len()), (State::Mended, 2), "{:?}", r.found);
         let new = ai::read_line(&std::fs::read(&p).unwrap()).unwrap();
         assert!(new.samples.len() < n + 20 && new.samples.len() + 20 > n && (new.length - new.samples[new.samples.len() - 1].dist).abs() < 0.01, "{} of {n}", new.samples.len());
         assert!(ai::parse(&std::fs::read(&p).unwrap()).unwrap().grid.is_some());
@@ -530,5 +609,56 @@ mod tests {
         for d in [long, short] {
             let _ = std::fs::remove_dir_all(d.parent().unwrap());
         }
+    }
+
+    /// Grass that is solid loses its surface, walls and hidden colliders do
+    /// not, and the rest of the scene stays byte for byte.
+    #[test]
+    fn grass_is_no_wall() {
+        let d = track("grass", false);
+        for s in ["materials", "static_mesh"] {
+            std::fs::create_dir_all(d.join(s)).unwrap();
+        }
+        let text = |m: &mut Msg, n: u32, s: &str| m.push(n, Val::Bytes(s.as_bytes().to_vec()));
+        for (n, blend, sides) in [("3dgrass2_2s", 1u64, 2u64), ("fence", 1, 2), ("grass_flat", 0, 0)] {
+            let mut m = Msg::default();
+            text(&mut m, 1, "DefaultMaterial");
+            m.set_varint(2, blend);
+            m.set_varint(6, sides);
+            std::fs::write(d.join(format!("materials/{n}.material")), m.encode()).unwrap();
+        }
+        let mut scene = Msg::default();
+        for (k, (mesh, mat, hidden)) in [("wall_grass", "3dgrass2_2s", 0u64), ("wall_fence", "fence", 0), ("wall_bank", "grass_flat", 0), ("collider_wall", "3dgrass2_2s", 1)].into_iter().enumerate() {
+            let (mut b, mut l, mut m) = (Msg::default(), Msg::default(), Msg::default());
+            text(&mut b, 4, &format!("content\\tracks\\some_track\\materials\\{mat}.material"));
+            l.push(4, Val::Msg(b));
+            m.push(5, Val::Msg(l));
+            std::fs::write(d.join(format!("static_mesh/{mesh}.mesh")), m.encode()).unwrap();
+            let (mut s, mut a, mut e) = (Msg::default(), Msg::default(), Msg::default());
+            text(&mut s, 1, &format!("content\\tracks\\some_track\\static_mesh\\{mesh}.mesh"));
+            text(&mut s, 2, "WALL");
+            if hidden != 0 {
+                s.set_varint(3, hidden);
+            }
+            a.push(100, Val::Msg(s));
+            text(&mut e, 1, mesh);
+            e.set_varint(2, k as u64 + 1);
+            e.push(50, Val::Msg(a));
+            scene.push(2, Val::Msg(e));
+        }
+        let p = d.join("some_track.scene");
+        std::fs::write(&p, scene.encode()).unwrap();
+        let r = run(&d, true).unwrap();
+        assert_eq!((r.found[0].state, r.files.len()), (State::Wrong, 1), "{:?}", r.found);
+        assert_eq!(std::fs::read(&p).unwrap(), scene.encode());
+        assert_eq!(run(&d, false).unwrap().found[0].state, State::Mended);
+        let new = Msg::parse(&std::fs::read(&p).unwrap()).unwrap();
+        let of = |m: &Msg| -> Vec<Option<String>> { m.subs(2).iter().map(|e| e.sub(50).unwrap().sub(100).unwrap().str(2)).collect() };
+        assert_eq!(of(&new), [None, Some("WALL".into()), Some("WALL".into()), Some("WALL".into())]);
+        for (a, b) in new.subs(2).iter().zip(scene.subs(2)).skip(1) {
+            assert_eq!(a.encode(), b.encode());
+        }
+        assert!(run(&d, false).unwrap().files.is_empty());
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 }

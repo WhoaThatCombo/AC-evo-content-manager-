@@ -57,7 +57,7 @@ const USAGE: &str = "aceconv <command> ...
   track repair <installed track dir> [--check]
                                             mend known faults of an earlier version (pit lane zones
                                             over the racing line, limiter all along the lane, a pit
-                                            lane that runs a whole lap); --check: only say what is wrong.
+                                            lane that runs a whole lap, grass that is solid); --check: only say what is wrong.
                                             0 = nothing (left) to do, 2 = something is wrong still,
                                             1 = refused, not a track of this converter
   track-scan <ac1 track dir>...             scan AC1 tracks: layouts, meshes, spawns, AI lines

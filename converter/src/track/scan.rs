@@ -34,12 +34,21 @@
 //!   with meshes whose key it does not know; ours: such a mesh becomes an
 //!   EVO wall when it is steep (area-weighted |normal.y| < 0.5) or named like
 //!   a wall, else the default ROAD surface.
+//! - **Not physics**: a grass or tree picture called `3dgrast1`, `2Dtree` or
+//!   only `12`: the digits are no physics prefix ([`is_plant`]). Taken for
+//!   walls, Zolder's grass tufts stopped the game's AI 0.87 m beside its
+//!   line at 215 km/h.
 //! - **Surfaces**: each layout's `data\surfaces.ini`, plus AC1's global
 //!   `system\data\surfaces.ini` (ROAD, GRASS, KERB, SAND) for keys a track
 //!   uses without defining them.
-//! - **Lift**: none. Stock EVO tracks drive below y = 0 (measured: spa's
-//!   road reaches -29.0 m, suzuka's walls -9.1 m), so positions are kept;
-//!   [`LIFT`] is the one place to change that.
+//! - **Lift**: positions are kept (stock EVO tracks drive below y = 0 too:
+//!   spa's road reaches -29.0 m, suzuka's walls -9.1 m), but far below it the
+//!   game draws a black sky and gives no sky light (seen in it: a map at -67 m,
+//!   ek_happogahara at -141 .. -263 m nearly black at 13:00; neither the
+//!   track's altitude nor the haze's minimum changes that). A track whose
+//!   racing line goes below [`LOWEST`] is lifted, all of it, by whole metres
+//!   until the line's lowest point is above 0 ([`Scan::lift`]). It happens
+//!   while reading: models, AI lines, cameras, CSP lights and tree lists.
 
 use anyhow::{bail, Context, Result};
 use crate::det::HashMap;
@@ -51,8 +60,27 @@ use crate::ac1::kn5::{self, Kn5, Material, Mesh, NodeKind, Texture};
 use crate::ac1::kn5_decrypt::{self, Kn5Bytes};
 use crate::ac1::ui::TrackUi;
 
-/// Vertical offset applied to everything (see the module notes).
-pub const LIFT: f32 = 0.0;
+/// How deep a racing line may lie as it is, m (see the module notes).
+pub const LOWEST: f32 = -30.0;
+
+/// `y + lift` in every "x, y, z" that sections named `prefix*` have under
+/// `keys`; what else stands there stays.
+fn raise(i: &mut Ini, prefix: &str, but: &str, keys: &[&str], lift: f32) {
+    let mut new = Vec::new();
+    for (s, kv) in i.with_prefix(prefix).filter(|(s, _)| but.is_empty() || !s.starts_with(but)) {
+        for k in keys {
+            let Some(v) = kv.get(*k) else { continue };
+            let mut p: Vec<String> = v.split(',').map(|x| x.trim().to_string()).collect();
+            if let Some(y) = p.get(1).and_then(|y| ini::num_of(y)).filter(|_| p.len() >= 3) {
+                p[1] = format!("{}", y as f32 + lift);
+                new.push((s.to_string(), *k, p.join(", ")));
+            }
+        }
+    }
+    for (s, k, v) in new {
+        i.put(&s, &[(k, v)]);
+    }
+}
 
 /// AC1's global surfaces (`system\data\surfaces.ini` of the AC1 install),
 /// used when that file cannot be read.
@@ -456,6 +484,9 @@ pub struct Scan<'s> {
     pub csp: Option<(PathBuf, Ini)>,
     /// things worth telling the user (skipped items, guesses)
     pub notes: Vec<String>,
+    /// metres everything was raised by (see the module notes); what reads
+    /// heights from other files of the track adds it
+    pub lift: f32,
     /// kn5 bytes read since the maps were last trimmed (see `Source::trim`)
     touched: std::sync::atomic::AtomicUsize,
 }
@@ -519,7 +550,7 @@ pub fn placement(position: [f32; 3], rotation: [f32; 3]) -> [f32; 16] {
         }
     }
     m[12] = position[0];
-    m[13] = position[1] + LIFT;
+    m[13] = position[1];
     m[14] = position[2];
     m
 }
@@ -541,6 +572,19 @@ pub fn image_dims(b: &[u8]) -> Option<(u32, u32)> {
 
 impl<'s> Scan<'s> {
     pub fn new(src: &'s Source) -> Result<Scan<'s>> {
+        let s = Self::lifted(src, 0.0)?;
+        let low = s.layouts.iter().flat_map(|l| l.fast_lane.iter()).flat_map(|a| a.points.iter()).map(|p| p.pos[1]).filter(|y| y.is_finite()).fold(f32::INFINITY, f32::min);
+        if !(low < LOWEST && low > -9000.0) {
+            return Ok(s);
+        }
+        drop(s);
+        let lift = (-low).ceil();
+        let mut s = Self::lifted(src, lift)?;
+        s.notes.push(format!("lifted by {lift} m: the racing line went down to {low:.0} m, and the game has no sky light that far below 0"));
+        Ok(s)
+    }
+
+    fn lifted(src: &'s Source, lift: f32) -> Result<Scan<'s>> {
         let mut notes = src.notes.clone();
         // ---- kn5 files, parsed once
         let mut models: Vec<Model<'s>> = Vec::new();
@@ -650,7 +694,7 @@ impl<'s> Scan<'s> {
                 match std::fs::read(&p).map_err(anyhow::Error::from).and_then(|b| ai::parse(&b)) {
                     Ok(mut a) => {
                         for pt in &mut a.points {
-                            pt.pos[1] += LIFT;
+                            pt.pos[1] += lift;
                         }
                         Some(a)
                     }
@@ -668,7 +712,7 @@ impl<'s> Scan<'s> {
         for (li, l) in src.layouts.iter().enumerate() {
             for mref in &l.models {
                 let Some(mi) = models.iter().position(|m| m.file.eq_ignore_ascii_case(&mref.file)) else { continue };
-                let place = placement(mref.position, mref.rotation);
+                let place = placement([mref.position[0], mref.position[1] + lift, mref.position[2]], mref.rotation);
                 let key = (mref.file.to_lowercase(), [mref.position[0].to_bits(), mref.position[1].to_bits(), mref.position[2].to_bits(), mref.rotation[0].to_bits(), mref.rotation[1].to_bits(), mref.rotation[2].to_bits()]);
                 for n in &models[mi].nodes {
                     if n.name.to_uppercase().starts_with("AC_") && n.mesh.is_none() {
@@ -706,7 +750,8 @@ impl<'s> Scan<'s> {
                     }
                     let material = models[mi].mat_global.get(m.material_id.max(0) as usize).copied().unwrap_or(0);
                     let drawn = n.shown && m.visible && m.renderable;
-                    let role = match physics_key(&n.name, &surfaces, &globals) {
+                    let plant = is_plant(&n.name, models[mi].materials.get(m.material_id.max(0) as usize).map_or("", |m| &m.shader), &surfaces, &globals);
+                    let role = match physics_key(&n.name, &surfaces, &globals).filter(|_| !plant) {
                         Some(Ok(k)) => {
                             let si = match surfaces.iter().position(|s| s.key == k) {
                                 Some(i) => i,
@@ -773,7 +818,21 @@ impl<'s> Scan<'s> {
             child_ci(&c.join("loaded"), &format!("{}.ini", src.folder)).or_else(|| child_ci(&c, &format!("{}.ini", src.folder)))
         }).and_then(|p| read_text(&p).map(|t| (p, parse_csp(&t))));
         src.trim();
-        Ok(Scan { src, folder: src.folder.clone(), layouts, models, materials, textures, surfaces, meshes, csp, notes, touched: Default::default() })
+        let mut csp = csp;
+        if lift != 0.0 {
+            for l in &mut layouts {
+                for f in ["cameras.ini", "cameras_1.ini"] {
+                    if let Some(i) = l.data.get_mut(f) {
+                        raise(i, "CAMERA_", "", &["POSITION"], lift);
+                    }
+                }
+            }
+            if let Some((_, i)) = &mut csp {
+                // (a series' lamps stand on its meshes)
+                raise(i, "LIGHT_", "LIGHT_SERIES", &["POSITION", "LINE_FROM", "LINE_TO"], lift);
+            }
+        }
+        Ok(Scan { src, folder: src.folder.clone(), layouts, models, materials, textures, surfaces, meshes, csp, notes, lift, touched: Default::default() })
     }
 
     /// The kn5 mesh of a placed instance.
@@ -886,6 +945,24 @@ pub fn physics_key(name: &str, track: &[Surface], global: &[Surface]) -> Option<
     })
 }
 
+/// A plant whose name only looks like a physics mesh's: `2D...` / `3D...` or
+/// nothing but digits, drawn with AC1's grass or tree shader, and no surface
+/// key right behind the digits. Of 63 AC1 tracks two have them: Zolder
+/// (`3dgrast1`, some fifty) and nohesi_415 (trees named `1`, `2`, `12`);
+/// `2WALL_track` with a leaf picture and `1QUARRY` with a tree's stay solid.
+fn is_plant(name: &str, shader: &str, track: &[Surface], global: &[Surface]) -> bool {
+    let s = shader.to_ascii_lowercase();
+    if !(s.starts_with("ksgrass") || s.starts_with("kstree")) {
+        return false;
+    }
+    let digits = name.bytes().take_while(|c| c.is_ascii_digit()).count();
+    let rest = name[digits..].to_uppercase();
+    if track.iter().chain(global).any(|s| !s.key.is_empty() && rest.starts_with(&s.key)) || has_wall_word(&rest) {
+        return false;
+    }
+    digits > 0 && (matches!(&name[..digits], "2" | "3") && rest.starts_with('D') || !rest.contains(|c: char| c.is_ascii_alphabetic()))
+}
+
 fn has_wall_word(rest: &str) -> bool {
     ["WALL", "FENCE", "BARRIER", "GUARD", "RAIL", "ARMCO", "TYRE", "TIRE"].iter().any(|w| rest.contains(w))
 }
@@ -917,11 +994,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn heights_in_files_are_raised() {
+        let mut i = ini::parse("[CAMERA_0]\nNAME=1\nPOSITION=58.9 ,-140.5 ,-467.7\nFORWARD=0,-1,0\n[LIGHT_1]\nLINE_FROM=1, 2, 3\nLINE_TO=4,5,6\n[LIGHT_SERIES_0]\nPOSITION=1,2,3\n");
+        raise(&mut i, "CAMERA_", "", &["POSITION"], 150.0);
+        raise(&mut i, "LIGHT_", "LIGHT_SERIES", &["POSITION", "LINE_FROM", "LINE_TO"], 150.0);
+        assert_eq!(i.nums("CAMERA_0", "POSITION").iter().map(|v| (v * 10.0).round() as i32).collect::<Vec<_>>(), [589, 95, -4677]);
+        assert_eq!((i.nums("CAMERA_0", "FORWARD"), i.nums("LIGHT_1", "LINE_TO"), i.nums("LIGHT_SERIES_0", "POSITION")), (vec![0.0, -1.0, 0.0], vec![4.0, 155.0, 6.0], vec![1.0, 2.0, 3.0]));
+    }
+
+    #[test]
     fn placement_convention() {
         // heading 90: AC1 local +Z (forward) turns to world +X, translation last
         let m = placement([10.0, 2.0, -5.0], [90.0, 0.0, 0.0]);
         let p = kn5::xform(&m, [0.0, 0.0, 1.0]);
-        assert!((p[0] - 11.0).abs() < 1e-5 && (p[1] - 2.0 - LIFT).abs() < 1e-5 && (p[2] + 5.0).abs() < 1e-5, "{p:?}");
+        assert!((p[0] - 11.0).abs() < 1e-5 && (p[1] - 2.0).abs() < 1e-5 && (p[2] + 5.0).abs() < 1e-5, "{p:?}");
         // a node matrix composes before the placement (world = local * place)
         let mut node = kn5::IDENTITY;
         node[12] = 1.0;
@@ -943,6 +1029,16 @@ mod tests {
         assert_eq!(physics_key("ROAD", &track, &[]), None);
         assert_eq!(physics_key("3WALL", &track, &[]), Some(Err("WALL".into())));
         assert_eq!(physics_key("3GRASS", &track, &[s("GRASS")]), Some(Ok("GRASS".into())));
+    }
+
+    #[test]
+    fn plants_are_not_walls() {
+        let track = [Surface { key: "ROAD".into(), ..Default::default() }, Surface { key: "DIRT".into(), ..Default::default() }];
+        let p = |n: &str, s: &str| is_plant(n, s, &track, &[Surface { key: "GRASS".into(), ..Default::default() }]);
+        assert!(p("3dgrast1", "ksGrass") && p("3DGras4.5_2", "ksGrass") && p("3DGRASS_7", "ksGrass") && p("2dtrees", "ksTree") && p("12", "ksTree") && p("12.001", "ksTree"));
+        // real ones: a surface, a wall, a cliff with trees on its picture
+        assert!(!p("3DIRT_1", "ksGrass") && !p("1GRASS", "ksGrass") && !p("2WALL_track", "ksTree") && !p("1QUARRY_SUB", "ksTree") && !p("1ARASS_cliff", "ksTree"));
+        assert!(!p("3dkerb", "ksPerPixel") && !p("grass3", "ksGrass"));
     }
 
     #[test]

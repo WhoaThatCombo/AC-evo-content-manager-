@@ -81,6 +81,29 @@ pub enum Src {
     /// `color`'s RGB with `alpha`'s alpha (AC1 MultiMap alpha-test: the
     /// cutout is in txNormal, `look::cutout_slot`)
     AlphaOf { color: usize, alpha: usize },
+    /// a lawn's texture without any colour, in grass green ([`GRASS_HUE`])
+    GreyGrass(usize),
+}
+
+/// Grass green, linear, of luma 1: the hue of stock lawns (the tufts' and the
+/// ground's own green, brands_hatch and spa: about (0.9, 1.1, 0.4)). For a
+/// lawn that has none: New Jersey's `grassgreendetail1.dds` is grey (70, 70,
+/// 70), which AC1 shows as dark grey and stock's brightness for grass made
+/// snow of; the tufts take the ground's colour and were grey too.
+pub const GRASS_HUE: [f32; 3] = [0.92, 1.08, 0.44];
+
+/// No colour to speak of: the mean's channels (sRGB) within 6 of 255 of each
+/// other, on a texture that is neither near black nor white (snow, and the
+/// near white detail maps of 14 tracks, which others colour).
+pub fn colourless(mean: [f32; 3]) -> bool {
+    let s = mean.map(|c| srgb(c.clamp(0.0, 1.0)) as i32);
+    let (lo, hi) = (s[0].min(s[1]).min(s[2]), s[0].max(s[1]).max(s[2]));
+    (13..200).contains(&hi) && hi - lo <= 6
+}
+
+/// `c` (linear) of that hue at its own brightness; what colour it has stays.
+pub fn as_grass(c: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|k| c[k] * GRASS_HUE[k])
 }
 
 #[derive(Clone, Debug)]
@@ -313,6 +336,16 @@ impl Textures {
         let decode = |t: usize| texture::decode_any(&scan.texture_bytes(t));
         let mut img = match &job.src {
             Src::Ac1(t) => sized(decode(*t)?, cap),
+            Src::GreyGrass(t) => {
+                let mut img = sized(decode(*t)?, cap);
+                for p in img.px.chunks_exact_mut(4) {
+                    let c = as_grass([l[p[0] as usize], l[p[1] as usize], l[p[2] as usize]]);
+                    for k in 0..3 {
+                        p[k] = srgb(c[k].min(1.0));
+                    }
+                }
+                img
+            }
             Src::Rough { maps, spec, exp } => {
                 let mut img = sized(decode(*maps)?, cap);
                 for p in img.px.chunks_exact_mut(4) {
@@ -480,6 +513,17 @@ impl Textures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grey_lawn_turns_green() {
+        let lin = |c: [u8; 3]| c.map(|x| lut()[x as usize]);
+        // New Jersey's grass; a green lawn, a dry one and black stay
+        assert!(colourless(lin([70, 70, 70])));
+        assert!(!colourless(lin([72, 80, 45])) && !colourless(lin([103, 92, 79])) && !colourless(lin([5, 5, 5])) && !colourless(lin([231, 229, 231])));
+        let g = as_grass(lin([70, 70, 70]));
+        let luma = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
+        assert!((luma / lut()[70] - 1.0).abs() < 0.01 && g[1] > g[0] && g[0] > 1.8 * g[2], "{g:?}");
+    }
 
     #[test]
     fn sizes_and_colour() {

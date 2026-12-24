@@ -201,7 +201,7 @@ pub fn read(scan: &Scan, track_id: &str) -> Lists {
             let wf = var.width[0] + (var.width[1] - var.width[0]) * uniform(&mut st);
             let yaw = var.angle[0] + (var.angle[1] - var.angle[0]) * uniform(&mut st);
             let (height, width) = if m.is_some() { (mh * size, mw * size * wf) } else { (mh, mw) };
-            out.trees.push(CspTree { pos: [p[0], p[1], p[2]], height, width, yaw, colour: col.unwrap_or([0.08, 0.12, 0.05]), model: model.to_lowercase() });
+            out.trees.push(CspTree { pos: [p[0], p[1] + scan.lift, p[2]], height, width, yaw, colour: col.unwrap_or([0.08, 0.12, 0.05]), model: model.to_lowercase() });
         }
         if missing > 0 {
             out.notes.push(format!("CSP tree list {rel}: {missing} trees of unreadable models (10 m assumed)"));
