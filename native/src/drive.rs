@@ -162,6 +162,9 @@ fn set(kw: Value) {
     with_job(|job| {
         if kw.contains_key("started") {
             job.insert("steps".into(), json!([]));
+            for k in ["kept", "cold", "answered"] {
+                job.remove(k);
+            }
             CANCEL.store(false, Ordering::SeqCst);
         }
         let ph = kw.get("phase").and_then(|v| v.as_str()).map(String::from);
@@ -839,7 +842,16 @@ fn close_running_game() -> Result<(), Cancelled> {
     while pids.iter().any(|p| procs::alive(*p)) && t0.elapsed() < Duration::from_secs(20) {
         sleep(0.2)?;
     }
-    procs::invalidate_snapshot();
+    let gone = !pids.iter().any(|p| procs::alive(*p));
+    let t1 = Instant::now();
+    loop {
+        procs::invalidate_snapshot();
+        // (ended, but still listed for a moment)
+        if !gone || !game_running() || t1.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+        sleep(0.2)?;
+    }
     if game_running() {
         for pid in procs::pids_named(&["AssettoCorsaEVO"]) {
             procs::kill(pid);
@@ -855,6 +867,118 @@ fn close_running_game() -> Result<(), Cancelled> {
     // again; our own start only needs the game's files let go of
     sleep(if launch::goes_direct() { 1.0 } else { 3.0 })?;
     Ok(())
+}
+
+/// Anything put into the mods folder since `start` (epoch seconds)? The game
+/// reads its packages once, as it starts.
+fn mods_changed_since(start: i64) -> bool {
+    let newer = |p: &Path| std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(false, |d| d.as_secs() as i64 > start - 2);
+    let mods = PathBuf::from(crate::mods::mods_dir());
+    let tracks = PathBuf::from(crate::trackimport::tracks_dir());
+    newer(&mods) || newer(&tracks)
+        || [&mods, &tracks].into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten()
+            .any(|e| newer(&e.path()) && (e.path().is_dir() || e.file_name().to_string_lossy().to_lowercase().ends_with(".kspkg")))
+}
+
+/// The running game's log and when that game started.
+fn running_log() -> Option<(PathBuf, i64)> {
+    let dir = Path::new(&gamesettings::settings_dir()).join("Logs");
+    let path = std::fs::read_dir(dir).ok()?.flatten().filter(|e| {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        n.starts_with("log-") && n.ends_with(".txt")
+    }).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).max_by_key(|x| x.0)?.1;
+    let mut head = vec![];
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(&path).ok()?, 4000), &mut head).ok()?;
+    let t = first_log_stamp(&String::from_utf8_lossy(&head))?;
+    Some((path, t))
+}
+
+/// Take the running game back to its garage, to go on from there without a new
+/// start. Err(why not): it has to be started anew.
+fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
+    let no = |s: &str| Ok(Err(s.to_string()));
+    if !config::load().get("keep_game").and_then(|v| v.as_bool()).unwrap_or(true) {
+        return no("switched off in Settings");
+    }
+    if job_get("cold") == json!(true) {
+        return no("it did not work with the running game");
+    }
+    if !gameui::listening() {
+        return no("its menu cannot be reached");
+    }
+    let Some((log, start)) = running_log() else { return no("no log of it") };
+    if mods_changed_since(start) {
+        return no("the mods have changed since it started");
+    }
+    let Some(t0) = gameui::page_clock() else { return no("its menu does not answer") };
+    sleep(0.3)?;
+    if gameui::page_clock().map_or(true, |t| t <= t0) {
+        return no("its menu is stuck");
+    }
+    set(json!({"phase": "leaving_session", "hint": "back to the garage"}));
+    // (a session that is still loading takes the wish to leave only at its end)
+    let mut until = Instant::now() + Duration::from_secs(75);
+    let (mut left, mut home) = (None::<Instant>, None::<Instant>);
+    let every = |t: &mut Option<Instant>, s: u64| {
+        let go = t.map_or(true, |t| t.elapsed() >= Duration::from_secs(s));
+        if go { *t = Some(Instant::now()); }
+        go
+    };
+    while Instant::now() < until && game_running() {
+        let boot = gameui::boot_state();
+        let page = gameui::boot_page(&boot);
+        // on its way into a session: the page is still the garage's
+        if boot.contains("|Session|") {
+            set(json!({"phase": "leaving_session", "hint": "waiting for the last session to load"}));
+            sleep(0.4)?;
+            continue;
+        }
+        if gameui::home_ready(&boot) && boot.contains("|car|") {
+            // what the last session left in the log's memory belongs to it
+            gameui::flush_log();
+            sleep(0.5)?;
+            let at = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+            job_put("kept", json!({"log": log.to_string_lossy(), "at": at}));
+            logs::info("drive: going on with the running game");
+            return Ok(Ok(()));
+        }
+        // (the pit menu knows a car, the track itself does not)
+        if boot.contains("|nocar|") || page.contains("ingame") || gameui::in_pits(Some(&boot)) {
+            if every(&mut left, 12) {
+                let r = gameui::leave_session();
+                logs::info(format!("drive: leaving the session ({boot}): {r}"));
+                if r.get("value") == Some(&json!("exit")) {
+                    until = until.min(Instant::now() + Duration::from_secs(30));
+                } else {
+                    left = None;
+                }
+            }
+        } else if boot.contains("|car|") && page != "intro" && every(&mut home, 4) {
+            logs::info(format!("drive: on {page:?}, sending the menu home: {}", py_repr(&gameui::go_home())));
+        }
+        sleep(0.4)?;
+    }
+    no("it did not get back to its garage")
+}
+
+fn kept() -> bool {
+    job_get("kept").is_object()
+}
+
+/// Go on with the running game (true), or close it for a new start.
+fn keep_or_close() -> Result<bool, Cancelled> {
+    if !game_running() {
+        return Ok(false);
+    }
+    match garage_of_running_game()? {
+        Ok(()) => Ok(true),
+        Err(why) => {
+            logs::info(format!("drive: a new start of the game: {why}"));
+            close_running_game()?;
+            Ok(false)
+        }
+    }
 }
 
 /// Did the dedicated server's own log end with the lobby's UDP shutdown?
@@ -936,6 +1060,9 @@ fn open_menu_if_waiting(why: &str) {
 }
 
 fn launch_for_join() -> Result<(), String> {
+    if kept() {
+        return Ok(());
+    }
     set(json!({"phase": "launching_game", "hint": "launching the game"}));
     launch_game()
 }
@@ -1000,7 +1127,7 @@ fn run_local(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         "server_udp_port": tcp,
         "cars": servers::allowed_car_ids(&prof),
     });
-    close_running_game()?;
+    keep_or_close()?;
     if let Err(f) = launch_for_join() {
         set(json!({"phase": "failed", "fault": f}));
         return Ok(());
@@ -1093,11 +1220,13 @@ fn py_repr(v: &Value) -> String {
 /// Free roam alone on the game's own map.
 fn run_roam(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     stop_leftover_server();
-    close_running_game()?;
+    let kept = keep_or_close()?;
     std::thread::spawn(|| { ensure_backend(); });
-    set(json!({"phase": "launching_game", "hint": "launching free roam", "fault": ""}));
+    if !kept {
+        set(json!({"phase": "launching_game", "hint": "launching free roam", "fault": ""}));
+    }
     job_put("t_launch", json!(now_f()));
-    if let Err(f) = launch_game() {
+    if let Err(f) = if kept { Ok(()) } else { launch_game() } {
         set(json!({"phase": "failed", "fault": f}));
         return Ok(());
     }
@@ -1175,12 +1304,13 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
     if host.is_empty() || tcp == 0 {
         return Ok(json!({"ok": false, "error": "that server has no address"}));
     }
-    if state == "loading" {
+    if state == "loading" || kept() {
         let udp = match int0(sv.get("server_udp_port")) { 0 => tcp, u => u };
         let who = if model.is_empty() { gameui::current_car_name() } else { model.clone() };
         match join_from_loading(&host, tcp as u32, udp as u32, &pw, &who)? {
             Ok(()) => return await_connected(json!({"ok": true, "value": "direct"}), joined),
             Err(Some(e)) => {
+                job_put("answered", json!(true));
                 open_menu_if_waiting(&e);
                 return Ok(json!({"ok": false, "error": e}));
             }
@@ -1361,6 +1491,26 @@ fn log_says_connected(log: &str) -> bool {
     log.lines().filter_map(|l| l.split_once("Established connection to server ")).any(|(_, to)| !to.starts_with(":0"))
 }
 
+/// Why the server turned us away, from the game's log.
+fn log_says_refused(log: &str) -> Option<String> {
+    let l = log.lines().rev().find(|l| l.contains("Couldn't connect to server "))?;
+    let why = l.rsplit_once("(reason: ")?.1.trim_end().trim_end_matches(')');
+    let w = why.to_lowercase();
+    Some(if w.contains("car") {
+        "the server has another version of this car, or does not have it - both sides need the same file".into()
+    } else if w.contains("track") || w.contains("content") {
+        "the server has another version of its track or cars than you - both sides need the same files".into()
+    } else if w.contains("password") {
+        "the password for this server is wrong or missing".into()
+    } else if w.contains("full") {
+        "this server is full".into()
+    } else if w.contains("timeout") || w.contains("timed out") {
+        "the server did not answer - it may be offline or restarting".into()
+    } else {
+        format!("the server refused: {why}")
+    })
+}
+
 /// The join was sent: wait until the game (or our own server) says it is in.
 fn await_connected(picked: Value, joined: Option<&dyn Fn() -> bool>) -> Result<Value, Cancelled> {
     set(json!({"phase": "joining", "hint": "Connect sent — waiting for the session"}));
@@ -1368,8 +1518,9 @@ fn await_connected(picked: Value, joined: Option<&dyn Fn() -> bool>) -> Result<V
     // no more inspector traffic: a second Connect while physics loads
     // access-violates the physics thread. For our own server `joined` asks
     // the server itself (its client count) - a real answer.
-    let direct = early();
+    let direct = early() || kept();
     let until = Instant::now() + Duration::from_secs(if joined.is_some() { 90 } else if direct { 30 } else { 40 });
+    let mut before = String::new();
     while Instant::now() < until {
         if !game_running() {
             return Ok(json!({"ok": false, "error": "the game closed while joining (likely a crash — try Join again)"}));
@@ -1383,11 +1534,24 @@ fn await_connected(picked: Value, joined: Option<&dyn Fn() -> bool>) -> Result<V
         if log_says_connected(&txt) || txt.contains("Game Started!") {
             return Ok(json!({"ok": true, "join": picked, "connected": true}));
         }
+        if direct {
+            if let Some(why) = log_says_refused(&txt) {
+                job_put("answered", json!(true));
+                open_menu_if_waiting(&why);
+                return Ok(json!({"ok": false, "error": why}));
+            }
+            // nothing new in the log: either nobody answers, or the answer waits in it
+            if txt == before {
+                gameui::flush_log();
+            }
+            before = txt;
+        }
         sleep(0.8)?;
     }
     // ⚠ the game answers a direct join with OK before it has tried, and says
     // nothing when nobody is there
     if direct {
+        job_put("answered", json!(true));
         open_menu_if_waiting("the server did not answer");
         return Ok(json!({"ok": false, "error": "the server did not answer - it may be offline or restarting"}));
     }
@@ -1405,7 +1569,7 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         return Ok(());
     }
     ensure_backend();
-    close_running_game()?;
+    keep_or_close()?;
     if let Err(f) = launch_for_join() {
         set(json!({"phase": "failed", "fault": f}));
         return Ok(());
@@ -1423,9 +1587,19 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
 
 fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     stop_leftover_server();
-    close_running_game()?;
+    let kept = keep_or_close()?;
     set(json!({"phase": "writing", "hint": "writing the single-player session", "fault": "", "join": null, "wrote": null}));
-    let wrote = write_gamemode(pick);
+    let wrote = if kept {
+        // the saves are for the next start: the page is told instead
+        let mode = mode_name(pick);
+        match event(pick).map(|ev| check_session(&ev, &mode).map(|_| session_for_mode(&ev, &mode))) {
+            None => json!({"ok": false, "error": "that track index is not in the list"}),
+            Some(Err(e)) => json!({"ok": false, "error": e}),
+            Some(Ok(ev)) => json!({"ok": true, "mode": mode, "track": ev["track"], "layout": ev["layout"], "car_model": car_model(&s_or(get(pick, "car")))}),
+        }
+    } else {
+        write_gamemode(pick)
+    };
     let mut w = Map::new();
     for k in ["ok", "mode", "track", "layout", "car_model", "error"] {
         w.insert(k.into(), wrote.get(k).cloned().unwrap_or(Value::Null));
@@ -1437,9 +1611,11 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     }
     let mode = s_of(wrote.get("mode"));
     std::thread::spawn(|| { ensure_backend(); });
-    set(json!({"phase": "launching_game", "hint": format!("launching {mode} at {}", s_of(wrote.get("track")))}));
+    if !kept {
+        set(json!({"phase": "launching_game", "hint": format!("launching {mode} at {}", s_of(wrote.get("track")))}));
+    }
     job_put("t_launch", json!(now_f()));
-    if let Err(f) = launch_game() {
+    if let Err(f) = if kept { Ok(()) } else { launch_game() } {
         set(json!({"phase": "failed", "fault": f}));
         return Ok(());
     }
@@ -1457,7 +1633,14 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
 }
 
 fn run(pick: Map<String, Value>) {
-    run_job(pick);
+    run_job(pick.clone());
+    // the running game would not do it, for a reason of its own: a new start
+    if kept() && phase() == "failed" && job_get("answered") != json!(true) {
+        logs::info(format!("drive: once more, with a new start of the game ({})", s_or(Some(&job_get("fault")))));
+        with_job(|j| { j.remove("kept"); });
+        job_put("cold", json!(true));
+        run_job(pick);
+    }
     if phase() != "launched" {
         open_menu_if_waiting(&phase());
     }
@@ -1487,6 +1670,13 @@ fn run_job(pick: Map<String, Value>) {
 /// Newest log for THIS Drive. Steam may write a tiny stub then a real one.
 fn this_boot_log() -> String {
     let since = int0(Some(&job_get("started")));
+    let k = job_get("kept");
+    if let Some(p) = k.get("log").and_then(|v| v.as_str()) {
+        // the running game's log, from where this Drive took it over
+        let Ok(b) = std::fs::read(p) else { return String::new() };
+        let at = (k["at"].as_u64().unwrap_or(0) as usize).max(b.len().saturating_sub(250_000)).min(b.len());
+        return String::from_utf8_lossy(&b[at..]).into_owned();
+    }
     let folder = Path::new(&gamesettings::settings_dir()).join("Logs");
     let Ok(rd) = std::fs::read_dir(&folder) else { return String::new() };
     let mut cands: Vec<(u64, PathBuf)> = Vec::new();
@@ -1617,7 +1807,7 @@ fn wait_ready(deadline: Instant, lobby: bool) -> Result<String, Cancelled> {
 /// session is already decided, so say what could not be pressed and hand
 /// over.
 fn ui_failed(poked: &Value, where_: &str) -> bool {
-    if game_running() {
+    if game_running() && !kept() {
         let why = err_of(poked, "the menu did not respond");
         set(json!({"phase": "launched",
             "hint": format!("the game is up and your session is set — press Start in the menu to go (ACECM could not: {why})"),
@@ -1681,7 +1871,12 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         logs::info(format!("drive car already {have}"));
     }
     set(json!({"phase": "setting_conditions", "hint": "setting weather, time and mode"}));
-    match gameui::apply_conditions(&Value::Object(pick.clone()), "CLEAR", 13, 0) {
+    // (a new start reads grip, time multiplier and a timed race from the save;
+    // the running game has to be told)
+    let mut told = pick.clone();
+    told.insert("time_mult".into(), json!(time_mult(pick)));
+    told.insert("race_seconds".into(), json!(if race_type(pick) == "TIME" { race_duration(pick) } else { 0 }));
+    match gameui::apply_conditions(&Value::Object(told), "CLEAR", 13, 0) {
         Ok(c) => logs::info(format!("drive conditions: {}", py_repr(&c))),
         Err(e) => return Ok(json!({"ok": false, "error": format!("could not set conditions: {e}")})),
     }
@@ -2313,6 +2508,14 @@ mod tests {
         assert!(!log_says_connected(garage));
         assert!(log_says_connected(&format!("{garage}{real}{garage}")));
         assert!(!log_says_connected(""));
+    }
+
+    #[test]
+    fn the_log_tells_why_a_server_refused() {
+        let l = "[t] [server] [error] Couldn't connect to server 127.0.0.1:9740 (reason: Invalid cars)\n[t] more\n";
+        assert!(log_says_refused(l).unwrap().contains("this car"));
+        assert_eq!(log_says_refused("[t] Couldn't connect to server 1.2.3.4:9 (reason: Something new)").unwrap(), "the server refused: Something new");
+        assert!(log_says_refused("Established connection to server 1.2.3.4:9700").is_none());
     }
 
     #[test]

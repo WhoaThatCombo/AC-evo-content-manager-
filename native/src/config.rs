@@ -46,6 +46,7 @@ pub fn defaults() -> Map<String, Value> {
         // the two mods of the game's exe (startpatch.rs), put back after updates
         "fast_start": false,
         "skip_menu": false,
+        "keep_game": true,
         "upnp": true,
         "default_tcp_port": 9700,
         "default_http_port": 8080

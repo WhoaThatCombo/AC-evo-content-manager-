@@ -336,6 +336,24 @@ pub fn selected_track(timeout: f64) -> String {
     if matches!(val.as_str(), "/" | "-" | "none" | "null" | "undefined") { String::new() } else { val }
 }
 
+/// Leave the session for the garage (what Quit in the pits does).
+pub fn leave_session() -> Value {
+    let e = "(function(){if(!window.ksUI)return 'no-ksUI';ksUI.requestNoResponse('GameMode','Exit');return 'exit'})()";
+    run(e, &menu_page(), 3.0, 1, false).unwrap_or_else(|e| json!({"ok": false, "error": e}))
+}
+
+/// The clock of the menu page: it stands still when the page is stuck.
+pub fn page_clock() -> Option<f64> {
+    run("String(performance.now())", &menu_page(), 2.0, 1, false).ok().and_then(|r| ok_str(&r)).and_then(|s| s.parse().ok())
+}
+
+/// The game writes its log in blocks: a last line can wait for minutes. Some
+/// lines of the page's own fill the block.
+pub fn flush_log() {
+    let e = "(function(){for(var i=0;i<10;i++)console.log('ACECM '+new Array(900).join('.'));return 1})()";
+    let _ = run(e, &menu_page(), 2.0, 1, false);
+}
+
 pub fn go_home() -> Value {
     let e = "(function(){if(!window.ksUI)return 'no-ksUI';\
              try{ksUI.goTo('menu.html','main/main');return 'home';}\
@@ -479,6 +497,9 @@ pub fn apply_conditions(pick: &Value, weather: &str, hour: i64, minute: i64) -> 
         "mode": mode,
         "aggressiveness": or("aggressiveness", "Safe"),
         "single_make": single,
+        "time_mult": pick.get("time_mult").cloned().unwrap_or(Value::Null),
+        "race_seconds": pick.get("race_seconds").cloned().unwrap_or(json!(0)),
+        "grip": s("grip").trim().to_uppercase(),
     });
     if ai {
         want["opponents"] = json!(pint(pick, "num_opponents", 10));

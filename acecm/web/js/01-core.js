@@ -323,6 +323,7 @@ const JOB_STEP = {
   joining: 'Join the server',
   capturing_list: 'Fetch the public server list',
   quitting_game: 'Close the game',
+  leaving_session: 'Back to the garage',
 };
 // what usually comes next, so the list can show the road ahead dimmed
 const JOB_PLAN = {

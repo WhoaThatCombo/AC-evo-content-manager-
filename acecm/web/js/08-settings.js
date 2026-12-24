@@ -171,11 +171,11 @@ async function settingsPage() {
   boot.innerHTML = '<h2>Faster start</h2>'
     + '<div class="tiny dim" style="margin-bottom:10px">Small changes to '
     + 'the game\'s program file. ACECM keeps a copy of it and puts them back '
-    + 'after a game update. Close the game first.</div>';
+    + 'after a game update. Close the game before you switch the first two.</div>';
   const mods = [
     ['fast', 'Start the game faster',
       'The game reads your mods once and no longer waits for its shaders. '
-      + 'With 47 car mods it starts in 25 seconds instead of 80.'],
+      + 'With 47 car mods it starts in about 30 seconds instead of 80.'],
     ['skip', 'Drive goes straight to the track',
       'Drive starts or joins from the loading screen. The menu opens when '
       + 'you leave the session, or when a server turns you away.'],
@@ -216,6 +216,23 @@ async function settingsPage() {
       }
     }
   });
+
+  // (no change to the game's file, so it works without the two above)
+  const klab = el('label', 'ctl');
+  const kbox = el('input');
+  kbox.type = 'checkbox';
+  kbox.checked = cfg.keep_game !== false;
+  kbox.onchange = async () => {
+    const r = await api('config', { keep_game: kbox.checked });
+    if (r && r.error) { toast(r.error, true); kbox.checked = !kbox.checked; return; }
+    toast(kbox.checked ? 'Drive keeps the game open' : 'Drive starts the game anew');
+  };
+  const knote = el('div', 'tiny dim', 'Drive changes car, track or server in '
+    + 'the open game, in a few seconds. It starts the game anew when that '
+    + 'does not work, or when your mods have changed.');
+  knote.style.margin = '2px 0 10px';
+  klab.append(kbox, document.createTextNode(' Keep the game open between drives'));
+  boot.append(klab, knote);
 
   // ---- in-game HUD -------------------------------------------------------
   const hud = el('div', 'card');

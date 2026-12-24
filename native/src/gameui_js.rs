@@ -517,6 +517,7 @@ pub const CONDITIONS: &str = r###"
     if (list[i].type === wtype) { wd = list[i]; break; }
   }
   var wres = wd ? 'no-client' : 'no-preset:' + list.length;
+  if (wd && want.grip) wd.initial_grip = 'InitialGrip_' + want.grip;
   if (wd && GAMEMODESELECTION.Client) {
     var wr = await req('SetWeather', { weather_data: wd });
     wres = (wr && wr.response) || 'ok';
@@ -528,6 +529,7 @@ pub const CONDITIONS: &str = r###"
     if (!sessions[j].time_of_day) sessions[j].time_of_day = {};
     sessions[j].time_of_day.hour = hour;
     sessions[j].time_of_day.minute = minute;
+    if (want.time_mult != null) sessions[j].time_of_day.time_multiplier = want.time_mult;
   }
   if (s0 && want.opponents != null) {
     s0.num_opponents = want.opponents | 0;
@@ -546,15 +548,15 @@ pub const CONDITIONS: &str = r###"
     sessions[1].duration_type = 'GameModeSelectionDuration_TIME';
     sessions[2].duration = (want.warmup_min | 0) * 60;
     sessions[2].duration_type = 'GameModeSelectionDuration_TIME';
-    sessions[3].duration = want.race_laps | 0;
-    sessions[3].duration_type = 'GameModeSelectionDuration_LAPS';
+    sessions[3].duration = (want.race_seconds || want.race_laps) | 0;
+    sessions[3].duration_type = 'GameModeSelectionDuration_' + (want.race_seconds ? 'TIME' : 'LAPS');
   } else if (s0 && want.duration_min != null && !want.opponents) {
     s0.duration = (want.duration_min | 0) * 60;
     s0.duration_type = 'GameModeSelectionDuration_TIME';
   } else if (s0 && want.race_laps != null && want.opponents != null
              && sessions.length < 4) {
-    s0.duration = want.race_laps | 0;
-    s0.duration_type = 'GameModeSelectionDuration_LAPS';
+    s0.duration = (want.race_seconds || want.race_laps) | 0;
+    s0.duration_type = 'GameModeSelectionDuration_' + (want.race_seconds ? 'TIME' : 'LAPS');
   }
   try {
     await GAMEMODESELECTION.save(data && data.mode, sessions);
