@@ -170,12 +170,52 @@ fn find_url_slot(data: &[u8]) -> Option<(usize, &'static str)> {
     find_local_url(data).map(|i| (i, "local"))
 }
 
-/// Keep a backup only while it belongs to the CURRENT game build (a patch
-/// flips a few bytes, so the same build is the same size).
+/// The same build of the game? Two builds can be of the same size (code is
+/// padded); the time stamp of the linker in the exe's header is another one.
+/// No patch touches it.
+fn same_build(a: &Path, b: &Path) -> bool {
+    let of = |p: &Path| -> Option<(u64, u32)> {
+        use std::io::Read;
+        let mut f = std::fs::File::open(p).ok()?;
+        let len = f.metadata().ok()?.len();
+        let mut h = Vec::new();
+        f.by_ref().take(4096).read_to_end(&mut h).ok()?;
+        let u32_at = |o: usize| h.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        let pe = u32_at(0x3c)? as usize;
+        Some((len, u32_at(pe.checked_add(8)?)?))
+    };
+    let a = of(a);
+    a.is_some() && a == of(b)
+}
+
+/// The game's exe, new. One that is marked read-only (a copy from a disc or a
+/// backup) is changed too, and stays marked: administrator rights would not
+/// help against that.
+#[allow(clippy::permissions_set_readonly_false)]
+pub(crate) fn write_exe(exe: &Path, data: &[u8]) -> std::io::Result<()> {
+    let marked = std::fs::metadata(exe).is_ok_and(|m| m.permissions().readonly());
+    let mark = |on: bool| {
+        if let Ok(m) = std::fs::metadata(exe) {
+            let mut p = m.permissions();
+            p.set_readonly(on);
+            let _ = std::fs::set_permissions(exe, p);
+        }
+    };
+    if marked {
+        mark(false);
+    }
+    let r = crate::safefs::write_atomic(exe, data);
+    if marked {
+        mark(true);
+    }
+    r
+}
+
+/// Keep a backup only while it belongs to the CURRENT game build.
 /// ⚠ The caller stops on Err: patching after a failed backup leaves no way back.
-pub(crate) fn refresh_backup(exe: &Path, bak: &Path, len: u64) -> Result<Value, String> {
-    if let Ok(m) = std::fs::metadata(bak) {
-        if m.len() == len {
+pub(crate) fn refresh_backup(exe: &Path, bak: &Path) -> Result<Value, String> {
+    if bak.exists() {
+        if same_build(exe, bak) {
             return Ok(json!({"kept": true}));
         }
         let stale = PathBuf::from(format!("{}.stale", bak.display()));
@@ -276,11 +316,11 @@ pub fn apply_redirect() -> Value {
         return json!({"ok": false, "error": "Kunos URL site is not intact — refusing"});
     }
     let bak = PathBuf::from(format!("{exe}.bak_prebackend"));
-    if let Err(e) = refresh_backup(Path::new(&exe), &bak, data.len() as u64) {
+    if let Err(e) = refresh_backup(Path::new(&exe), &bak) {
         return json!({"ok": false, "error": e});
     }
     data[off..off + slot].copy_from_slice(&want);
-    if let Err(e) = crate::safefs::write_atomic(Path::new(&exe), &data) {
+    if let Err(e) = write_exe(Path::new(&exe), &data) {
         *PROBE.lock().unwrap() = None;
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             return json!({"ok": false, "needs_admin": true, "error": format!("no permission to modify {exe}. Run ACECM as administrator once — Steam drops -backend=, so this rewrite is what actually points the client at us")});
@@ -307,7 +347,7 @@ pub fn restore_redirect() -> Value {
     }
     let Some((off, _)) = find_url_slot(&data) else { return json!({"ok": false, "error": "no local backend URL found to restore"}) };
     data[off..off + KUNOS_CLIENT_URL.len()].copy_from_slice(KUNOS_CLIENT_URL);
-    if let Err(e) = crate::safefs::write_atomic(Path::new(&exe), &data) {
+    if let Err(e) = write_exe(Path::new(&exe), &data) {
         return json!({"ok": false, "error": e.to_string()});
     }
     *PROBE.lock().unwrap() = None;
@@ -391,13 +431,13 @@ pub fn apply_inspector() -> Value {
         return json!({"ok": false, "error": "the game is running — close it before enabling the menu inspector"});
     }
     let bak = PathBuf::from(format!("{exe}.bak_preinspector"));
-    if let Err(e) = refresh_backup(Path::new(&exe), &bak, data.len() as u64) {
+    if let Err(e) = refresh_backup(Path::new(&exe), &bak) {
         return json!({"ok": false, "error": e});
     }
     data[pf + 3..pf + 7].copy_from_slice(&port.to_le_bytes());
     data[gf + 4] = 0x01;
     data[gf + 5] = 0x01;
-    if let Err(e) = crate::safefs::write_atomic(Path::new(&exe), &data) {
+    if let Err(e) = write_exe(Path::new(&exe), &data) {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             return json!({"ok": false, "needs_admin": true, "error": format!("no permission to modify {exe}. Run ACECM as administrator once — Drive talks to the menu on :{port}, and stock EVO leaves that inspector off")});
         }

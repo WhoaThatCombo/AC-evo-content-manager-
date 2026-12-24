@@ -617,6 +617,7 @@ pub fn launch(body: &Value) -> Value {
     if body.get("no_save") != Some(&json!(true)) {
         let _ = save_profile(&p);
     }
+    crate::bundle::wait_exes();
     let Some(exe) = viewer::viewer_exe() else {
         return json!({"ok": false, "error": "evoview.exe not found. Put it in the tools folder next to ACECM, or set viewer_exe in Settings."});
     };

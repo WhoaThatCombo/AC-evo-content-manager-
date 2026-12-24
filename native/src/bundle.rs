@@ -45,13 +45,27 @@ pub fn ensure() {
     // after every update back by ~1.7 s. Nothing on the first page needs it.
     let is_exe = |rel: &str| rel.to_ascii_lowercase().ends_with(".exe");
     let failed_now = unpack(&d, FILES.iter().filter(|f| !is_exe(f.0)));
+    EXES_COMING.store(true, std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
         let failed = failed_now + unpack(&d, FILES.iter().filter(|f| is_exe(f.0)));
+        EXES_COMING.store(false, std::sync::atomic::Ordering::SeqCst);
         if failed == 0 {
             let _ = std::fs::write(&stamp_file, &want);
             crate::logs::info(format!("bundle: unpacked {} file(s) to {}", FILES.len(), d.display()));
         }
     });
+}
+
+static EXES_COMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Before one of the programs is started: right after an update the ones of the
+/// version before are still there for a moment (and would then stay: a running
+/// one cannot be replaced).
+pub fn wait_exes() {
+    let t = std::time::Instant::now();
+    while EXES_COMING.load(std::sync::atomic::Ordering::SeqCst) && t.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Write each file whose content differs; returns how many failed.
@@ -91,4 +105,53 @@ pub fn web_dir() -> PathBuf {
 /// Where the bundled tools data is (cars.json, events_*.json, evoview.exe).
 pub fn tools_dir() -> PathBuf {
     if active() { dir().join("tools") } else { crate::paths::repo().join("tools") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ACECM_TEST_BUNDLE=<a COPY of the data folder of an earlier version>,
+    /// with ACECM_DATA the same and ACECM_BUNDLE=1.
+    #[test]
+    #[cfg(windows)]
+    fn over_an_earlier_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let Ok(root) = std::env::var("ACECM_TEST_BUNDLE").map(PathBuf::from) else { return };
+        assert!(crate::paths::data() == root && active(), "not the copy");
+        let d = dir();
+        let stamp = || std::fs::read_to_string(d.join("bundle.stamp")).unwrap_or_default();
+        let right = |rel: &str| FILES.iter().find(|f| f.0 == rel).is_some_and(|f| std::fs::read(d.join(f.0)).ok() == Some(inflate(f.1, f.2)));
+        let all = || FILES.iter().filter(|f| !right(f.0)).map(|f| f.0).collect::<Vec<_>>();
+        println!("{} files, {} of them other or new; stamp before {:?}", FILES.len(), all().len(), stamp());
+        for f in ["tools/evoview.exe", "tools/aceconv.exe", "web/index.html"] {
+            assert!(FILES.iter().any(|x| x.0 == f), "{f} is not in this build");
+        }
+        let mut viewer = std::fs::read(d.join("tools/evoview.exe")).unwrap();
+        viewer.push(0);
+        std::fs::write(d.join("tools/evoview.exe"), viewer).unwrap();
+        // the viewer is open: it stays, everything else is new, and no stamp
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join("tools/evoview.exe")).unwrap();
+        let t = std::time::Instant::now();
+        ensure();
+        println!("the pages are there after {:.1} s", t.elapsed().as_secs_f64());
+        wait_exes();
+        println!("the programs after {:.1} s", t.elapsed().as_secs_f64());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(all() == ["tools/evoview.exe"] && stamp().trim() != STAMP, "{:?}", all());
+        drop(held);
+        // next start; with what a power cut left: half a file, half a program
+        std::fs::write(d.join("tools/evoview.partial"), "half").unwrap();
+        std::fs::write(d.join("tools/aceconv.exe"), "half").unwrap();
+        std::fs::write(d.join("web/index.html"), "").unwrap();
+        ensure();
+        wait_exes();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(all().is_empty() && stamp().trim() == STAMP, "{:?} {}", all(), stamp());
+        assert!(!d.join("tools/evoview.partial").exists());
+        // and then nothing at all
+        let t = std::time::Instant::now();
+        ensure();
+        println!("the start after it: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
 }

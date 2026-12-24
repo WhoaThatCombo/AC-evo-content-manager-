@@ -38,12 +38,15 @@ const TERMINAL: [&str; 4] = ["idle", "launched", "failed", "cancelled"];
 
 fn defaults() -> Map<String, Value> {
     let v = json!({
-        "via": "sp", "server_id": "", "local_id": "", "server_ip": "", "server_tcp_port": 0,
+        "via": "sp", "server_id": "", "local_id": "", "server_ip": "", "server_tcp_port": 0, "server_udp_port": 0,
         "password": "", "car": "", "track_index": 18, "custom_track": "", "game_mode": "PRACTICE",
         "weather": "CLEAR", "grip": "OPTIMUM", "tod_hour": 13, "tod_minute": 0, "num_opponents": 10,
         "skill_min": 80, "skill_max": 95, "aggressiveness": "Safe", "single_make": true,
         "duration_min": 90, "practice_min": 10, "quali_min": 15, "warmup_min": 10, "race_laps": 10,
         "race_type": "LAPS", "race_minutes": 20, "time_mult": 1, "starting_position": 0,
+        // (⚠ what is not here is forgotten when it is read again)
+        "fr_map": "", "fr_place": "", "fr_traffic": "Medium", "fr_traffic_mode": "Standard", "fr_experience": "Realistic",
+        "fr_collisions": true,
     });
     match v { Value::Object(m) => m, _ => unreachable!() }
 }

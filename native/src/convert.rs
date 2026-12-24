@@ -88,6 +88,7 @@ pub fn converter() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("ACECM_ACECONV") {
         c.push(PathBuf::from(p));
     }
+    crate::bundle::wait_exes();
     c.push(crate::bundle::tools_dir().join("aceconv.exe"));
     c.push(exe_dir().join("aceconv.exe"));
     if let Some(p) = option_env!("ACECM_CONVERTER_BUILT") {
