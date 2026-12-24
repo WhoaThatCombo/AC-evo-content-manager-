@@ -237,6 +237,11 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     std::fs::create_dir_all(out.join("static_mesh"))?;
     let mut report: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    // before anything looks at a height
+    let lifted = super::lift::above_zero(&mut p);
+    if let Some(by) = lifted {
+        notes.push(format!("the map goes deep below height 0, where the game shows a black sky and no light from it: all of it is built {by:.0} m higher"));
+    }
     if pkg.is_none() {
         notes.push("the game's files were not found: no standing grass, and simple stand-ins for its materials".into());
     }
@@ -663,6 +668,10 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     // (a race track with a car park stays a race track)
     if quick {
         j["quick"] = serde_json::json!(true);
+    }
+    if let Some(by) = lifted {
+        // (for who lays the project over the built map)
+        j["lifted"] = serde_json::json!(by);
     }
     map_fields(&mut j, &p, life.roam && !rs.roads.iter().any(|r| r.race));
     write_decl(&out, &j)?;

@@ -19,6 +19,7 @@ pub mod gaps;
 pub mod houses;
 pub mod import;
 pub mod library;
+pub mod lift;
 pub mod lines;
 pub mod mats;
 pub mod matout;

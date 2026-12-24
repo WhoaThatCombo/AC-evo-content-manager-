@@ -92,6 +92,10 @@ pub struct TerrainDef {
     pub z0: f32,
     pub heights: String,
     pub paint: String,
+    /// metres to add to every height when they are read (lift.rs); not in
+    /// the file
+    #[serde(skip)]
+    pub lift: f32,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -349,7 +353,7 @@ impl Ground {
         if b.len() != n * 4 {
             bail!("the ground heights hold {} values, {} x {} expected", b.len() / 4, d.nx, d.nz);
         }
-        let h: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).map(|v| if v.is_finite() { v } else { 0.0 }).collect();
+        let h: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).map(|v| if v.is_finite() { v + d.lift } else { d.lift }).collect();
         let paint = match read(if d.paint.is_empty() { "terrain.u8" } else { &d.paint }) {
             Ok(p) if p.len() == n => p.into_iter().map(|v| if (v as usize) < PAINT.len() { v } else { 0 }).collect(),
             Ok(p) => bail!("the ground paint holds {} values, {n} expected", p.len()),
