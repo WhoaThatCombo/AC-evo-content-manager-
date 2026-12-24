@@ -28,6 +28,7 @@ pub mod det;
 pub mod donor;
 pub mod files;
 pub mod ids;
+pub mod map;
 pub mod share;
 pub mod slim;
 pub mod sound;

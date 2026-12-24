@@ -1,0 +1,223 @@
+{
+ "format": "acecm-map",
+ "version": 1,
+ "id": "hollow_night",
+ "name": "Hollow Park Night",
+ "author": "ACECM",
+ "description": "Hollow Park with lamps.",
+ "base": {
+  "kind": "track",
+  "folder": "hollow_park"
+ },
+ "layout": {
+  "id": "full",
+  "closed": true
+ },
+ "roads": [],
+ "junctions": [],
+ "objects": [
+  {
+   "id": "grid0",
+   "kind": "grid_spot",
+   "pos": [
+    -60.0,
+    1.0,
+    -306.0
+   ],
+   "yaw": 90.0,
+   "order": 0
+  },
+  {
+   "id": "g_new",
+   "kind": "grid_spot",
+   "pos": [
+    -260.0,
+    1.0,
+    -302.0
+   ],
+   "yaw": 90.0,
+   "order": 24
+  },
+  {
+   "id": "p_new",
+   "kind": "pit_spot",
+   "pos": [
+    -90.0,
+    1.0,
+    -246.0
+   ],
+   "yaw": 180.0,
+   "order": 40
+  },
+  {
+   "id": "s1",
+   "kind": "sector_line",
+   "pos": [
+    0,
+    0,
+    0
+   ],
+   "left": [
+    379.0,
+    1.0,
+    -130.0
+   ],
+   "right": [
+    365.0,
+    1.0,
+    -130.0
+   ],
+   "order": 1
+  },
+  {
+   "id": "tv1",
+   "kind": "tv_camera",
+   "pos": [
+    250.0,
+    9.0,
+    -320.0
+   ],
+   "yaw": 0.0,
+   "target": "car",
+   "fov_near": 40.0,
+   "fov_far": 6.0,
+   "from": 100.0,
+   "to": 700.0,
+   "set": 2
+  },
+  {
+   "id": "shot",
+   "kind": "flyover_camera",
+   "pos": [
+    0,
+    0,
+    0
+   ],
+   "keys": [
+    {
+     "pos": [
+      60.0,
+      12.0,
+      -340.0
+     ],
+     "look": [
+      0.0,
+      2.0,
+      -302.0
+     ],
+     "fov": 35,
+     "t": 0
+    },
+    {
+     "pos": [
+      72.0,
+      12.0,
+      -340.0
+     ],
+     "look": [
+      0.0,
+      2.0,
+      -302.0
+     ],
+     "fov": 35,
+     "t": 15
+    }
+   ]
+  },
+  {
+   "id": "l1",
+   "kind": "light",
+   "pos": [
+    0.0,
+    14.0,
+    -322.0
+   ],
+   "yaw": 180.0,
+   "pitch": 60.0,
+   "color": [
+    255,
+    214,
+    160
+   ],
+   "lumens": 20000,
+   "radius": 45.0,
+   "cone": 110.0,
+   "night_only": true
+  },
+  {
+   "id": "h1",
+   "kind": "prop",
+   "pos": [
+    -20.0,
+    1.0,
+    -262.0
+   ],
+   "yaw": 180.0,
+   "asset": "house_b"
+  },
+  {
+   "id": "row",
+   "kind": "line_of_props",
+   "pos": [
+    0,
+    0,
+    0
+   ],
+   "asset": "lamp",
+   "points": [
+    [
+     -200.0,
+     1.0,
+     -319.0
+    ],
+    [
+     180.0,
+     1.0,
+     -319.0
+    ]
+   ],
+   "spacing": 40.0
+  },
+  {
+   "id": "car1",
+   "kind": "parked_car",
+   "pos": [
+    -30.0,
+    1.0,
+    -250.0
+   ],
+   "yaw": 45.0,
+   "model": "van"
+  },
+  {
+   "id": "roam",
+   "kind": "freeroam_place",
+   "pos": [
+    -80.0,
+    1.0,
+    -246.0
+   ],
+   "yaw": 0.0,
+   "name": "Paddock",
+   "type": "parking",
+   "spots": [
+    [
+     -120.0,
+     1.0,
+     -246.0,
+     180.0
+    ]
+   ]
+  }
+ ],
+ "removed": [
+  "lib_footbridge_0_-1"
+ ],
+ "traffic": {
+  "side": "left",
+  "density": 0.0
+ },
+ "crowd": {
+  "density": 1.0
+ }
+}

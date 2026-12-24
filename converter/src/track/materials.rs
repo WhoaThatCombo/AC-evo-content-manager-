@@ -153,12 +153,12 @@ pub struct Materials {
     pub albedo: Vec<(String, String, &'static str, [f32; 3])>,
 }
 
-fn has(m: &Msg, name: &str) -> bool {
+pub(crate) fn has(m: &Msg, name: &str) -> bool {
     get_prop(m, name, 1).is_some()
 }
 
 /// Set a variable only if the template has it.
-fn var(m: &mut Msg, name: &str, v: &[f32]) {
+pub(crate) fn var(m: &mut Msg, name: &str, v: &[f32]) {
     if has(m, name) {
         set_prop(m, name, v);
     }
@@ -173,14 +173,14 @@ fn slots(m: &Msg) -> Vec<String> {
     }).collect()
 }
 
-fn slot(m: &mut Msg, name: &str, path: &str) {
+pub(crate) fn slot(m: &mut Msg, name: &str, path: &str) {
     if slots(m).iter().any(|s| s == name) {
         set_slot(m, name, path);
     }
 }
 
 /// The template with every slot cleared and its parent / render state dropped.
-fn base_of(tpl: &Msg) -> Msg {
+pub(crate) fn base_of(tpl: &Msg) -> Msg {
     let mut m = Msg::default();
     for f in &tpl.fields {
         if matches!(f.num, 1 | 4 | 5) {

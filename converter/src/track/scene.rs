@@ -131,7 +131,7 @@ impl Entity {
     pub fn kind(&self) -> &str {
         &self.kinds[0]
     }
-    fn encode(&self, id: u64) -> Msg {
+    pub(crate) fn encode(&self, id: u64) -> Msg {
         let mut e = Msg::default();
         e.set_str(1, &self.name);
         e.set_varint(2, 1);

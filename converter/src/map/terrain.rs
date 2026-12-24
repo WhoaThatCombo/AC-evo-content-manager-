@@ -1,0 +1,627 @@
+//! The ground of a new map.
+//!
+//! - **Shape** (`Land::height`): the painted heights, bent to the roads.
+//!   Beside a road the ground keeps to the road's edge for a few metres and
+//!   then runs back to its own height over the road's `shape_terrain`, wider
+//!   where it has far to go, so cuttings and banks get slopes one can drive.
+//! - **Mesh**: squares that halve towards the roads (down to about a metre),
+//!   coarse where the ground is flat and far away. Under a road the ground is
+//!   left out; at its edge it dips below the strip the road brings along
+//!   (roadmesh.rs), which has the same material, so there is no seam.
+//! - **Colour**: one large picture per 1024 m square with every ground kind
+//!   in its colour, worn edges along the roads and rock on steep slopes; and
+//!   a mask that says which fine pattern (grass, soil, rock or tarmac) lies
+//!   where. The patterns are laid in metres from above.
+//! - **Beyond the edge** the land runs on as hills and fields without
+//!   collision, so no map ends in the sky.
+
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+
+use super::matout::Store;
+use super::meshout::Buf;
+use super::paint::{mix, rgb, scale, C3};
+use super::project::Ground;
+use super::roads::{Edge, Index, Near};
+use super::v::{self, fbm, noise, smooth, V3};
+use crate::io::texture::{Fmt, Image};
+use crate::track::pigment::VarMap;
+use crate::track::textures::srgb;
+
+/// Side of one picture square.
+pub const TILE: f32 = 1024.0;
+/// Side of one mesh.
+pub const CHUNK: f32 = 256.0;
+/// The strip a road lays beside itself is this wide.
+pub const APRON: f32 = 3.2;
+/// How far beyond the edge the far land runs.
+const BEYOND: f32 = 5000.0;
+
+pub const KINDS: usize = 9;
+
+/// Colours of the ground kinds (project.rs PAINT order).
+const COLOUR: [u32; KINDS] = [0x4d5a33, 0x756f48, 0x6f5f4c, 0x857e73, 0xa08e68, 0x736e65, 0x4c4d50, 0x87847c, 0x494630];
+/// Which pattern a kind shows: 0 grass, 1 soil, 2 rock, 3 tarmac.
+const PATTERN: [usize; KINDS] = [0, 0, 1, 1, 1, 2, 3, 3, 1];
+
+/// The surface a car feels on a ground kind (surfaces.rs of this module).
+pub const SURFACE: [&str; KINDS] = ["GRASS", "GRASS", "DIRT", "GRAVEL", "SAND", "ROCK", "OUT", "OUT", "GRASS"];
+
+pub struct Land<'a> {
+    pub ground: Ground,
+    pub roads: &'a Index<'a>,
+    /// free of roads: nothing to bend to
+    plain: bool,
+}
+
+/// The ground at a point.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub y: f32,
+    /// metres beyond the nearest paved edge (negative = under a road)
+    pub out: f32,
+}
+
+impl<'a> Land<'a> {
+    pub fn new(ground: Ground, roads: &'a Index<'a>) -> Land<'a> {
+        Land { ground, plain: roads.roads.roads.is_empty(), roads }
+    }
+
+    /// How wide the ground is shaped beside a road; None = not at all.
+    fn shape_of(&self, n: &Near) -> Option<f32> {
+        match n.road {
+            Some(r) => self.roads.roads.roads[r].def.shape_terrain.map_or(Some(12.0), |s| (s > 0.0).then_some(s)),
+            None => Some(12.0),
+        }
+    }
+
+    pub fn spot(&self, x: f32, z: f32) -> Spot {
+        let own = self.ground.height(x, z);
+        if self.plain {
+            return Spot { y: own, out: 1e6 };
+        }
+        let (mut keep, mut sum, mut tot, mut out) = (1.0f32, 0.0f32, 0.0f32, 1e6f32);
+        let mut cap = f32::INFINITY;
+        for n in self.roads.near(x, z) {
+            let Some(shape) = self.shape_of(&n) else {
+                // a bridge, or a road laid on the ground as it is: only never
+                // poke through it
+                if n.out < 0.6 && own > n.y - 0.25 && own < n.y + 1.2 {
+                    cap = cap.min(n.y - 0.25);
+                    out = out.min(n.out);
+                }
+                continue;
+            };
+            let edge = n.y - 0.02 * n.out.clamp(0.0, 4.0);
+            let wide = shape.max(1.9 * (edge - own).abs()).min(62.0);
+            let w = 1.0 - smooth(APRON - 0.6, APRON - 0.6 + wide, n.out);
+            out = out.min(n.out);
+            if w <= 0.0 {
+                continue;
+            }
+            keep *= 1.0 - w;
+            let k = w * w / (1.0001 - w) + 1e-4;
+            sum += k * edge;
+            tot += k;
+        }
+        let y = if tot > 0.0 { own * keep + sum / tot * (1.0 - keep) } else { own };
+        Spot { y: y.min(cap), out }
+    }
+
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        self.spot(x, z).y
+    }
+
+    /// How deep the ground mesh lies under the strips and roads.
+    fn sink(out: f32) -> f32 {
+        if out >= APRON - 0.2 { 0.0 } else { 0.10 * smooth(APRON - 0.2, APRON - 1.4, out) + 0.30 * smooth(1.2, -0.3, out) }
+    }
+
+    pub fn normal(&self, x: f32, z: f32, d: f32) -> V3 {
+        v::norm([self.height(x - d, z) - self.height(x + d, z), 2.0 * d, self.height(x, z - d) - self.height(x, z + d)])
+    }
+
+    /// The ground kind at a point: painted, or what the road lays beside it.
+    pub fn kind(&self, x: f32, z: f32) -> u8 {
+        let own = self.ground.kind(x, z);
+        if self.plain {
+            return own;
+        }
+        let mut best = (f32::INFINITY, own);
+        for n in self.roads.near(x, z) {
+            let Some(ri) = n.road else { continue };
+            let r = &self.roads.roads.roads[ri];
+            if n.out < 0.0 || n.out > 14.0 {
+                continue;
+            }
+            let wide = r.def.extra.get("edge_width").and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(if r.race { 9.0 } else { 1.6 });
+            let k = match r.edge(&r.at(n.s), n.u > 0.0) {
+                Edge::Gravel => 3,
+                Edge::Dirt => 2,
+                Edge::Sand => 4,
+                Edge::Concrete => 7,
+                Edge::Asphalt => 6,
+                _ => continue,
+            };
+            let ragged = if k >= 6 { 0.0 } else { 0.35 * noise(x * 0.35, z * 0.35, 71) };
+            if n.out < wide + ragged * wide.min(3.0) && n.out < best.0 {
+                best = (n.out, k);
+            }
+        }
+        best.1
+    }
+}
+
+/// A finished piece of ground.
+pub struct Chunk {
+    pub name: String,
+    /// picture square it belongs to
+    pub tile: (i32, i32),
+    pub surface: &'static str,
+    pub buf: Buf,
+}
+
+pub fn tile_of(x: f32, z: f32) -> (i32, i32) {
+    ((x / TILE).floor() as i32, (z / TILE).floor() as i32)
+}
+
+/// Texture position of a point in its picture square.
+pub fn uv_of(t: (i32, i32), x: f32, z: f32) -> [f32; 2] {
+    [x / TILE - t.0 as f32, z / TILE - t.1 as f32]
+}
+
+/// The ground meshes.
+pub fn mesh(land: &Land) -> Vec<Chunk> {
+    let g = &land.ground;
+    // the finest square: about a metre
+    let fine = ((g.cell / 1.3).log2().ceil().max(0.0)) as u32;
+    let unit = g.cell / (1u32 << fine) as f32;
+    // the coarsest: 32 m
+    let up = ((32.0 / g.cell).log2().floor().max(0.0)) as u32;
+    let root = 1i64 << (fine + up);
+    let (wx, wz) = ((g.nx as i64 - 1) << fine, (g.nz as i64 - 1) << fine);
+    let pos = |i: i64, j: i64| (g.x0 + i as f32 * unit, g.z0 + j as f32 * unit);
+    // ---- the squares
+    let roots: Vec<(i64, i64)> = (0..(wz + root - 1) / root).flat_map(|j| (0..(wx + root - 1) / root).map(move |i| (i * root, j * root))).collect();
+    let leaves: Vec<(i64, i64, i64)> = roots.par_iter().flat_map_iter(|&(i, j)| {
+        let mut out = Vec::new();
+        let mut todo = vec![(i, j, root)];
+        while let Some((i, j, s)) = todo.pop() {
+            if i >= wx || j >= wz {
+                continue;
+            }
+            let size = s as f32 * unit;
+            let (x, z) = pos(i, j);
+            let c = land.spot(x + size / 2.0, z + size / 2.0);
+            let near = c.out - size * 0.71;
+            let mut split = i + s > wx || j + s > wz;
+            if !split && s > 1 && c.out < 1e5 {
+                let want = if near < 3.6 { unit } else if near < 9.0 { unit * 2.0 } else if near < 26.0 { unit * 4.0 } else { f32::INFINITY };
+                split = size > want * 1.01;
+            }
+            if !split && size > g.cell * 1.01 {
+                // coarse only where the grid's own points lie on it
+                let h = |a: f32, b: f32| g.height(x + a * size, z + b * size);
+                let (h00, h10, h01, h11) = (h(0.0, 0.0), h(1.0, 0.0), h(0.0, 1.0), h(1.0, 1.0));
+                let n = (size / g.cell).round() as i32;
+                split = (0..=n).any(|b| (0..=n).any(|a| {
+                    let (u, w) = (a as f32 / n as f32, b as f32 / n as f32);
+                    let flat = h00 * (1.0 - u) * (1.0 - w) + h10 * u * (1.0 - w) + h01 * (1.0 - u) * w + h11 * u * w;
+                    (h(u, w) - flat).abs() > 0.12
+                })) || (land.roads.reach < 1e5 && c.out < 1e5);
+            }
+            if split && s > 1 {
+                let k = s / 2;
+                todo.extend([(i, j, k), (i + k, j, k), (i, j + k, k), (i + k, j + k, k)]);
+            } else if split {
+                continue;
+            } else {
+                out.push((i, j, s));
+            }
+        }
+        out
+    }).collect();
+    // ---- every corner there is
+    let mut corner: FxHashMap<(i64, i64), Spot> = FxHashMap::default();
+    for &(i, j, s) in &leaves {
+        for c in [(i, j), (i + s, j), (i, j + s), (i + s, j + s)] {
+            corner.entry(c).or_insert(Spot { y: 0.0, out: 0.0 });
+        }
+    }
+    let keys: Vec<(i64, i64)> = corner.keys().copied().collect();
+    let spots: Vec<Spot> = keys.par_iter().map(|&(i, j)| {
+        let (x, z) = pos(i, j);
+        let s = land.spot(x, z);
+        Spot { y: s.y - Land::sink(s.out), out: s.out }
+    }).collect();
+    for (k, s) in keys.iter().zip(spots) {
+        corner.insert(*k, s);
+    }
+    // ---- triangles, by chunk and surface
+    let mut groups: FxHashMap<((i32, i32), &'static str), Vec<(i64, i64, i64)>> = FxHashMap::default();
+    let named: Vec<((i32, i32), &'static str)> = leaves.par_iter().map(|&(i, j, s)| {
+        let (x, z) = pos(i, j);
+        let h = s as f32 * unit / 2.0;
+        (((( x + h) / CHUNK).floor() as i32, ((z + h) / CHUNK).floor() as i32), SURFACE[land.kind(x + h, z + h) as usize])
+    }).collect();
+    for (l, k) in leaves.iter().zip(named) {
+        groups.entry(k).or_default().push(*l);
+    }
+    let mut list: Vec<_> = groups.into_iter().collect();
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    list.into_par_iter().filter_map(|(((cx, cz), surface), mut ls)| {
+        ls.sort();
+        let tile = (cx.div_euclid((TILE / CHUNK) as i32), cz.div_euclid((TILE / CHUNK) as i32));
+        let mut b = Buf::default();
+        let mut have: FxHashMap<(i64, i64), u32> = FxHashMap::default();
+        let vert = |b: &mut Buf, have: &mut FxHashMap<(i64, i64), u32>, c: (i64, i64), size: f32| -> u32 {
+            *have.entry(c).or_insert_with(|| {
+                let (x, z) = pos(c.0, c.1);
+                b.vert([x, corner[&c].y, z], land.normal(x, z, (size * 0.5).clamp(0.6, 6.0)), uv_of(tile, x, z))
+            })
+        };
+        for (i, j, s) in ls {
+            let ring = [(i, j), (i, j + s), (i + s, j + s), (i + s, j)];
+            // under a road nothing shows
+            if ring.iter().all(|c| corner[c].out < -1.2) {
+                continue;
+            }
+            let size = s as f32 * unit;
+            // corners of smaller neighbours on the sides
+            let mut rim: Vec<(i64, i64)> = Vec::with_capacity(8);
+            for k in 0..4 {
+                let (a, e) = (ring[k], ring[(k + 1) % 4]);
+                let d = ((e.0 - a.0).signum(), (e.1 - a.1).signum());
+                rim.push(a);
+                for t in 1..s {
+                    let c = (a.0 + d.0 * t, a.1 + d.1 * t);
+                    if corner.contains_key(&c) {
+                        rim.push(c);
+                    }
+                }
+            }
+            let ids: Vec<u32> = rim.iter().map(|c| vert(&mut b, &mut have, *c, size)).collect();
+            if ids.len() == 4 {
+                // the diagonal that follows the ground
+                let y = [0, 1, 2, 3].map(|k| corner[&ring[k]].y);
+                if (y[0] - y[2]).abs() <= (y[1] - y[3]).abs() {
+                    b.tri(ids[0], ids[1], ids[2]);
+                    b.tri(ids[0], ids[2], ids[3]);
+                } else {
+                    b.tri(ids[0], ids[1], ids[3]);
+                    b.tri(ids[1], ids[2], ids[3]);
+                }
+            } else {
+                let (x, z) = pos(i, j);
+                let (x, z) = (x + size / 2.0, z + size / 2.0);
+                let sp = land.spot(x, z);
+                let c = b.vert([x, sp.y - Land::sink(sp.out), z], land.normal(x, z, (size * 0.5).clamp(0.6, 6.0)), uv_of(tile, x, z));
+                for k in 0..ids.len() {
+                    b.tri(c, ids[k], ids[(k + 1) % ids.len()]);
+                }
+            }
+        }
+        (!b.is_empty()).then(|| Chunk { name: format!("ground_{}_{cx}_{cz}", surface.to_lowercase()), tile, surface, buf: b })
+    }).collect()
+}
+
+/// The colour of a ground kind at a point, before wear.
+fn colour(kind: usize, x: f32, z: f32) -> C3 {
+    let big = fbm(x / 190.0, z / 190.0, 4, 401 + kind as u32);
+    let mid = fbm(x / 23.0, z / 23.0, 4, 421 + kind as u32);
+    let small = fbm(x / 3.1, z / 3.1, 3, 441 + kind as u32);
+    let c = rgb(COLOUR[kind]);
+    let t = 1.0 + 0.16 * big + 0.12 * mid + 0.09 * small;
+    match kind {
+        // meadows: greener in the hollows, straw where it is dry
+        0 => mix(scale(c, t), scale(rgb(0x6f6c42), t), (0.18 + 0.7 * big + 0.45 * mid).clamp(0.0, 0.8)),
+        1 => mix(scale(c, t), scale(rgb(0x59603a), t), (0.15 + 0.8 * big + 0.5 * mid).clamp(0.0, 0.7)),
+        8 => mix(scale(c, t), scale(rgb(0x5c4a34), t), (0.35 + 0.9 * mid).clamp(0.0, 0.9)),
+        6 | 7 => {
+            // laid in strips, patched and stained
+            let strip = 0.05 * noise((x / 4.0).floor() * 3.7, (z / 40.0).floor() * 1.3, 7);
+            let stain = smooth(0.25, 0.65, fbm(x / 5.0, z / 5.0, 4, 463));
+            mix(scale(c, 1.0 + 0.10 * big + 0.05 * small + strip), scale(c, 0.6), 0.35 * stain)
+        }
+        _ => scale(c, t),
+    }
+}
+
+/// Paint the large picture and the pattern mask of a square. Returns the
+/// material's archive path and its colours for the grass and the bakes.
+pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<VarMap>) {
+    let near = land.roads.roads.roads.iter().any(|r| r.line.iter().any(|s| {
+        let q = [s.pos[0] / TILE - t.0 as f32, s.pos[2] / TILE - t.1 as f32];
+        q.iter().all(|x| *x > -0.06 && *x < 1.06)
+    }));
+    let n: usize = if near { 2048 } else { 512 };
+    let px = TILE / n as f32;
+    let g = &land.ground;
+    let rows: Vec<(Vec<C3>, Vec<[f32; 4]>)> = (0..n).into_par_iter().map(|j| {
+        let (mut cs, mut ws) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for i in 0..n {
+            let (x, z) = ((t.0 as f32 + (i as f32 + 0.5) / n as f32) * TILE, (t.1 as f32 + (j as f32 + 0.5) / n as f32) * TILE);
+            // the painted kinds, their borders ragged
+            let r = g.cell.min(6.0) * 0.8;
+            let (qx, qz) = (x + r * fbm(x / 7.0, z / 7.0, 3, 481), z + r * fbm(x / 7.0, z / 7.0, 3, 482));
+            let mut w = [0f32; KINDS];
+            let (fx, fz) = (((qx - g.x0) / g.cell).clamp(0.0, g.nx as f32 - 1.001), ((qz - g.z0) / g.cell).clamp(0.0, g.nz as f32 - 1.001));
+            let (a, b) = (fx as usize, fz as usize);
+            let (u, k) = (smooth(0.2, 0.8, fx.fract()), smooth(0.2, 0.8, fz.fract()));
+            for (da, db, s) in [(0, 0, (1.0 - u) * (1.0 - k)), (1, 0, u * (1.0 - k)), (0, 1, (1.0 - u) * k), (1, 1, u * k)] {
+                w[g.paint[(b + db).min(g.nz - 1) * g.nx + (a + da).min(g.nx - 1)] as usize] += s;
+            }
+            let own = land.ground.kind(x, z);
+            let road = land.kind(x, z);
+            if road != own {
+                w = [0.0; KINDS];
+                w[road as usize] = 1.0;
+            }
+            let sp = land.spot(x, z);
+            // rock shows where grass cannot hold
+            let nn = land.normal(x, z, (px * 2.0).max(1.5));
+            let steep = smooth(0.80, 0.66, nn[1] + 0.05 * noise(x / 4.0, z / 4.0, 91));
+            if steep > 0.0 {
+                let soft: f32 = [0, 1, 2, 8].iter().map(|k| w[*k]).sum();
+                for k in [0, 1, 2, 8] {
+                    w[k] *= 1.0 - steep;
+                }
+                w[5] += soft * steep;
+            }
+            let mut c = [0.0; 3];
+            let mut p = [0f32; 4];
+            for k in 0..KINDS {
+                if w[k] > 0.004 {
+                    let q = colour(k, x, z);
+                    c = [0, 1, 2].map(|i| c[i] + q[i] * w[k]);
+                    p[PATTERN[k]] += w[k];
+                }
+            }
+            // the verge: bare earth where wheels cut the corner
+            let grass = w[0] + w[1] + w[8];
+            if sp.out < 3.0 && grass > 0.0 {
+                let e = sp.out + 0.45 * fbm(x / 1.7, z / 1.7, 3, 495) + 0.5 * fbm(x / 14.0, z / 14.0, 2, 496);
+                let bare = grass * smooth(0.75, 0.05, e);
+                c = mix(c, scale(rgb(0x75654e), 1.0 + 0.15 * noise(x, z, 497)), 0.85 * bare);
+                p[1] += bare;
+                p[0] *= 1.0 - bare;
+            }
+            // hollows hold damp, ridges dry out
+            cs.push(c);
+            ws.push(p);
+        }
+        (cs, ws)
+    }).collect();
+    let (mut img, mut mask) = (Vec::with_capacity(n * n * 4), Vec::with_capacity(n * n * 4));
+    // which patterns the square needs: grass and soil, and rock or tarmac
+    let mut tot = [0f64; 4];
+    for (_, w) in &rows {
+        for p in w {
+            for k in 0..4 {
+                tot[k] += p[k] as f64;
+            }
+        }
+    }
+    let third = if tot[3] > tot[2] { 3 } else { 2 };
+    let mut mean = [0f64; 3];
+    for (c, w) in &rows {
+        for (c, w) in c.iter().zip(w) {
+            img.extend([srgb(c[0].clamp(0.0, 1.0)), srgb(c[1].clamp(0.0, 1.0)), srgb(c[2].clamp(0.0, 1.0)), 255]);
+            for k in 0..3 {
+                mean[k] += c[k] as f64;
+            }
+            // the one left out wears the soil's pattern
+            let q = [w[0], w[1] + if third == 3 { w[2] } else { w[3] }, w[third]];
+            let s: f32 = q.iter().sum::<f32>().max(1e-3);
+            mask.extend([(q[0] / s * 255.0) as u8, (q[1] / s * 255.0) as u8, (q[2] / s * 255.0) as u8, 255]);
+        }
+    }
+    let mean = mean.map(|x| (x / (n * n) as f64) as f32);
+    let stem = format!("ground_{}_{}", t.0, t.1);
+    let img = Image { w: n as u32, h: n as u32, px: img };
+    let var = VarMap::new(&img, 1024);
+    let pic = store.plain(&stem, img, mean, [TILE; 2]);
+    let m = Image { w: n as u32, h: n as u32, px: mask };
+    let m = if near { crate::io::texture::half(&m, false) } else { m };
+    let mask = store.image(&format!("{stem}_mask"), m, Fmt::Bc7Linear, false);
+    let path = store.layered(&format!("grass_{stem}"), &pic, [1.0; 3], [Some(("det_grass", 2.4)), Some(("det_soil", 2.0)), Some(if third == 3 { ("det_asphalt", 1.6) } else { ("det_rock", 5.0) })], &mask, 0.92);
+    (path, var)
+}
+
+/// The colour of the ground at a point as it is painted, roughly (for the
+/// map's picture).
+pub fn seen(land: &Land, x: f32, z: f32) -> C3 {
+    let r = land.ground.cell.min(6.0);
+    let (qx, qz) = (x + r * fbm(x / 7.0, z / 7.0, 3, 481), z + r * fbm(x / 7.0, z / 7.0, 3, 482));
+    // (what a road lays beside itself has its own edge)
+    let k = land.kind(x, z);
+    colour(if k != land.ground.kind(x, z) { k } else { land.ground.kind(qx, qz) } as usize, x, z)
+}
+
+/// The water: a flat sheet out to the horizon, textured in metres.
+pub fn sea(land: &Land, y: f32) -> Buf {
+    let (lo, hi) = ([land.ground.x0 - BEYOND, land.ground.z0 - BEYOND], land.ground.hi().map(|x| x + BEYOND));
+    let n = 40usize;
+    let mut b = Buf::default();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (x, z) = (v::lerp(lo[0], hi[0], i as f32 / n as f32), v::lerp(lo[1], hi[1], j as f32 / n as f32));
+            b.vert([x, y, z], [0.0, 1.0, 0.0], [x / 24.0, z / 24.0]);
+        }
+    }
+    for j in 0..n as u32 {
+        for i in 0..n as u32 {
+            let a = j * (n as u32 + 1) + i;
+            b.tri(a, a + n as u32 + 1, a + n as u32 + 2);
+            b.tri(a, a + n as u32 + 2, a + 1);
+        }
+    }
+    b
+}
+
+/// The far land: a sheet under the map's rim running out to hills.
+/// `sea` = the height of the water round an island: the bottom goes on
+/// under it instead.
+pub fn beyond(land: &Land, sea: Option<f32>) -> (Buf, Image, C3) {
+    let g = &land.ground;
+    let hi = g.hi();
+    let (lo, hi) = ([g.x0, g.z0], hi);
+    let relief = {
+        let (a, b) = g.h.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |s, h| (s.0.min(*h), s.1.max(*h)));
+        (b - a).max(25.0)
+    };
+    let size = [hi[0] - lo[0] + 2.0 * BEYOND, hi[1] - lo[1] + 2.0 * BEYOND];
+    let o = [lo[0] - BEYOND, lo[1] - BEYOND];
+    // lines closer together near the map
+    let axis = |a: f32, b: f32| -> Vec<f32> {
+        let mut v = Vec::new();
+        let steps = [(-BEYOND, 400.0f32), (-2600.0, 200.0), (-1000.0, 80.0), (-280.0, 35.0)];
+        for (k, (from, st)) in steps.iter().enumerate() {
+            let to = if k + 1 < steps.len() { steps[k + 1].0 } else { 0.0 };
+            let mut x = *from;
+            while x < to - 1.0 {
+                v.push(a + x);
+                x += st;
+            }
+        }
+        let n = ((b - a) / 48.0).ceil() as usize;
+        v.extend((0..=n).map(|i| a + (b - a) * i as f32 / n as f32));
+        let m = v.len();
+        for i in (0..m).rev() {
+            if v[i] < a {
+                v.push(b + (a - v[i]));
+            }
+        }
+        v
+    };
+    let (xs, zs) = (axis(lo[0], hi[0]), axis(lo[1], hi[1]));
+    let at = |x: f32, z: f32| -> f32 {
+        let (cx, cz) = (x.clamp(lo[0], hi[0]), z.clamp(lo[1], hi[1]));
+        let d = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt();
+        let rim = land.height(cx, cz);
+        if let Some(s) = sea {
+            return v::lerp(rim, rim.min(s) - 9.0, smooth(0.0, 250.0, d)) - 0.25 - if d <= 0.0 { 2.0 } else { 0.0 };
+        }
+        let hills = relief * (0.55 * fbm(x / 1500.0, z / 1500.0, 5, 501) + 0.42) + 0.022 * d.min(4000.0) * (0.6 + 0.9 * fbm(x / 2600.0, z / 2600.0, 4, 503));
+        let base = v::lerp(rim, land.ground.h.iter().step_by(97).sum::<f32>() / land.ground.h.iter().step_by(97).count() as f32, smooth(0.0, 1500.0, d));
+        base + hills * smooth(60.0, 1400.0, d) - 0.25 - 1.2 * smooth(60.0, 0.0, d) * if d <= 0.0 { 2.0 } else { 0.0 }
+    };
+    let h: Vec<f32> = (0..xs.len() * zs.len()).into_par_iter().map(|k| at(xs[k % xs.len()], zs[k / xs.len()])).collect();
+    let mut b = Buf::default();
+    let w = xs.len();
+    for (j, z) in zs.iter().enumerate() {
+        for (i, x) in xs.iter().enumerate() {
+            let y = |a: usize, c: usize| h[c.min(zs.len() - 1) * w + a.min(w - 1)];
+            let (i0, j0) = (i.saturating_sub(1), j.saturating_sub(1));
+            let (dx, dz) = ((xs[(i + 1).min(w - 1)] - xs[i0]).max(1.0), (zs[(j + 1).min(zs.len() - 1)] - zs[j0]).max(1.0));
+            let n = v::norm([-(y(i + 1, j) - y(i0, j)) / dx, 1.0, -(y(i, j + 1) - y(i, j0)) / dz]);
+            b.vert([*x, h[j * w + i], *z], n, [(x - o[0]) / size[0], (z - o[1]) / size[1]]);
+        }
+    }
+    let inside = |x: f32, z: f32| x > lo[0] + 1.0 && x < hi[0] - 1.0 && z > lo[1] + 1.0 && z < hi[1] - 1.0;
+    for j in 0..zs.len() - 1 {
+        for i in 0..w - 1 {
+            // (the map itself covers the middle)
+            if inside((xs[i] + xs[i + 1]) / 2.0, (zs[j] + zs[j + 1]) / 2.0) && !(i == 0 || j == 0) {
+                continue;
+            }
+            let k = |a: usize, c: usize| (c * w + a) as u32;
+            b.tri(k(i, j), k(i, j + 1), k(i + 1, j + 1));
+            b.tri(k(i, j), k(i + 1, j + 1), k(i + 1, j));
+        }
+    }
+    let used = b.compact(&b.idx.clone());
+    // fields, meadows and woods from afar
+    let n = 2048usize;
+    let px: Vec<C3> = (0..n * n).into_par_iter().map(|k| {
+        let (x, z) = (o[0] + ((k % n) as f32 + 0.5) / n as f32 * size[0], o[1] + ((k / n) as f32 + 0.5) / n as f32 * size[1]);
+        let (cx, cz) = (x.clamp(lo[0], hi[0]), z.clamp(lo[1], hi[1]));
+        let d = ((x - cx).powi(2) + (z - cz).powi(2)).sqrt();
+        let near = colour(land.ground.kind(cx, cz) as usize, x, z);
+        let wood = smooth(0.02, 0.10, fbm(x / 620.0, z / 620.0, 5, 511) + 0.10 * noise(x / 40.0, z / 40.0, 512) + 0.00004 * d - 0.03);
+        let (a, b2, id) = super::paint::cells((x / 2600.0 + 0.02 * noise(x / 300.0, z / 300.0, 513)).rem_euclid(1.0), (z / 2600.0).rem_euclid(1.0), [11, 11], 514);
+        let tone = super::paint::chance(id, 1);
+        let field = scale([rgb(0x5a653a), rgb(0x7a7449), rgb(0x4e5c33), rgb(0x857c54)][(tone * 3.99) as usize], 0.85 + 0.3 * super::paint::chance(id, 2));
+        let hedge = smooth(0.035, 0.01, b2 - a);
+        let c = mix(field, rgb(0x36432a), hedge * 0.8);
+        let c = mix(c, scale(rgb(0x37472a), 0.85 + 0.35 * noise(x / 25.0, z / 25.0, 515)), wood);
+        mix(near, c, smooth(20.0, 420.0, d))
+    }).collect();
+    let mut mean = [0f64; 3];
+    for c in &px {
+        for k in 0..3 {
+            mean[k] += c[k] as f64 / (n * n) as f64;
+        }
+    }
+    let img = Image { w: n as u32, h: n as u32, px: px.iter().flat_map(|c| [srgb(c[0].clamp(0.0, 1.0)), srgb(c[1].clamp(0.0, 1.0)), srgb(c[2].clamp(0.0, 1.0)), 255]).collect() };
+    (used, img, mean.map(|x| x as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::project::{Node, Project, Road};
+    use crate::map::roads;
+
+    fn flat_with_road(y: f32) -> (Project, Ground) {
+        let p = Project {
+            roads: vec![Road { id: "r".into(), nodes: [[-60.0f32, y, 0.0], [60.0, y, 0.0]].iter().map(|p| Node { pos: *p, width: 8.0, ..Default::default() }).collect(), ..Default::default() }],
+            ..Default::default()
+        };
+        (p, Ground::flat(256.0, 8.0, 0.0))
+    }
+
+    #[test]
+    fn ground_comes_up_to_the_road_and_back() {
+        let (p, g) = flat_with_road(3.0);
+        let r = roads::build(&p);
+        let ix = Index::new(&r, 80.0);
+        let l = Land::new(g, &ix);
+        // beside the edge at the road's height, far away its own
+        assert!((l.height(0.0, 5.0) - 2.95).abs() < 0.12, "{}", l.height(0.0, 5.0));
+        assert!(l.height(0.0, 60.0).abs() < 0.01);
+        // no cliff on the way
+        let mut last = l.height(0.0, 4.0);
+        for i in 1..200 {
+            let h = l.height(0.0, 4.0 + i as f32 * 0.25);
+            assert!((h - last).abs() < 0.25, "{i}: {last} -> {h}");
+            last = h;
+        }
+    }
+
+    #[test]
+    fn mesh_has_no_cracks_and_no_ground_on_the_road() {
+        let (p, g) = flat_with_road(1.0);
+        let r = roads::build(&p);
+        let ix = Index::new(&r, 80.0);
+        let l = Land::new(g, &ix);
+        let m = mesh(&l);
+        // every inner edge has two triangles (corners compared by place)
+        let mut edges: FxHashMap<([i32; 2], [i32; 2]), i32> = FxHashMap::default();
+        let mut hole = 0;
+        for c in &m {
+            for t in c.buf.idx.chunks_exact(3) {
+                let q = [0, 1, 2].map(|k| { let p = c.buf.pos[t[k] as usize]; [(p[0] * 8.0).round() as i32, (p[2] * 8.0).round() as i32] });
+                for k in 0..3 {
+                    let (a, b) = (q[k], q[(k + 1) % 3]);
+                    *edges.entry(if a < b { (a, b) } else { (b, a) }).or_default() += 1;
+                }
+                let n = v::cross(v::sub(c.buf.pos[t[1] as usize], c.buf.pos[t[0] as usize]), v::sub(c.buf.pos[t[2] as usize], c.buf.pos[t[0] as usize]));
+                assert!(n[1] > 0.0);
+            }
+        }
+        for ((a, b), n) in &edges {
+            let rim = |v: i32| v.abs() == 128 * 8;
+            let on_rim = (rim(a[0]) && a[0] == b[0]) || (rim(a[1]) && a[1] == b[1]);
+            if *n == 1 && !on_rim {
+                // only the hole under the road is open
+                assert!(a[1].abs() <= 32 && b[1].abs() <= 32, "{a:?} {b:?}");
+                hole += 1;
+            }
+            assert!(*n <= 2);
+        }
+        assert!(hole > 50);
+        // nothing of the ground stands above the road
+        assert!(m.iter().flat_map(|c| &c.buf.pos).filter(|p| p[0].abs() < 58.0 && p[2].abs() < 4.0).all(|p| p[1] < 1.0 - 0.15));
+    }
+}

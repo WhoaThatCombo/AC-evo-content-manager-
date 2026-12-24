@@ -1,0 +1,766 @@
+//! A map project -> a track folder, as it is installed under
+//! `mods\content\tracks\<id>\`.
+//!
+//! A new map is made here; a project based on an installed track goes to
+//! `change`. Both end in the files the converter writes for a track
+//! (src/track/build.rs), through the same writers: scene and containers, AI
+//! splines, dynamic track, light bakes, menu pictures, declaration rows.
+
+use anyhow::{bail, Context, Result};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use super::matout::Store;
+use super::meshout::{self, Buf, Flags, Level};
+use super::project::{Ground as Painted, Project};
+use super::props::{self, Put, Shapes};
+use super::roadmesh::{self, LineColour, Skin};
+use super::roads::{self, Index, Paving};
+use super::terrain::{self, Land};
+use super::v::{self, V3};
+use super::{auto, cameras, cover, lines, preview, roam, starts};
+use crate::io::kspkg::Pkg;
+use crate::io::pb::{Msg, Val};
+use crate::track::ai::{self, Line};
+use crate::track::bakes::{self, MeshRef};
+use crate::track::classes::{surface_kind, Kind};
+use crate::track::declare::{self, LayoutDecl};
+use crate::track::gameplay::{self, Play};
+use crate::track::geo;
+use crate::track::ground::{Ground, Tri};
+use crate::track::scan::Surface;
+use crate::track::scene::{Entity, SceneBuilder};
+use crate::track::{dyntrack, spawns, surfaces};
+
+/// Told how far the build is (0..1) and what it is doing.
+pub type Progress<'a> = &'a (dyn Fn(f32, &str) + Sync);
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// the game's content.kspkg (None = the installed game's)
+    pub content: Option<PathBuf>,
+    /// the folder installed tracks are in (None = the game's mods folder)
+    pub tracks: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Built {
+    pub id: String,
+    pub name: String,
+    pub dir: PathBuf,
+    /// what was made, for the log
+    pub report: Vec<String>,
+    /// what the map maker should know (plain words)
+    pub notes: Vec<String>,
+}
+
+/// Build a project into `<out_root>\<id>\`.
+pub fn build(project: &Path, out_root: &Path, progress: impl Fn(f32, &str) + Sync) -> Result<Built> {
+    build_with(project, out_root, &Options::default(), &progress)
+}
+
+pub fn build_with(project: &Path, out_root: &Path, opt: &Options, progress: Progress) -> Result<Built> {
+    progress(0.0, "Reading the map");
+    let p = Project::read(project)?;
+    let content = opt.content.clone().unwrap_or_else(crate::io::gamedir::evo_content);
+    let pkg = Pkg::open(&content).ok();
+    if p.from_track() { super::change::build(p, out_root, opt, pkg.as_ref(), progress) } else { fresh(p, out_root, pkg.as_ref(), progress) }
+}
+
+/// What cars feel on each surface the builder uses, as an AC1-style
+/// definition the converter's surface stage turns into the game's.
+/// (key, friction, wav, damping, pit lane, valid track, sin height, sin
+/// length, vibration gain)
+const SURFACES: [(&str, f32, &str, f32, bool, bool, f32, f32, f32); 13] = [
+    ("ROAD", 0.98, "", 0.0, false, true, 0.0, 0.0, 0.0),
+    ("PIT", 0.96, "", 0.0, true, true, 0.0, 0.0, 0.0),
+    ("KERB", 0.93, "kerb.wav", 0.0, false, true, 0.006, 0.6, 0.3),
+    ("CONCRETE", 0.92, "", 0.0, false, true, 0.0, 0.0, 0.0),
+    ("COBBLES", 0.88, "", 0.0, false, true, 0.004, 0.22, 0.12),
+    ("LOOSE", 0.72, "gravel.wav", 0.02, false, true, 0.012, 0.9, 0.05),
+    ("GRASS", 0.60, "grass.wav", 0.0, false, false, 0.03, 0.5, 0.1),
+    ("DIRT", 0.62, "grass.wav", 0.0, false, false, 0.02, 0.6, 0.08),
+    ("GRAVEL", 0.80, "gravel.wav", 0.1, false, false, 0.03, 0.4, 0.1),
+    ("SAND", 0.75, "sand.wav", 0.1, false, false, 0.03, 0.4, 0.1),
+    ("ROCK", 0.85, "", 0.0, false, true, 0.02, 0.7, 0.1),
+    ("OUT", 0.95, "", 0.0, false, false, 0.0, 0.0, 0.0),
+    (props::WALL, 1.0, "", 0.0, false, true, 0.0, 0.0, 0.0),
+];
+
+fn surface(k: usize) -> Surface {
+    let s = SURFACES[k];
+    Surface { key: s.0.into(), friction: s.1, wav: s.2.into(), damping: s.3, pitlane: s.4, valid_track: s.5, sin_height: s.6, sin_length: s.7, vibration_gain: s.8, vibration_length: 0.6, dirt_additive: if matches!(s.0, "GRASS" | "DIRT" | "GRAVEL" | "SAND") { 1.0 } else if s.0 == "LOOSE" { 0.3 } else { 0.0 }, ..Default::default() }
+}
+
+pub fn surface_index(key: &str) -> u16 {
+    SURFACES.iter().position(|s| s.0 == key).unwrap_or(0) as u16
+}
+
+pub fn kinds() -> Vec<Kind> {
+    (0..SURFACES.len()).map(|k| surface_kind(&surface(k))).collect()
+}
+
+/// The Surface Def entries of the given keys.
+pub fn surface_defs(keys: &BTreeSet<&str>, pkg: Option<&Pkg>) -> Vec<surfaces::Converted> {
+    let fac = surfaces::factory(pkg);
+    SURFACES.iter().enumerate().filter(|(_, s)| keys.contains(s.0)).map(|(k, _)| surfaces::convert(&surface(k), &fac)).collect()
+}
+
+/// The country of a map: its name, or the code the editor writes.
+pub fn place(p: &Project) -> (geo::Geo, Option<String>) {
+    let c = p.place.country.trim();
+    let name = crate::track::countries().into_iter().find(|x| x.alpha2.eq_ignore_ascii_case(c) || x.alpha3.eq_ignore_ascii_case(c)).map(|x| x.name).unwrap_or_else(|| c.to_string());
+    let at = match (p.place.lat, p.place.lon) { (Some(a), Some(b)) if a.abs() <= 90.0 && b.abs() <= 180.0 && (a, b) != (0.0, 0.0) => Some((a, b)), _ => None };
+    geo::of_with(&name, at, None, None)
+}
+
+/// A display name no other track of the game has.
+pub fn free_name(want: &str, id: &str, pkg: Option<&Pkg>) -> String {
+    let table = pkg.and_then(|p| p.find("system\\tracks.table").and_then(|e| p.read(e).ok())).and_then(|b| Msg::parse(&b).ok());
+    let others: BTreeSet<String> = table.and_then(|t| t.sub(2)).map(|x| x.subs(3)).unwrap_or_default().iter().filter_map(|l| l.sub(2))
+        .filter(|d| d.str(3).map(|f| !f.eq_ignore_ascii_case(&format!("content\\tracks\\{id}"))).unwrap_or(true)).filter_map(|d| d.str(1)).map(|n| n.to_lowercase()).collect();
+    let base = Some(crate::ids::display_name(want)).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string());
+    let mut n = base.clone();
+    let mut k = 2;
+    while others.contains(&n.to_lowercase()) {
+        n = format!("{base} {k}");
+        k += 1;
+    }
+    n
+}
+
+struct Mesh {
+    name: String,
+    material: String,
+    surface: Option<&'static str>,
+    buf: Buf,
+    cast: bool,
+    /// levels of detail for the distance
+    lod: bool,
+}
+
+fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress) -> Result<Built> {
+    let t0 = std::time::Instant::now();
+    let id = p.track_id();
+    if !crate::ids::valid("tracks", &id) {
+        bail!("the map needs a short name of small letters, digits and _ (3 to 16)");
+    }
+    let out = out_root.join(&id);
+    crate::track::build::clean_out(&out)?;
+    std::fs::create_dir_all(out.join("static_mesh"))?;
+    let mut report: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    if pkg.is_none() {
+        notes.push("the game's files were not found: no standing grass, and simple stand-ins for its materials".into());
+    }
+    if let Some(n) = auto::pits(&mut p) {
+        notes.push(n);
+    }
+    let p = p;
+    // ---- roads and ground
+    progress(0.03, "Laying the roads");
+    let rs = roads::build(&p);
+    notes.extend(rs.notes.iter().cloned());
+    let painted = match &p.terrain {
+        Some(t) => Painted::read(&p.dir, t)?,
+        None => around(&rs),
+    };
+    let ix = Index::new(&rs, 75.0);
+    let land = Land::new(painted, &ix);
+    progress(0.06, "Shaping the ground");
+    let ground = terrain::mesh(&land);
+    let parts = roadmesh::build(&rs, &land);
+    let ks = kinds();
+    let flags: Vec<bool> = ks.iter().map(|k| k.track()).collect();
+    let mut tris: Vec<Tri> = Vec::new();
+    let mut add = |b: &Buf, s: &str| {
+        let k = surface_index(s);
+        tris.extend(b.idx.chunks_exact(3).map(|t| Tri { v: [0, 1, 2].map(|i| b.pos[t[i] as usize]), surface: k }));
+    };
+    ground.iter().for_each(|c| add(&c.buf, c.surface));
+    parts.iter().for_each(|c| if let Some(s) = c.surface { add(&c.buf, s) });
+    let g = Ground::from_triangles(tris, flags.clone());
+    report.push(format!("ground {} x {} m, {} meshes; {} road(s), {:.1} km, {} junction(s); {} triangles to drive on", land.ground.hi()[0] - land.ground.x0, land.ground.hi()[1] - land.ground.z0,
+        ground.len(), rs.roads.len(), rs.roads.iter().map(|r| r.length).sum::<f32>() / 1000.0, rs.joints.len(), g.triangle_count()));
+
+    // ---- the lines
+    progress(0.10, "Finding the racing line");
+    let mut path = lines::path(&p, &rs);
+    if let Some(q) = &mut path {
+        if q.closed {
+            let i = starts::start_at(&p, q);
+            q.rotate(i);
+        }
+    }
+    let mut play = Play::default();
+    if let Some(q) = &path {
+        let margin = 1.35f32.min(q.half.iter().fold(9.0f32, |a, b| a.min(*b)) * 0.6);
+        let pts = lines::racing(q, margin);
+        let ideal = ai::build(&pts, q.closed, ai::IDEAL_STEP, &g, &ks, false, None);
+        report.push(format!("racing line {:.0} m ({}), {:.0} % on the ground, about {:.0} s a lap", ideal.length, if ideal.closed { "closed" } else { "open" }, ideal.snapped * 100.0, ideal.lap_time()));
+        if ideal.snapped < 0.98 {
+            notes.push(format!("{:.0} % of the racing line has no road under it", (1.0 - ideal.snapped) * 100.0));
+        }
+        play.cps = ai::control_points(&ideal);
+        let (pit, zones) = starts::pit_lane(&p, &rs, &ideal, &g, &ks, &mut notes);
+        play.pit = pit;
+        play.zones = zones;
+        play.ideal = Some(ideal);
+    } else {
+        notes.push("no road for a racing line: free driving only, no AI and no lap times".into());
+    }
+    let sp = starts::make(&p, path.as_ref(), &rs, &g);
+    notes.extend(sp.notes.iter().cloned());
+    report.push(format!("{} grid, {} pit, {} hotlap place(s), {} timing line(s)", sp.grid.len(), sp.pits.len(), sp.hotlap.len(), sp.gates.len()));
+
+    // ---- things
+    progress(0.13, "Putting the things in place");
+    let mut store = Store::new(&id, &out, pkg);
+    let mut shapes = Shapes::new(&p.dir);
+    let clear = |x: f32, z: f32| ix.near(x, z).iter().map(|n| n.out).fold(1e6f32, f32::min);
+    let mut puts = props::collect(&p, &mut shapes, &mut store, &g, &clear);
+    for (steel, l) in roadmesh::rails(&rs, &land) {
+        props::row(&mut puts, if steel { "armco" } else { "concrete_wall" }, &l, None, Some(true), &mut shapes, &mut store, &g);
+    }
+
+    // ---- materials of the ground and the roads
+    progress(0.16, "Painting the ground");
+    let mut meshes: Vec<Mesh> = Vec::new();
+    let mut tiles: BTreeMap<(i32, i32), String> = BTreeMap::new();
+    let mut ground_maps = crate::det::HashMap::default();
+    let need: BTreeSet<(i32, i32)> = ground.iter().map(|c| c.tile).chain(parts.iter().filter_map(|p| if let Skin::Ground(t) = p.skin { Some(t) } else { None })).collect();
+    for (k, t) in need.iter().enumerate() {
+        progress(0.16 + 0.14 * k as f32 / need.len() as f32, "Painting the ground");
+        let (m, var) = terrain::paint(&land, *t, &mut store);
+        if let Some(v) = var {
+            ground_maps.insert(m.to_lowercase(), v);
+        }
+        tiles.insert(*t, m);
+    }
+    for c in ground {
+        meshes.push(Mesh { name: c.name, material: tiles[&c.tile].clone(), surface: Some(c.surface), buf: c.buf, cast: true, lod: true });
+    }
+    let mut skins: BTreeMap<Skin, String> = BTreeMap::new();
+    for part in parts {
+        let m = match &part.skin {
+            Skin::Ground(t) => tiles[t].clone(),
+            s => match skins.get(s) {
+                Some(m) => m.clone(),
+                None => {
+                    let m = skin(s, &mut store);
+                    skins.insert(s.clone(), m.clone());
+                    m
+                }
+            },
+        };
+        meshes.push(Mesh { name: part.name, material: m, surface: part.surface, buf: part.buf, cast: part.cast, lod: false });
+    }
+    if let (Some(q), true) = (&path, rs.roads.iter().any(|r| r.race)) {
+        // the line and the grid boxes painted on the road
+        let mut b = Buf::default();
+        start_paint(&mut b, q, &rs, &sp);
+        meshes.push(Mesh { name: "paint_start".into(), material: skins.entry(Skin::Line(LineColour::White)).or_insert_with(|| skin(&Skin::Line(LineColour::White), &mut store)).clone(), surface: None, buf: b, cast: false, lod: false });
+    }
+    let sea = p.extra.get("sea_level").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|x| x.is_finite());
+    if let Some(y) = sea {
+        let pic = store.own_picture("water");
+        let m = store.thing("water", &pic, [1.0; 3], 0.06, 0.0, super::mats::Look::Solid);
+        meshes.push(Mesh { name: "sea".into(), material: m, surface: None, buf: terrain::sea(&land, y), cast: false, lod: false });
+    }
+    let (far, img, mean) = terrain::beyond(&land, sea);
+    let far_pic = store.plain("far_land", img, mean, [1.0; 2]);
+    let far_mat = store.thing("grass_far_land", &far_pic, [1.0; 3], 0.95, 0.0, super::mats::Look::Solid);
+    meshes.push(Mesh { name: "far_land".into(), material: far_mat, surface: None, buf: far, cast: false, lod: false });
+
+    // ---- the scene
+    progress(0.32, "Writing the shapes");
+    let mut b = SceneBuilder::new(&id);
+    let stem = Some(crate::ids::slug(&p.layout.id)).filter(|s| !s.is_empty()).unwrap_or_else(|| "main".into());
+    let lstem = format!("layout_{stem}");
+    b.container(&lstem, true);
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    let mut refs: Vec<MeshRef> = Vec::new();
+    // (parts of one road may share a name: other ground, another surface)
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for m in &mut meshes {
+        let base = m.name.clone();
+        let mut k = 1;
+        while !names.insert(crate::track::materials::safe(&m.name)) {
+            k += 1;
+            m.name = format!("{base}_n{k}");
+        }
+    }
+    let made: Vec<Result<Vec<(String, V3, V3, usize)>>> = meshes.par_iter().map(|m| write_mesh(m, &out)).collect();
+    let mut tri_count = 0;
+    for (m, w) in meshes.iter().zip(made) {
+        for (name, lo, hi, n) in w? {
+            tri_count += n;
+            let path = format!("content\\tracks\\{id}\\static_mesh\\{name}.mesh");
+            let e = meshout::smesh(&name, &path, lo, hi, m.surface, false);
+            b.add(m.surface.map(|_| lstem.as_str()), e);
+            if let Some(s) = m.surface {
+                used.insert(s);
+            }
+            if m.name != "far_land" && m.name != "sea" {
+                refs.push(MeshRef { file: out.join("static_mesh").join(format!("{name}.mesh")), lo, hi, drawn: true, ground: m.surface.is_some(), drivable: m.surface.map_or(false, |s| flags[surface_index(s) as usize]) });
+            }
+        }
+    }
+    let things = props::write(&puts, &shapes, &store, &mut b, &[lstem.clone()])?;
+    notes.extend(shapes.notes.iter().cloned());
+    let life = roam::add(&p, &rs, None, &g, &mut b);
+    notes.extend(life.notes.iter().cloned());
+    report.extend(life.report.iter().cloned());
+    if puts.iter().any(|q| q.solid) || life.walls {
+        used.insert(props::WALL);
+    }
+    let lamps = things.lamps + props::lights(&p, &mut b);
+    report.push(format!("{} mesh triangles; {} things of {} kinds, {lamps} lamp(s)", tri_count, things.instances, things.meshes));
+
+    // ---- grass
+    let (geo, geo_note) = place(&p);
+    notes.extend(geo_note);
+    if let Some(pk) = pkg {
+        progress(0.42, "Growing the grass");
+        let cat = crate::track::vegcat::load(pk);
+        let keep: cover::Keep = puts.iter().filter_map(|q| {
+            let s = shapes.have[&q.asset].as_ref()?;
+            let r = if s.plant { 0.25 } else { (s.hi[0] - s.lo[0]).min(s.hi[2] - s.lo[2]) * 0.5 };
+            (r > 0.2).then_some(([q.pos[0], q.pos[2]], r.min(14.0)))
+        }).collect();
+        let n = cover::grow(&land, &cat, &g, &keep, &mut b);
+        report.push(format!("{n} tufts of grass"));
+    }
+
+    // ---- main scene: where it is, what its surfaces are, the haze
+    let name = free_name(&p.name, &id, pkg);
+    if !name.eq_ignore_ascii_case(p.name.trim()) {
+        notes.push(format!("the map is called {name:?} in the game"));
+    }
+    let info = gameplay::track_info(&name, &geo);
+    let mut ti = Msg::default();
+    ti.push(1, Val::Msg(info.clone()));
+    let mut e = Entity::new("track_info", "Track Info", 111, ti);
+    e.distance_override = Some(100_000.0);
+    b.add(None, e);
+    let defs = surface_defs(&used, pkg);
+    b.add(None, Entity::new("surfaces", "Surface Def", 109, surfaces::actor_data(&defs)));
+    let low = g.bounds().0[1];
+    let mut gs = Msg::default();
+    gs.set_f32(1, (low - 50.0).floor());
+    gs.set_f32(50, 1.0);
+    gs.set_f32(51, 0.02);
+    gs.set_varint(60, 1);
+    gs.set_str(61, "content\\tracks\\common_assets\\curves\\omni_haze_density_by_sun_elevation.curve");
+    b.main.graphics = Some(gs);
+
+    // ---- the layout: lines, places, zones, cameras, sound
+    let centre: Vec<V3> = play.ideal.as_ref().map(|i| i.samples.iter().map(|s| s.pos).collect()).unwrap_or_default();
+    let closed = play.ideal.as_ref().map_or(false, |i| i.closed);
+    for e in crate::track::build::layout_splines(&stem, &centre, closed, play.ideal.as_ref(), play.pit.as_ref()) {
+        b.add(Some(&lstem), e);
+    }
+    let made = spawns::write(&mut b, &stem, &sp);
+    let pick = |x: &str| made.iter().find(|m| m.starts_with(x)).cloned();
+    let mut extra: Vec<String> = Vec::new();
+    if let Some(z) = &play.zones {
+        extra.extend(crate::track::pits::write(&mut b, &stem, z));
+    }
+    extra.extend(starts::drs(&p, play.ideal.as_ref(), &mut b, &stem));
+    extra.extend(cameras::flyover(&p, path.as_ref(), &g, &mut b, &stem));
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut tv = Vec::new();
+    if let Some(l) = &play.ideal {
+        let w = cameras::write_tv(&mut b, &stem, &cameras::tv(&p, l, path.as_ref(), &g), l);
+        report.push(format!("{} TV cameras", w.cameras));
+        tv = w.stems;
+        files.extend(w.files);
+    }
+    let bounds = extent(&rs, play.ideal.as_ref(), &land);
+    sound(&p, &mut b, &id, bounds, low, play.ideal.as_ref());
+    files.extend(life.files.iter().cloned());
+
+    // ---- light
+    progress(0.48, "Writing the pictures");
+    let nm = store.finish()?;
+    report.push(format!("{nm} materials, {} pictures ({:.0} MB)", store.textures, store.bytes as f64 / 1048576.0));
+    if !store.missing_templates().is_empty() {
+        notes.push(format!("material templates not found in the game: {}", store.missing_templates().join(", ")));
+    }
+    progress(0.62, "Baking the light");
+    let all = refs.clone();
+    let roads_box = road_box(&rs, &land);
+    let inp = bakes::Inputs { out: &out, track: &id, meshes: refs, materials: store.info.clone(), ground_maps, drivable: roads_box, extra_occluders: things.shade.solid, extra_foliage: things.shade.leaves };
+    let mut gs = b.main.graphics.take().unwrap_or_default();
+    let r = bakes::run(&inp, bakes::Switches::from_env(), &mut b, &mut gs)?;
+    b.main.graphics = Some(gs);
+    report.extend(r.lines);
+
+    // ---- the tarmac's rubber and grip
+    progress(0.84, "Writing the lines");
+    let (glo, ghi) = drivable_box(&g, &flags);
+    let frame = glo[0].is_finite().then(|| dyntrack::frame_for(glo, ghi));
+    let layout_name = layout_name(&p);
+    let mut preset = false;
+    if let Some(f) = &frame {
+        if let Some(st) = gameplay::write_preset(&out, &gameplay::preset_name(&layout_name), &g, &ks, &play, f)? {
+            preset = true;
+            report.push(format!("dynamic track: {} tiles, {} road cells", st.tiles, st.road_cells));
+        }
+    }
+    gameplay::write_splines(&out, &id, &stem, &play, &info)?;
+    b.external("camera_sequence_car", declare::CAMERA_SEQUENCE, &declare::CAMERA_SEQUENCE_KINDS);
+    for (rel, bytes) in files.into_iter().chain(b.finish()) {
+        write_file(&out, &rel, &bytes)?;
+    }
+    let mut dt = Msg::default();
+    dt.set_varint(2, 1);
+    dt.set_f32(4, 0.98);
+    match (&frame, preset) {
+        (Some(f), true) => {
+            dt.push(8, Val::Msg(crate::track::scene::v3(f.centre)));
+            dt.set_f32(9, f.extent);
+        }
+        _ => dt.set_f32(9, dyntrack::STOCK_EXTENT),
+    }
+    let mut tr = Msg::default();
+    tr.push(1, Val::Msg(dt));
+    tr.push(2, Val::Msg(Msg::default()));
+    if let Some(a) = p.place.extra.get("altitude").and_then(|x| x.as_f64()).filter(|a| a.abs() < 9000.0) {
+        tr.set_f32(3, a as f32);
+    }
+    std::fs::write(out.join(format!("{id}.track")), tr.encode())?;
+
+    // ---- pictures for the menus, the rows that make it a track
+    progress(0.90, "Taking the map's picture");
+    std::fs::create_dir_all(out.join("ui"))?;
+    let img = picture(&all, &store, &land, &rs, path.as_ref(), &puts, &shapes)?;
+    super::cli::png(&out.join("ui").join("preview.png"), &img)?;
+    let mut ui_notes = Vec::new();
+    // without a racing line the map pictures show the first road
+    let shown: Vec<V3> = if centre.is_empty() { rs.roads.iter().max_by(|a, b| a.length.total_cmp(&b.length)).map(|r| r.line.iter().map(|s| s.pos).collect()).unwrap_or_default() } else { centre.clone() };
+    let ui_files = crate::track::uiimages::write(&out, &name, &layout_name, Some(&out.join("ui")), &shown, closed, bounds, &mut ui_notes)?;
+    let decl = LayoutDecl {
+        name: layout_name.clone(), ac1: String::new(), layout_container: lstem, timelines: pick("timelines_"), grid: pick("spawnpoints_grid_"), pits: pick("spawnpoints_pitlane_"), hotlap: pick("spawnpoints_hotlap_"),
+        extra, tv, length_m: play.ideal.as_ref().map_or(0, |i| i.length.round() as u32), grid_slots: sp.grid.len(), pit_slots: sp.pits.len(), bounds,
+    };
+    let mut j = declare::json(&id, &name, "", &geo, &[decl], &ui_files, &notes);
+    // (a race track with a car park stays a race track)
+    map_fields(&mut j, &p, life.roam && !rs.roads.iter().any(|r| r.race));
+    write_decl(&out, &j)?;
+    report.push(format!("{:.0} s", t0.elapsed().as_secs_f32()));
+    std::fs::write(out.join("ui").join("build_report.txt"), report.iter().cloned().chain(notes.iter().map(|n| format!("note: {n}"))).collect::<Vec<_>>().join("\n"))?;
+    progress(1.0, "Done");
+    Ok(Built { id, name, dir: out, report, notes })
+}
+
+pub fn write_decl(out: &Path, j: &serde_json::Value) -> Result<()> {
+    write_file(out, "ui\\track_decl.json", serde_json::to_string_pretty(j)?.as_bytes())
+}
+
+/// What the declaration says beyond a converted track's.
+/// (`freeroam`: made for driving about; the places and the traffic are in
+/// `ui\free_roam.json`)
+pub fn map_fields(j: &mut serde_json::Value, p: &Project, free_roam: bool) {
+    j["made_with"] = serde_json::json!("ACECM track editor");
+    j["author"] = serde_json::json!(p.author);
+    j["description"] = serde_json::json!(p.description);
+    j["freeroam"] = serde_json::json!(free_roam);
+}
+
+pub fn layout_name(p: &Project) -> String {
+    let want = p.layout.extra.get("name").and_then(|x| x.as_str()).unwrap_or(&p.layout.id);
+    let n = crate::track::build::layout_word(want);
+    if n.is_empty() { "Main".into() } else { n }
+}
+
+pub fn write_file(out: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
+    let f = out.join(rel.replace('\\', "/"));
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(&f, bytes).with_context(|| format!("write {}", f.display()))
+}
+
+/// Flat meadows round the roads of a map without any ground.
+fn around(rs: &roads::Roads) -> Painted {
+    let (mut lo, mut hi, mut y, mut n) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2], 0.0f64, 0usize);
+    for s in rs.roads.iter().flat_map(|r| &r.line) {
+        lo = [lo[0].min(s.pos[0]), lo[1].min(s.pos[2])];
+        hi = [hi[0].max(s.pos[0]), hi[1].max(s.pos[2])];
+        y += s.pos[1] as f64;
+        n += 1;
+    }
+    if n == 0 {
+        return Painted::flat(512.0, 8.0, 0.0);
+    }
+    let (c, m) = (8.0f32, 300.0);
+    let (nx, nz) = (((hi[0] - lo[0] + 2.0 * m) / c).ceil() as usize + 1, ((hi[1] - lo[1] + 2.0 * m) / c).ceil() as usize + 1);
+    Painted { nx, nz, cell: c, x0: ((lo[0] - m) / c).floor() * c, z0: ((lo[1] - m) / c).floor() * c, h: vec![(y / n as f64) as f32; nx * nz], paint: vec![0; nx * nz] }
+}
+
+/// The material of a road part.
+fn skin(s: &Skin, store: &mut Store) -> String {
+    let asphalt = Some(("det_asphalt", 1.6));
+    let one = [1.0; 3];
+    let mut paved = |p: &Paving, joint: bool, store: &mut Store| -> String {
+        let (pic, name, layer, tint, rough) = match p {
+            Paving::Asphalt => ("road_asphalt", "asphalt", asphalt, one, 0.85),
+            Paving::OldAsphalt => ("road_old_asphalt", "asphalt_old", asphalt, one, 0.88),
+            Paving::Concrete => ("road_concrete", "road_concrete", None, one, 0.85),
+            Paving::Gravel => ("road_loose", "road_gravel", Some(("det_soil", 2.0)), [0.95, 0.98, 1.05], 0.93),
+            Paving::Dirt => ("road_loose", "road_dirt", Some(("det_soil", 2.0)), [0.80, 0.72, 0.62], 0.94),
+            Paving::Sand => ("road_loose", "road_sand", Some(("det_soil", 2.0)), [1.25, 1.12, 0.92], 0.94),
+            Paving::Cobbles => ("road_cobbles", "road_cobbles", None, one, 0.8),
+        };
+        let _ = joint;
+        let pic = store.own_picture(pic);
+        store.layered(name, &pic, tint, [layer, None, None], "", rough)
+    };
+    match s {
+        Skin::Paved(p) => paved(p, false, store),
+        Skin::Joint(p) => paved(p, true, store),
+        Skin::Kerb => {
+            let pic = store.own_picture("kerb");
+            store.layered("kerb", &pic, one, [None; 3], "", 0.65)
+        }
+        Skin::Line(c) => {
+            let pic = store.own_picture("paint_line");
+            let (n, t) = match c { LineColour::White => ("line_white", one), LineColour::Yellow => ("line_yellow", [1.0, 0.72, 0.16]) };
+            store.decal(n, &pic, t, 0.6)
+        }
+        Skin::Concrete => store.own("concrete"),
+        Skin::Ground(_) => String::new(),
+    }
+}
+
+/// Write one mesh, in pieces the game's own sizes allow.
+fn write_mesh(m: &Mesh, out: &Path) -> Result<Vec<(String, V3, V3, usize)>> {
+    const MAX: usize = 48_000;
+    let mut r = Vec::new();
+    let mut parts: Vec<Buf> = Vec::new();
+    if m.buf.tris() <= MAX {
+        parts.push(m.buf.clone());
+    } else {
+        parts.extend(m.buf.idx.chunks(MAX * 3).map(|i| m.buf.compact(i)));
+    }
+    for (k, b) in parts.into_iter().enumerate() {
+        let name = crate::track::materials::safe(&if k == 0 { m.name.clone() } else { format!("{}_p{k}", m.name) });
+        let n = b.tris();
+        let mut levels = vec![Level { from: 0.0, parts: vec![(m.material.clone(), b)] }];
+        if m.lod && n > 1500 {
+            let mut last = n;
+            for (from, ratio, error) in [(260.0f32, 0.30f32, 0.004f32), (700.0, 0.10, 0.012)] {
+                let s = levels[0].parts[0].1.simplify(ratio, error);
+                if (s.tris() as f32) < 0.75 * last as f32 && !s.is_empty() {
+                    last = s.tris();
+                    levels.push(Level { from, parts: vec![(m.material.clone(), s)] });
+                }
+            }
+        }
+        let f = Flags { cast: m.cast, far: false, ground: m.surface.is_some(), ..Default::default() };
+        if let Some((bytes, lo, hi)) = meshout::encode(&name, &levels, f) {
+            std::fs::write(out.join("static_mesh").join(format!("{name}.mesh")), bytes)?;
+            r.push((name, lo, hi, n));
+        }
+    }
+    Ok(r)
+}
+
+/// The start line, a chequered one, and the grid boxes.
+fn start_paint(b: &mut Buf, path: &lines::Path, rs: &roads::Roads, sp: &spawns::Spawns) {
+    let at = |p: V3| -> Option<(&roads::BuiltRoad, f32, f32)> {
+        rs.roads.iter().filter(|r| r.race).map(|r| { let (s, u) = r.nearest(p); (r, s, u, v::dist(r.at(s).pos, p)) }).min_by(|a, b| a.3.total_cmp(&b.3)).map(|x| (x.0, x.1, x.2))
+    };
+    if let Some(gt) = sp.gates.iter().find(|g| g.n == 0) {
+        let c = v::mul(gt.corners.iter().fold([0.0; 3], |a, x| v::add(a, *x)), 0.25);
+        if let Some((r, s, _)) = at(c) {
+            let h = r.at(s).half - 0.2;
+            roadmesh::bar(b, r, s, -h, h, 0.5);
+        }
+    }
+    for g in &sp.grid {
+        let Some((r, s, u)) = at(g.pos) else { continue };
+        // which way the car looks along this road
+        let d = if v::dot(r.at(s).fwd, g.fwd) >= 0.0 { 1.0 } else { -1.0 };
+        let front = s + d * 2.7;
+        roadmesh::bar(b, r, front, u - 1.25, u + 1.25, 0.12);
+        for sg in [-1.0f32, 1.0] {
+            roadmesh::bar(b, r, front - d * 0.55, u + sg * 1.25 - 0.06, u + sg * 1.25 + 0.06, 1.0);
+        }
+    }
+    let _ = path;
+}
+
+/// The part of the map the menus show: the layout, else every road.
+fn extent(rs: &roads::Roads, ideal: Option<&Line>, land: &Land) -> ([f32; 2], [f32; 2]) {
+    let pts: Vec<V3> = match ideal {
+        Some(l) => l.samples.iter().map(|s| s.pos).collect(),
+        None => rs.roads.iter().flat_map(|r| r.line.iter().map(|s| s.pos)).collect(),
+    };
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in pts {
+        lo = [lo[0].min(p[0]), lo[1].min(p[2])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[2])];
+    }
+    if lo[0].is_finite() { (lo, hi) } else { ([land.ground.x0, land.ground.z0], land.ground.hi()) }
+}
+
+fn road_box(rs: &roads::Roads, land: &Land) -> ([f32; 2], [f32; 2]) {
+    let (lo, hi) = extent(rs, None, land);
+    ([lo[0] - 20.0, lo[1] - 20.0], [hi[0] + 20.0, hi[1] + 20.0])
+}
+
+fn drivable_box(g: &Ground, flags: &[bool]) -> (V3, V3) {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for t in g.triangles().iter().filter(|t| flags.get(t.surface as usize).copied().unwrap_or(false)) {
+        for p in t.v {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// The map's sounds: its air, tunnels, and what the map maker put down.
+pub fn sound(p: &Project, b: &mut SceneBuilder, id: &str, bounds: ([f32; 2], [f32; 2]), low: f32, line: Option<&Line>) -> usize {
+    let mut rev: Vec<crate::track::audio::Reverb> = Vec::new();
+    for o in &p.objects {
+        if o.kind == "prop" && o.s("asset") == Some("tunnel") {
+            rev.push(crate::track::audio::Reverb { name: format!("fmod_snap_underpass_{}", o.id), at: o.pos, underpass: true, half: 14.0, height: 9.0 });
+        }
+    }
+    let (lo, hi) = bounds;
+    crate::track::audio::write(b, id, ([lo[0], low, lo[1]], [hi[0], low + 40.0, hi[1]]), &rev, line);
+    own_sounds(p, b, &format!("fmod_{id}_track"))
+}
+
+/// `sound` objects as Zone Sound entities (sphere).
+pub fn own_sounds(p: &Project, b: &mut SceneBuilder, container: &str) -> usize {
+    let mut n = 0;
+    for o in p.of_kind("sound") {
+        let Some(ev) = o.s("event").filter(|e| e.starts_with("event:/")) else { continue };
+        let r = o.f("radius").unwrap_or(40.0).clamp(1.0, 5000.0);
+        let mut z = Msg::default();
+        z.set_str(6, o.s("bank").unwrap_or("content\\sfx\\environment.bank"));
+        z.set_str(7, ev);
+        z.set_f32(11, r);
+        let mut sc = Msg::default();
+        sc.set_f32(1, 0.7);
+        sc.set_f32(2, 0.7);
+        z.push(12, Val::Msg(sc));
+        z.set_f32(14, o.f("volume").unwrap_or(1.0).clamp(0.0, 4.0));
+        let mut e = Entity::new(&format!("sound_{}", o.id), "Zone Sound", 125, z);
+        e.position = o.pos;
+        e.bounds = Some(([-r, -r], [r, r]));
+        b.container(container, false);
+        b.add(Some(container), e);
+        n += 1;
+    }
+    n
+}
+
+/// Cast rays at the built map for its menu picture.
+fn picture(refs: &[MeshRef], store: &Store, land: &Land, rs: &roads::Roads, path: Option<&lines::Path>, puts: &[Put], shapes: &Shapes) -> Result<crate::io::texture::Image> {
+    let mut tris: Vec<[V3; 3]> = Vec::new();
+    let mut pay: Vec<u32> = Vec::new();
+    let mut pal: Vec<Option<[f32; 3]>> = vec![None];
+    let mut of: BTreeMap<String, u32> = BTreeMap::new();
+    let mut mat = |m: &str, pal: &mut Vec<Option<[f32; 3]>>| -> u32 {
+        let k = m.to_lowercase();
+        *of.entry(k.clone()).or_insert_with(|| {
+            // (0 = the ground: its colour depends on the place)
+            if k.contains("\\grass_ground") { return 0; }
+            pal.push(Some(store.info.get(&k).map(|i| i.albedo).unwrap_or([0.3; 3])));
+            (pal.len() - 1) as u32
+        })
+    };
+    for r in refs {
+        let Ok(g) = bakes::read_geo(&r.file) else { continue };
+        let k = mat(&g.material, &mut pal);
+        for t in g.idx.chunks_exact(3) {
+            tris.push([0, 1, 2].map(|i| g.pos[t[i] as usize]));
+            pay.push(k);
+        }
+    }
+    for p in puts {
+        let Some(s) = shapes.have[&p.asset].as_ref() else { continue };
+        if s.plant {
+            // leaves as they stand, every card half as wide (it is half air)
+            let Some(l) = s.levels.last() else { continue };
+            for (m, b) in &l.parts {
+                let k = mat(m, &mut pal);
+                for q in b.pos.chunks_exact(4).filter(|_| m.contains("leaves")) {
+                    let c = v::mul(v::add(v::add(q[0], q[1]), v::add(q[2], q[3])), 0.25);
+                    let z = q.iter().map(|x| p.at(v::lerp3(c, *x, 0.72))).collect::<Vec<_>>();
+                    tris.push([z[0], z[1], z[2]]);
+                    pay.push(k);
+                }
+            }
+            continue;
+        }
+        let Some(l) = s.levels.get(1).or(s.levels.last()) else { continue };
+        for (m, b) in &l.parts {
+            let k = mat(m, &mut pal);
+            for t in b.idx.chunks_exact(3) {
+                tris.push([0, 1, 2].map(|i| p.at(b.pos[t[i] as usize])));
+                pay.push(k);
+            }
+        }
+    }
+    if tris.is_empty() {
+        return Ok(crate::io::texture::Image { w: 1920, h: 1080, px: [30u8, 30, 34, 255].iter().copied().cycle().take(1920 * 1080 * 4).collect() });
+    }
+    let bvh = crate::track::bvh::Bvh::build(tris, pay);
+    // look along the start straight, or the longest road, from above
+    let (at, dir) = match path {
+        Some(q) => { let n = q.pos.len(); let k = (110.0 / q.length * n as f32) as usize % n; (q.pos[k], q.fwd(k)) }
+        None => rs.roads.iter().max_by(|a, b| a.length.total_cmp(&b.length)).map(|r| { let s = r.at(r.length * 0.4); (s.pos, s.fwd) }).unwrap_or(([0.0, land.height(0.0, 0.0), 0.0], [0.0, 0.0, 1.0])),
+    };
+    let f = v::norm([dir[0], 0.0, dir[2]]);
+    let side = v::left_of(f);
+    let mut eye = v::add(v::mad(v::mad(at, f, -70.0), side, 34.0), [0.0, 24.0, 0.0]);
+    eye[1] = eye[1].max(land.height(eye[0], eye[2]) + 14.0);
+    // out of whatever stands there: up until the view ahead is free
+    let look = v::mad(at, f, 60.0);
+    for _ in 0..14 {
+        let d = v::norm(v::sub(look, eye));
+        if bvh.hit(eye, d, 0.1, 45.0).is_none() && bvh.hit(eye, [0.0, 1.0, 0.0], 0.1, 60.0).is_none() {
+            break;
+        }
+        eye[1] += 4.0;
+    }
+    let colour = |k: u32, p: V3| -> [f32; 3] { pal[k as usize].unwrap_or_else(|| terrain::seen(land, p[0], p[2])) };
+    Ok(preview::draw(&bvh, &colour, eye, look, 1920, 1080))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surfaces_are_what_they_say() {
+        let k = kinds();
+        let of = |s: &str| k[surface_index(s) as usize];
+        assert_eq!((of("ROAD"), of("PIT"), of("KERB"), of("GRASS"), of("GRAVEL"), of("OUT"), of("WALL"), of("LOOSE")), (Kind::Road, Kind::Pit, Kind::Kerb, Kind::Grass, Kind::Sand, Kind::Verge, Kind::Wall, Kind::Sand));
+        assert_eq!((of("CONCRETE"), of("ROCK"), of("COBBLES"), of("DIRT")), (Kind::Concrete, Kind::Road, Kind::Road, Kind::Grass));
+        let used: BTreeSet<&str> = ["ROAD", "WALL", "LOOSE"].into_iter().collect();
+        let d = surface_defs(&used, None);
+        assert_eq!(d.len(), 3);
+        // a loose road does not brake a car like a gravel trap
+        let l = d.iter().find(|x| x.key == "LOOSE").unwrap();
+        assert!(l.msg.f32(12).unwrap_or(0.0) <= 0.021 && l.grip > 0.7, "{:?}", l.msg);
+    }
+
+    #[test]
+    fn country_codes_and_names() {
+        let mut p = Project::default();
+        p.place.country = "DE".into();
+        assert_eq!(place(&p).0.nation, "DEU");
+        p.place.country = "Italy".into();
+        assert_eq!(place(&p).0.nation, "ITA");
+    }
+}

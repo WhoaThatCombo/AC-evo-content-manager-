@@ -1,0 +1,935 @@
+{
+ "format": "acecm-map",
+ "version": 1,
+ "id": "spruce_pass",
+ "name": "Spruce Pass",
+ "author": "ACECM",
+ "description": "A mountain road with a village at its foot.",
+ "base": {
+  "kind": "new"
+ },
+ "place": {
+  "country": "JP",
+  "lat": 36.5,
+  "lon": 138.7
+ },
+ "layout": {
+  "id": "uphill",
+  "closed": false,
+  "racing_line": "pass"
+ },
+ "roads": [
+  {
+   "id": "pass",
+   "name": "Pass road",
+   "preset": "two_lane",
+   "closed": false,
+   "nodes": [
+    {
+     "pos": [
+      560.0,
+      13.7,
+      -640.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      500.0,
+      16.06,
+      -560.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      470.0,
+      19.13,
+      -460.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      505.0,
+      23.47,
+      -360.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      450.0,
+      29.43,
+      -285.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      350.0,
+      36.3,
+      -300.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      268.0,
+      41.81,
+      -262.0
+     ],
+     "width": 8.5,
+     "bank": 4.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      300.0,
+      44.27,
+      -182.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      395.0,
+      45.23,
+      -150.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      440.0,
+      48.5,
+      -80.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      380.0,
+      56.18,
+      -22.0
+     ],
+     "width": 8.5,
+     "bank": -4.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      270.0,
+      66.22,
+      -48.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      178.0,
+      73.91,
+      -20.0
+     ],
+     "width": 8.5,
+     "bank": 4.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      205.0,
+      76.17,
+      62.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      300.0,
+      74.68,
+      92.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      352.0,
+      74.56,
+      160.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      290.0,
+      79.47,
+      222.0
+     ],
+     "width": 8.5,
+     "bank": -4.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      185.0,
+      88.12,
+      200.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      95.0,
+      95.67,
+      226.0
+     ],
+     "width": 8.5,
+     "bank": 4.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      110.0,
+      98.99,
+      312.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      200.0,
+      100.25,
+      352.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      235.0,
+      104.14,
+      432.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      165.0,
+      112.67,
+      498.0
+     ],
+     "width": 8.5,
+     "bank": -4.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      60.0,
+      123.87,
+      470.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "barrier",
+     "tight": false
+    },
+    {
+     "pos": [
+      -40.0,
+      134.7,
+      500.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      -130.0,
+      144.13,
+      590.0
+     ],
+     "width": 7.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    }
+   ],
+   "surface": "old_asphalt",
+   "markings": "two_lane",
+   "edge_left": "gravel",
+   "edge_right": "gravel",
+   "lanes": {
+    "forward": 1,
+    "back": 1,
+    "speed_kmh": 60
+   },
+   "traffic": true,
+   "shape_terrain": 10.0
+  },
+  {
+   "id": "village",
+   "name": "Village street",
+   "preset": "two_lane",
+   "closed": false,
+   "nodes": [
+    {
+     "pos": [
+      500.0,
+      16.06,
+      -560.0
+     ],
+     "width": 6.0,
+     "bank": 0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      430.0,
+      18.93,
+      -590.0
+     ],
+     "width": 6.0,
+     "bank": 0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      350.0,
+      25.41,
+      -600.0
+     ],
+     "width": 6.0,
+     "bank": 0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      270.0,
+      34.29,
+      -570.0
+     ],
+     "width": 6.0,
+     "bank": 0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      200.0,
+      43.38,
+      -580.0
+     ],
+     "width": 6.0,
+     "bank": 0,
+     "left": null,
+     "right": null,
+     "tight": false
+    }
+   ],
+   "surface": "asphalt",
+   "markings": "two_lane",
+   "edge_left": "concrete",
+   "edge_right": "concrete",
+   "lanes": {
+    "forward": 1,
+    "back": 1,
+    "speed_kmh": 50
+   },
+   "traffic": true,
+   "shape_terrain": 14.0
+  }
+ ],
+ "junctions": [
+  {
+   "id": "j1",
+   "pos": [
+    500.0,
+    16.06,
+    -560.0
+   ],
+   "ends": [
+    [
+     "village",
+     "start"
+    ]
+   ],
+   "kind": "give_way"
+  }
+ ],
+ "objects": [
+  {
+   "id": "o1",
+   "kind": "prop",
+   "pos": [
+    455.0,
+    9.78,
+    -556.0
+   ],
+   "yaw": 170,
+   "asset": "house_a"
+  },
+  {
+   "id": "o2",
+   "kind": "prop",
+   "pos": [
+    400.0,
+    19.11,
+    -566.0
+   ],
+   "yaw": 190,
+   "asset": "house_b"
+  },
+  {
+   "id": "o3",
+   "kind": "prop",
+   "pos": [
+    345.0,
+    25.55,
+    -572.0
+   ],
+   "yaw": 180,
+   "asset": "house_c"
+  },
+  {
+   "id": "o4",
+   "kind": "prop",
+   "pos": [
+    380.0,
+    21.09,
+    -622.0
+   ],
+   "yaw": 0,
+   "asset": "house_a"
+  },
+  {
+   "id": "o5",
+   "kind": "prop",
+   "pos": [
+    300.0,
+    26.04,
+    -612.0
+   ],
+   "yaw": 10,
+   "asset": "house_b"
+  },
+  {
+   "id": "o6",
+   "kind": "prop",
+   "pos": [
+    240.0,
+    42.08,
+    -546.0
+   ],
+   "yaw": 180,
+   "asset": "shop"
+  },
+  {
+   "id": "o7",
+   "kind": "prop",
+   "pos": [
+    430.0,
+    14.0,
+    -618.0
+   ],
+   "yaw": 10,
+   "asset": "house_c"
+  },
+  {
+   "id": "o8",
+   "kind": "prop",
+   "pos": [
+    205.0,
+    45.36,
+    -540.0
+   ],
+   "yaw": 180,
+   "asset": "petrol_station"
+  },
+  {
+   "id": "o9",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    134.43,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "lamp",
+   "spacing": 32,
+   "points": [
+    [
+     470.0,
+     8.82,
+     -583.0
+    ],
+    [
+     430.0,
+     13.02,
+     -597.0
+    ],
+    [
+     350.0,
+     24.89,
+     -607.0
+    ],
+    [
+     270.0,
+     33.6,
+     -577.0
+    ],
+    [
+     205.0,
+     42.37,
+     -586.0
+    ]
+   ]
+  },
+  {
+   "id": "o10",
+   "kind": "freeroam_place",
+   "pos": [
+    330.0,
+    28.45,
+    -560.0
+   ],
+   "yaw": 0.0,
+   "name": "Village",
+   "type": "parking",
+   "spots": [
+    [
+     318.0,
+     31.51,
+     -556.0,
+     180.0
+    ],
+    [
+     323.0,
+     30.23,
+     -556.0,
+     180.0
+    ],
+    [
+     328.0,
+     28.76,
+     -556.0,
+     180.0
+    ]
+   ]
+  },
+  {
+   "id": "o11",
+   "kind": "freeroam_place",
+   "pos": [
+    205.0,
+    45.36,
+    -540.0
+   ],
+   "yaw": 0.0,
+   "name": "Petrol station",
+   "type": "gas",
+   "spots": [
+    [
+     201.0,
+     45.56,
+     -543.0,
+     90.0
+    ]
+   ]
+  },
+  {
+   "id": "o12",
+   "kind": "freeroam_place",
+   "pos": [
+    -130.0,
+    144.13,
+    590.0
+   ],
+   "yaw": 0.0,
+   "name": "Summit",
+   "type": "landmark",
+   "spots": [
+    [
+     -40.0,
+     134.7,
+     500.0,
+     -45.0
+    ]
+   ]
+  },
+  {
+   "id": "o13",
+   "kind": "prop",
+   "pos": [
+    -20.0,
+    139.82,
+    520.0
+   ],
+   "yaw": 150,
+   "asset": "billboard_8"
+  },
+  {
+   "id": "o14",
+   "kind": "prop",
+   "pos": [
+    520.0,
+    0.22,
+    -400.0
+   ],
+   "yaw": 200,
+   "asset": "sign_bend_left"
+  },
+  {
+   "id": "o15",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    134.43,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_spruce",
+    "tree_pine",
+    "tree_spruce",
+    "bush_big",
+    "rock_big"
+   ],
+   "points": [
+    [
+     -700.0,
+     -0.56,
+     -760.0
+    ],
+    [
+     150.0,
+     47.68,
+     -700.0
+    ],
+    [
+     180.0,
+     63.92,
+     -300.0
+    ],
+    [
+     120.0,
+     101.47,
+     100.0
+    ],
+    [
+     60.0,
+     108.26,
+     440.0
+    ],
+    [
+     -200.0,
+     124.65,
+     480.0
+    ],
+    [
+     -700.0,
+     -3.67,
+     760.0
+    ]
+   ],
+   "per_100m2": 0.5,
+   "seed": 3
+  },
+  {
+   "id": "o16",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    134.43,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_beech",
+    "tree_small",
+    "bush",
+    "tree_oak"
+   ],
+   "points": [
+    [
+     210.0,
+     47.09,
+     -480.0
+    ],
+    [
+     440.0,
+     11.25,
+     -500.0
+    ],
+    [
+     430.0,
+     11.9,
+     -320.0
+    ],
+    [
+     330.0,
+     31.55,
+     -320.0
+    ],
+    [
+     240.0,
+     52.48,
+     -300.0
+    ]
+   ],
+   "per_100m2": 0.6,
+   "seed": 4
+  },
+  {
+   "id": "o17",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    134.43,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_spruce",
+    "bush_big",
+    "rock_small"
+   ],
+   "points": [
+    [
+     330.0,
+     35.39,
+     -260.0
+    ],
+    [
+     420.0,
+     14.13,
+     -230.0
+    ],
+    [
+     420.0,
+     10.32,
+     -180.0
+    ],
+    [
+     320.0,
+     34.28,
+     -205.0
+    ]
+   ],
+   "per_100m2": 0.8,
+   "seed": 5
+  },
+  {
+   "id": "o18",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    134.43,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_spruce",
+    "tree_pine",
+    "tree_beech",
+    "bush"
+   ],
+   "points": [
+    [
+     480.0,
+     10.3,
+     -300.0
+    ],
+    [
+     760.0,
+     -2.49,
+     -300.0
+    ],
+    [
+     760.0,
+     9.31,
+     760.0
+    ],
+    [
+     300.0,
+     52.2,
+     760.0
+    ],
+    [
+     270.0,
+     58.07,
+     500.0
+    ],
+    [
+     400.0,
+     11.11,
+     200.0
+    ],
+    [
+     500.0,
+     -0.15,
+     0.0
+    ]
+   ],
+   "per_100m2": 0.5,
+   "seed": 6
+  },
+  {
+   "id": "o19",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    134.43,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_spruce",
+    "tree_pine",
+    "bush_big",
+    "boulder"
+   ],
+   "points": [
+    [
+     180.0,
+     81.53,
+     90.0
+    ],
+    [
+     300.0,
+     41.79,
+     130.0
+    ],
+    [
+     280.0,
+     38.54,
+     190.0
+    ],
+    [
+     180.0,
+     75.43,
+     170.0
+    ],
+    [
+     120.0,
+     91.1,
+     190.0
+    ],
+    [
+     110.0,
+     108.79,
+     60.0
+    ]
+   ],
+   "per_100m2": 0.8,
+   "seed": 8
+  }
+ ],
+ "removed": [],
+ "traffic": {
+  "side": "left",
+  "density": 1.0
+ },
+ "crowd": {
+  "density": 1.0
+ },
+ "terrain": {
+  "nx": 193,
+  "nz": 209,
+  "cell": 8.0,
+  "x0": -768.0,
+  "z0": -832.0,
+  "heights": "terrain.f32",
+  "paint": "terrain.u8"
+ }
+}

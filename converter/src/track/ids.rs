@@ -56,6 +56,11 @@ impl Ids {
         }
     }
 
+    /// Keep an id that is already taken from being handed out.
+    pub fn reserve(&mut self, id: u64) {
+        self.used.entry(id).or_insert_with(|| format!("taken/{id}"));
+    }
+
     pub fn count(&self) -> usize {
         self.used.len()
     }

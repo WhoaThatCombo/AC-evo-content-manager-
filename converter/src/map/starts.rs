@@ -1,0 +1,338 @@
+//! Where cars start and what is timed: grid, pits and hotlap start, the
+//! start / finish and sector lines, pit-lane and DRS zones.
+//!
+//! What the project does not say is laid out here: a grid behind the start
+//! line, pit places along the pit lane, a hotlap start before the line.
+
+use super::lines::Path;
+use super::project::{Object, Project};
+use super::props::settle;
+use super::roads::Roads;
+use super::v::{self, V3};
+use crate::io::pb::{Msg, Val};
+use crate::track::ai::{self, Line};
+use crate::track::ground::Ground;
+use crate::track::pits;
+use crate::track::scene::SceneBuilder;
+use crate::track::spawns::{self, Gate, Spawns, Spot, CLEARANCE};
+
+/// A car's place on the ground.
+pub fn spot(g: &Ground, p: V3, yaw: f32) -> Spot {
+    let f = v::heading(yaw);
+    // the surface nearest to where it was put (under a bridge, on a deck)
+    let q = settle(g, p, 2.0);
+    let mut s = spawns::snap(g, [q[0], q[1] - 2.9, q[2]], f);
+    if (s.pos[1] - q[1]).abs() > 1.0 {
+        s = Spot { pos: [q[0], q[1] + CLEARANCE, q[2]], fwd: f, up: [0.0, 1.0, 0.0], snapped: false };
+    }
+    s
+}
+
+fn spots(p: &Project, kind: &str, g: &Ground) -> Vec<Spot> {
+    p.ordered(kind).iter().map(|o| spot(g, o.pos, o.yaw)).collect()
+}
+
+/// The two ends of a line object; one without ends lies across the road at
+/// its place.
+pub fn ends(o: &Object, path: Option<&Path>) -> Option<[V3; 2]> {
+    if let (Some(l), Some(r)) = (o.v3("left"), o.v3("right")) {
+        return Some([l, r]);
+    }
+    if let Some(l) = o.line("points") {
+        return Some(l);
+    }
+    let p = path?;
+    let (i, _) = p.nearest(o.pos);
+    Some([v::mad(p.pos[i], p.left[i], p.half[i]), v::mad(p.pos[i], p.left[i], -p.half[i])])
+}
+
+/// The start line's point on the path (index): the project's, else on the
+/// longest straight with room behind it.
+pub fn start_at(p: &Project, path: &Path) -> usize {
+    let n = path.pos.len();
+    let ds = path.length / n.max(1) as f32;
+    if let Some([a, b]) = p.of_kind("start_line").next().and_then(|o| ends(o, Some(path))) {
+        return path.nearest(v::lerp3(a, b, 0.5)).0;
+    }
+    if !path.closed {
+        // room for a grid behind it
+        return ((70.0f32.min(path.length * 0.2)) / ds) as usize % n;
+    }
+    let (a, b) = path.straight(350.0);
+    let s = a + ((b - a) * 0.62).max((b - a - 150.0).min(b - a));
+    ((s / ds) as usize) % n
+}
+
+/// Grid, pits, hotlap start and timing lines of a new map. `path` starts at
+/// the start line; `ideal` is the racing line on it.
+pub fn make(p: &Project, path: Option<&Path>, roads: &Roads, g: &Ground) -> Spawns {
+    let mut s = Spawns { grid: spots(p, "grid_spot", g), pits: spots(p, "pit_spot", g), hotlap: spots(p, "hotlap_start", g), ..Default::default() };
+    let free: Vec<Spot> = p.of_kind("freeroam_place").flat_map(|o| o.spots()).map(|(q, yaw)| spot(g, q, yaw)).collect();
+    if let Some(path) = path {
+        if s.grid.is_empty() {
+            let n = if path.closed { 24 } else { 12 };
+            s.grid = grid(path, n, g, if path.closed { 0 } else { start_at(p, path) });
+            s.notes.push(format!("{} grid places laid out behind the start line", s.grid.len()));
+        }
+        if s.pits.is_empty() {
+            s.pits = pit_places(roads, g);
+            if !s.pits.is_empty() {
+                s.notes.push(format!("{} pit places laid out along the pit lane", s.pits.len()));
+            }
+        }
+        if s.hotlap.is_empty() && path.closed {
+            // a flying start: before the last bend's exit, on the way to
+            // the line
+            let back = 260.0f32.min(path.length * 0.25);
+            let i = ((path.length - back) / path.length * path.pos.len() as f32) as usize % path.pos.len();
+            s.hotlap.push(spot(g, path.pos[i], v::yaw_of(path.fwd(i))));
+        }
+        s.gates = gates(p, path, g);
+    }
+    if s.pits.is_empty() {
+        s.pits = if free.is_empty() { s.grid.clone() } else { free.clone() };
+    }
+    if s.pits.is_empty() {
+        // a map with nothing on it yet: somewhere on a road, or its middle
+        let (q, yaw) = roads.roads.first().map(|r| { let st = r.at(r.length * 0.5); (st.pos, v::yaw_of(st.fwd)) }).unwrap_or(([0.0; 3], 0.0));
+        let y = g.below(q[0], g.bounds().1[1] + 1.0, q[2]).map(|h| h.y).unwrap_or(q[1]);
+        s.pits.push(spot(g, [q[0], y, q[2]], yaw));
+        s.notes.push("no place to start from on the map: one is laid on the first road".into());
+    }
+    if s.grid.is_empty() {
+        s.grid = s.pits.clone();
+    }
+    if s.hotlap.is_empty() {
+        s.hotlap = s.grid.first().copied().into_iter().collect();
+    }
+    if s.gates.is_empty() {
+        // every mode wants a line to start its clock at
+        let q = s.grid[0];
+        let x = v::left_of(q.fwd);
+        let c = v::mad(q.pos, q.fwd, 10.0);
+        s.gates.push(spawns::gate(0, v::mad(c, x, 9.0), v::mad(c, x, -9.0), Some(q.fwd), g));
+        s.notes.push("no racing line: a start line lies 10 m ahead of the first grid place".into());
+    }
+    s
+}
+
+/// Two staggered columns behind the start line.
+fn grid(path: &Path, n: usize, g: &Ground, first: usize) -> Vec<Spot> {
+    let ds = path.length / path.pos.len() as f32;
+    let count = path.pos.len() as i64;
+    let mut out = Vec::new();
+    for k in 0..n {
+        let back = 8.0 + 8.0 * k as f32;
+        if back + 6.0 > if path.closed { path.length * 0.5 } else { first as f32 * ds } {
+            break;
+        }
+        let i = (first as i64 - (back / ds).round() as i64).rem_euclid(count) as usize;
+        let side = (path.half[i] * 0.45).min(2.9);
+        let u = if path.half[i] < 2.9 { 0.0 } else if k % 2 == 0 { side } else { -side };
+        out.push(spot(g, v::mad(path.pos[i], path.left[i], u), v::yaw_of(path.fwd(i))));
+    }
+    out
+}
+
+/// Places along the pit lane's far side, where it is wide enough.
+pub fn pit_places(roads: &Roads, g: &Ground) -> Vec<Spot> {
+    let Some(r) = roads.roads.iter().find(|r| r.pit) else { return Vec::new() };
+    let wide = r.line.iter().map(|s| s.half).fold(0.0, f32::max);
+    // the side away from the track
+    let away = {
+        let m = r.at(r.length * 0.5);
+        let d = |sg: f32| {
+            let q = v::mad(m.pos, m.left, sg * 30.0);
+            roads.roads.iter().filter(|o| !o.pit).map(|o| v::flat(o.at(o.nearest(q).0).pos, q)).fold(f32::INFINITY, f32::min)
+        };
+        if d(1.0) >= d(-1.0) { 1.0 } else { -1.0 }
+    };
+    let mut out = Vec::new();
+    let mut s = 0.0;
+    while s < r.length && out.len() < 36 {
+        let st = r.at(s);
+        if st.half > wide - 0.4 && s > 20.0 && s < r.length - 20.0 {
+            let u = away * (st.half - 1.9).max(0.0);
+            out.push(spot(g, r.point(s, u), v::yaw_of(st.fwd)));
+            s += 7.0;
+        } else {
+            s += 1.0;
+        }
+    }
+    // the first box is the one nearest the exit, as the game's tracks have
+    out.reverse();
+    out
+}
+
+fn gates(p: &Project, path: &Path, g: &Ground) -> Vec<Gate> {
+    let mut out: Vec<Gate> = Vec::new();
+    let at = |[a, b]: [V3; 2]| { let i = path.nearest(v::lerp3(a, b, 0.5)).0; (i, path.fwd(i)) };
+    let start = p.of_kind("start_line").next().and_then(|o| ends(o, Some(path)));
+    let finish = p.of_kind("finish_line").next().and_then(|o| ends(o, Some(path)));
+    let mut sectors: Vec<(usize, [V3; 2], V3)> = p.ordered("sector_line").iter().filter_map(|o| ends(o, Some(path))).map(|e| { let (i, f) = at(e); (i, e, f) }).collect();
+    let across = |i: usize| [v::mad(path.pos[i], path.left[i], path.half[i]), v::mad(path.pos[i], path.left[i], -path.half[i])];
+    let n = path.pos.len();
+    let first = if path.closed { 0 } else { start_at(p, path) };
+    if sectors.is_empty() && path.closed && path.length > 900.0 {
+        // three sectors, as most of the game's circuits
+        for k in [n / 3, 2 * n / 3] {
+            sectors.push((k, across(k), path.fwd(k)));
+        }
+    }
+    let s0 = start.or(if path.closed { finish } else { None }).unwrap_or_else(|| across(first));
+    if let Some(f) = finish.or((!path.closed).then(|| across(n - 1 - (25.0 / (path.length / n as f32)) as usize % n))) {
+        // a finish of its own ends the last sector
+        if v::flat(v::lerp3(f[0], f[1], 0.5), v::lerp3(s0[0], s0[1], 0.5)) > 20.0 {
+            let (i, d) = at(f);
+            sectors.push((i, f, d));
+        }
+    }
+    sectors.sort_by_key(|x| (x.0 + n - first) % n);
+    for (k, (_, e, f)) in sectors.into_iter().enumerate() {
+        out.push(spawns::gate(k as u32 + 1, e[0], e[1], Some(f), g));
+    }
+    let (_, f) = at(s0);
+    // the start / finish line comes last
+    out.push(spawns::gate(0, s0[0], s0[1], Some(f), g));
+    out
+}
+
+/// The pit lane: its AI line and its zones. `ideal` is the racing line.
+pub fn pit_lane(p: &Project, roads: &Roads, ideal: &Line, g: &Ground, kinds: &[crate::track::classes::Kind], notes: &mut Vec<String>) -> (Option<Line>, Option<pits::Zones>) {
+    let mut zones = None;
+    let mut line = None;
+    if let Some(r) = roads.roads.iter().find(|r| r.pit) {
+        let mut raw: Vec<V3> = r.line.iter().map(|s| s.pos).collect();
+        // on from the racing line and back to it
+        for (at_end, take) in [(false, 40.0f32), (true, 40.0)] {
+            let e = if at_end { raw[raw.len() - 1] } else { raw[0] };
+            let (i, _) = ideal.nearest(e);
+            let s = ideal.samples[i].dist + if at_end { take } else { -take };
+            let s = if ideal.closed { s.rem_euclid(ideal.length) } else { s.clamp(0.0, ideal.length) };
+            let q = ideal.at(s).pos;
+            if at_end { raw.push(q) } else { raw.insert(0, q) }
+        }
+        let cut = pits::trim(&raw, ideal);
+        let mut l = ai::build(&cut, false, ai::PIT_STEP, g, kinds, true, None);
+        if l.samples.len() > 8 {
+            let ends = (ideal.nearest(l.samples[0].pos).1, ideal.nearest(l.samples[l.samples.len() - 1].pos).1);
+            if ends.0 > 20.0 || ends.1 > 20.0 {
+                notes.push(format!("the pit lane does not join the track (its ends are {:.0} and {:.0} m away): the AI will not use it", ends.0, ends.1));
+            } else {
+                zones = Some(pits::zones(&mut l, ideal, kinds));
+                line = Some(l);
+            }
+        }
+    }
+    if let Some(z) = own_pit_zones(p) {
+        let sc = zones.as_ref().and_then(|z: &pits::Zones| z.sc_line.clone());
+        zones = Some(pits::Zones { sc_line: sc, ..z });
+    }
+    (line, zones)
+}
+
+/// `pit_zone` objects: the outline cut where the entry and exit lines cross
+/// it is the limiter; without lines the whole outline is.
+fn own_pit_zones(p: &Project) -> Option<pits::Zones> {
+    let mut z = pits::Zones::default();
+    for o in p.of_kind("pit_zone") {
+        let mut poly = o.points("points");
+        if poly.len() < 3 {
+            continue;
+        }
+        let quad = |l: [V3; 2], to: V3| -> Vec<V3> {
+            // a line as a thin zone, 2 m deep towards the pit
+            let m = v::lerp3(l[0], l[1], 0.5);
+            let d = v::left_of(v::sub(l[1], l[0]));
+            let d = if v::dot(d, v::sub(to, m)) < 0.0 { v::mul(d, -1.0) } else { d };
+            vec![l[0], l[1], v::mad(l[1], d, 2.0), v::mad(l[0], d, 2.0)]
+        };
+        let c = { let mut s = [0.0; 3]; for q in &poly { s = v::add(s, *q); } v::mul(s, 1.0 / poly.len() as f32) };
+        for (name, key) in [("pitlane_entry", "entry"), ("pitlane_exit", "exit")] {
+            if let Some(l) = o.line(key) {
+                z.polygons.push((name.into(), quad(l, c)));
+            }
+        }
+        // the game's zones have at most 31 corners
+        while poly.len() > 30 {
+            let k = (0..poly.len()).min_by(|&a, &b| {
+                let bend = |i: usize| { let n = poly.len(); let (p, q, r) = (poly[(i + n - 1) % n], poly[i], poly[(i + 1) % n]); ((q[0] - p[0]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[0] - p[0])).abs() };
+                bend(a).total_cmp(&bend(b))
+            }).unwrap();
+            poly.remove(k);
+        }
+        z.polygons.push(("pitlane_main".into(), poly));
+    }
+    (!z.polygons.is_empty()).then_some(z)
+}
+
+/// `drs_zone` objects -> the layout's DRS container.
+pub fn drs(p: &Project, path: Option<&Line>, b: &mut SceneBuilder, stem: &str) -> Option<String> {
+    let line = path?;
+    let mut polys: Vec<Vec<V3>> = Vec::new();
+    for o in p.of_kind("drs_zone") {
+        let (Some(a), Some(z)) = (o.line("start"), o.line("end")) else { continue };
+        let s = |l: [V3; 2]| line.samples[line.nearest(v::lerp3(l[0], l[1], 0.5)).0].dist / line.length.max(1.0);
+        polys.push(crate::track::drs::polygon(&crate::track::drs::Zone { detection: 0.0, start: s(a), end: s(z) }, line));
+    }
+    if polys.is_empty() {
+        return None;
+    }
+    let c = format!("drs_zones_{stem}");
+    let mut inst = Msg::default();
+    inst.push(118, Val::Msg(Msg::default()));
+    b.add(Some(&c), pits::zone_entity("drs_zones", &polys, vec![inst]));
+    Some(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::{lines, project::Node, project::Road, roads};
+    use crate::track::ground::Tri;
+
+    fn flat() -> Ground {
+        Ground::from_triangles(vec![Tri { v: [[-900.0, 0.0, -900.0], [-900.0, 0.0, 900.0], [900.0, 0.0, 900.0]], surface: 0 }, Tri { v: [[-900.0, 0.0, -900.0], [900.0, 0.0, 900.0], [900.0, 0.0, -900.0]], surface: 0 }], vec![true])
+    }
+
+    fn oval() -> Project {
+        let n = 20;
+        let nodes = (0..n).map(|i| { let a = i as f32 / n as f32 * std::f32::consts::TAU; Node { pos: [260.0 * a.sin(), 0.0, 420.0 * a.cos()], width: 12.0, ..Default::default() } }).collect();
+        Project { roads: vec![Road { id: "r".into(), closed: true, nodes, markings: "race".into(), ..Default::default() }], ..Default::default() }
+    }
+
+    #[test]
+    fn a_circuit_gets_everything_it_needs() {
+        let p = oval();
+        let rs = roads::build(&p);
+        let mut path = lines::path(&p, &rs).unwrap();
+        let i = start_at(&p, &path);
+        path.rotate(i);
+        let g = flat();
+        let s = make(&p, Some(&path), &rs, &g);
+        assert_eq!((s.grid.len(), s.hotlap.len(), s.gates.len()), (24, 1, 3));
+        assert_eq!(s.gates[2].n, 0);
+        // pole sits behind the line and looks at it
+        let c = v::lerp3(s.gates[2].corners[0], s.gates[2].corners[1], 0.5);
+        assert!(v::dot(v::sub(c, s.grid[0].pos), s.grid[0].fwd) > 5.0);
+        for q in &s.grid {
+            assert!(q.snapped && path.nearest(q.pos).1.abs() < 3.5);
+        }
+        assert!(!s.pits.is_empty());
+    }
+
+    #[test]
+    fn an_open_road_starts_and_ends() {
+        let mut p = oval();
+        p.roads[0].closed = false;
+        p.objects.push(serde_json::from_str(r#"{"id":"f","kind":"freeroam_place","pos":[0,0,0],"yaw":0,"name":"Car park","type":"parking","spots":[[5,0.2,5,90],[9,0,5,90]]}"#).unwrap());
+        let rs = roads::build(&p);
+        let path = lines::path(&p, &rs).unwrap();
+        let g = flat();
+        let s = make(&p, Some(&path), &rs, &g);
+        // starts on the free roam places, a finish and a start line
+        assert_eq!((s.pits.len(), s.gates.len()), (2, 2));
+        assert!(!s.grid.is_empty());
+        assert!((v::yaw_of(s.pits[0].fwd) - 90.0).abs() < 0.1 && (s.pits[0].pos[1] - CLEARANCE).abs() < 1e-3);
+    }
+}

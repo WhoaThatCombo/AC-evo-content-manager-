@@ -178,13 +178,19 @@ pub struct Written {
 
 /// Write the TV containers of layout `stem` (AC1 `data` inis of that layout).
 pub fn write(b: &mut SceneBuilder, track: &str, stem: &str, data: &crate::det::HashMap<String, Ini>, line: &Line) -> Written {
+    let sets: Vec<(u32, Vec<Cam>)> = [(1, "cameras.ini"), (2, "cameras_1.ini")].iter().filter_map(|(set, file)| data.get(*file).map(|i| (*set, read(i)))).collect();
+    write_sets(b, track, stem, &sets, line)
+}
+
+/// Write camera sets (1, 2) of layout `stem`, each camera with its FOV
+/// curve.
+pub fn write_sets(b: &mut SceneBuilder, track: &str, stem: &str, sets: &[(u32, Vec<Cam>)], line: &Line) -> Written {
     let mut w = Written { stems: Vec::new(), files: Vec::new(), cameras: 0 };
     if line.samples.len() < 2 {
         return w;
     }
-    for (set, file) in [(1, "cameras.ini"), (2, "cameras_1.ini")] {
-        let Some(ini) = data.get(file) else { continue };
-        let cams = read(ini);
+    for (set, cams) in sets {
+        let set = *set;
         if cams.is_empty() {
             continue;
         }

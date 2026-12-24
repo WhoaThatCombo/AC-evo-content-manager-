@@ -96,8 +96,8 @@ pub fn list() -> Value {
         .filter(|(_, f)| f.as_str().is_some_and(|f| Path::new(&trackimport::tracks_dir()).join(f).join(format!("{f}.scene")).is_file()))
         .map(|(n, f)| json!({"name": n, "folder": f})).collect();
     json!({"ok": true, "root": root().to_string_lossy(), "maps": maps, "bases": bases, "editor": editor, "builder": builder,
-           "templates": [["empty", "Empty land"], ["circuit", "Small circuit"], ["touge", "Mountain road"], ["drift", "Drift lot"],
-                         ["straight", "Drag strip"], ["island", "Island to drive around"]]})
+           "templates": [["empty", "Empty land"], ["small_circuit", "Small circuit"], ["touge", "Mountain road"], ["drift_lot", "Drift lot"],
+                         ["city_block", "City block"], ["island", "Island to drive around"]]})
 }
 
 /// "My Map!" -> "my_map", free among the projects, the built and the
@@ -145,11 +145,22 @@ pub fn create(body: &Value) -> Value {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return fail(format!("{}: {e}", dir.display()));
     }
-    // the builder knows the templates; without it the editor opens a bare map
-    let from_builder = base.is_empty() && able().1 && converter().is_some_and(|_| {
-        let args = ["map", "new", &dir.to_string_lossy(), "--name", &name, "--id", &id, "--template", template].map(String::from);
-        crate::convert::query(&args).is_ok() && head(&dir).is_some()
-    });
+    // the builder knows the templates and the installed maps' own places;
+    // without it the editor opens a bare map
+    let mut from_builder = false;
+    if able().1 {
+        let from = Path::new(&trackimport::tracks_dir()).join(base).to_string_lossy().into_owned();
+        let (how, what) = if base.is_empty() { ("--template", template) } else { ("--from", from.as_str()) };
+        let args = ["map", "new", &dir.to_string_lossy(), "--name", &name, how, what].map(String::from);
+        match crate::convert::query(&args) {
+            // (our id: free among everything here, which the builder cannot know)
+            Ok(_) => if let Some(mut h) = head(&dir) {
+                h["id"] = json!(id);
+                from_builder = crate::safefs::write_atomic(&dir.join("map.json"), serde_json::to_string_pretty(&h).unwrap_or_default().as_bytes()).is_ok();
+            },
+            Err(e) => logs::warn(format!("map editor: new map from {what}: {e}")),
+        }
+    }
     if !from_builder {
         let v = json!({"format": "acecm-map", "version": 1, "id": id, "name": name, "author": "",
                        "base": if base.is_empty() { json!({"kind": "new"}) } else { json!({"kind": "track", "folder": base}) },
@@ -212,7 +223,8 @@ pub fn build(body: &Value) -> Value {
         }
         *j = Job::running(format!("map:{id}"), id.clone());
     }
-    let args: Vec<String> = ["map", "build", &dir.to_string_lossy(), &out.to_string_lossy()].map(String::from).to_vec();
+    let args: Vec<String> = ["map", "build", &dir.to_string_lossy(), &out.to_string_lossy(), "--content", &game_content().to_string_lossy(),
+                             "--tracks", &trackimport::tracks_dir()].map(String::from).to_vec();
     logs::info(format!("map editor: building {id}"));
     std::thread::spawn(move || {
         let _end = JobEnd;

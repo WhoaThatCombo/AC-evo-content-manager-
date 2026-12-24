@@ -1,0 +1,1352 @@
+{
+ "format": "acecm-map",
+ "version": 1,
+ "id": "hollow_park",
+ "name": "Hollow Park",
+ "author": "ACECM",
+ "description": "A small club circuit in rolling meadows.",
+ "base": {
+  "kind": "new"
+ },
+ "place": {
+  "country": "GB",
+  "lat": 52.4,
+  "lon": -1.3
+ },
+ "layout": {
+  "id": "full",
+  "closed": true,
+  "racing_line": "r1"
+ },
+ "roads": [
+  {
+   "id": "r1",
+   "name": "Circuit",
+   "preset": "race",
+   "closed": true,
+   "nodes": [
+    {
+     "pos": [
+      -330.0,
+      -0.48,
+      -300.0
+     ],
+     "width": 13.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -150.0,
+      -0.54,
+      -304.0
+     ],
+     "width": 13.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      40.0,
+      -0.49,
+      -304.0
+     ],
+     "width": 13.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      215.0,
+      0.25,
+      -290.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      330.0,
+      0.78,
+      -235.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      372.0,
+      0.68,
+      -130.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "grass",
+     "tight": false
+    },
+    {
+     "pos": [
+      318.0,
+      0.14,
+      -40.0
+     ],
+     "width": 11.0,
+     "bank": 3.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      205.0,
+      -0.19,
+      -10.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      120.0,
+      0.23,
+      40.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": "gravel",
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      150.0,
+      1.4,
+      130.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": "grass",
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      255.0,
+      2.88,
+      172.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "gravel",
+     "tight": false
+    },
+    {
+     "pos": [
+      300.0,
+      4.03,
+      262.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      225.0,
+      4.38,
+      338.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      105.0,
+      3.86,
+      322.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "grass",
+     "tight": false
+    },
+    {
+     "pos": [
+      30.0,
+      2.93,
+      232.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -55.0,
+      2.37,
+      160.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -150.0,
+      2.63,
+      190.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -232.0,
+      3.47,
+      270.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "asphalt",
+     "tight": false
+    },
+    {
+     "pos": [
+      -352.0,
+      4.18,
+      262.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -405.0,
+      4.2,
+      160.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -360.0,
+      3.56,
+      60.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": "grass",
+     "tight": false
+    },
+    {
+     "pos": [
+      -300.0,
+      2.68,
+      -30.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -352.0,
+      1.89,
+      -120.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -432.0,
+      1.2,
+      -190.0
+     ],
+     "width": 11.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    },
+    {
+     "pos": [
+      -425.0,
+      0.44,
+      -268.0
+     ],
+     "width": 13.0,
+     "bank": 0.0,
+     "left": null,
+     "right": null,
+     "tight": false
+    }
+   ],
+   "surface": "asphalt",
+   "markings": "race",
+   "edge_left": "grass",
+   "edge_right": "grass",
+   "lanes": {
+    "forward": 1,
+    "back": 0,
+    "speed_kmh": 200
+   },
+   "traffic": false,
+   "shape_terrain": 16.0
+  }
+ ],
+ "junctions": [],
+ "objects": [
+  {
+   "id": "o1",
+   "kind": "prop",
+   "pos": [
+    -120.0,
+    -1.5,
+    -334.0
+   ],
+   "yaw": 0.0,
+   "asset": "grandstand"
+  },
+  {
+   "id": "o2",
+   "kind": "prop",
+   "pos": [
+    -92.0,
+    -1.72,
+    -334.0
+   ],
+   "yaw": 0.0,
+   "asset": "grandstand"
+  },
+  {
+   "id": "o3",
+   "kind": "prop",
+   "pos": [
+    -64.0,
+    -1.66,
+    -334.0
+   ],
+   "yaw": 0.0,
+   "asset": "grandstand"
+  },
+  {
+   "id": "o4",
+   "kind": "prop",
+   "pos": [
+    30.0,
+    -2.99,
+    -304.0
+   ],
+   "yaw": -90.0,
+   "asset": "start_gantry"
+  },
+  {
+   "id": "o5",
+   "kind": "prop",
+   "pos": [
+    50.0,
+    -3.12,
+    -313.5
+   ],
+   "yaw": -90.0,
+   "asset": "board_200"
+  },
+  {
+   "id": "o6",
+   "kind": "prop",
+   "pos": [
+    100.0,
+    -2.53,
+    -313.5
+   ],
+   "yaw": -90.0,
+   "asset": "board_150"
+  },
+  {
+   "id": "o7",
+   "kind": "prop",
+   "pos": [
+    150.0,
+    -1.32,
+    -313.5
+   ],
+   "yaw": -90.0,
+   "asset": "board_100"
+  },
+  {
+   "id": "o8",
+   "kind": "prop",
+   "pos": [
+    200.0,
+    0.08,
+    -313.5
+   ],
+   "yaw": -90.0,
+   "asset": "board_50"
+  },
+  {
+   "id": "o9",
+   "kind": "prop",
+   "pos": [
+    292.0,
+    3.21,
+    -262.0
+   ],
+   "yaw": -66.0,
+   "asset": "footbridge"
+  },
+  {
+   "id": "o10",
+   "kind": "prop",
+   "pos": [
+    226.0,
+    0.92,
+    -322.0
+   ],
+   "yaw": 0.0,
+   "asset": "marshal_post"
+  },
+  {
+   "id": "o11",
+   "kind": "prop",
+   "pos": [
+    396.0,
+    2.99,
+    -120.0
+   ],
+   "yaw": -90.0,
+   "asset": "marshal_post"
+  },
+  {
+   "id": "o12",
+   "kind": "prop",
+   "pos": [
+    178.0,
+    3.52,
+    172.0
+   ],
+   "yaw": -130.0,
+   "asset": "marshal_post"
+  },
+  {
+   "id": "o13",
+   "kind": "prop",
+   "pos": [
+    -430.0,
+    8.03,
+    170.0
+   ],
+   "yaw": 90.0,
+   "asset": "marshal_post"
+  },
+  {
+   "id": "o14",
+   "kind": "prop",
+   "pos": [
+    -268.0,
+    0.06,
+    -60.0
+   ],
+   "yaw": -60.0,
+   "asset": "marshal_post"
+  },
+  {
+   "id": "o15",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "tyre_wall",
+   "points": [
+    [
+     396.0,
+     4.66,
+     -240.0
+    ],
+    [
+     352.0,
+     4.7,
+     -296.0
+    ],
+    [
+     300.0,
+     3.82,
+     -322.0
+    ]
+   ]
+  },
+  {
+   "id": "o16",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "tyre_wall",
+   "points": [
+    [
+     330.0,
+     6.49,
+     300.0
+    ],
+    [
+     344.0,
+     6.06,
+     250.0
+    ],
+    [
+     318.0,
+     4.56,
+     196.0
+    ]
+   ]
+  },
+  {
+   "id": "o17",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "armco",
+   "points": [
+    [
+     -160.0,
+     -1.9,
+     -318.0
+    ],
+    [
+     -280.0,
+     -2.82,
+     -318.0
+    ]
+   ]
+  },
+  {
+   "id": "o18",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "catch_fence",
+   "points": [
+    [
+     -30.0,
+     -1.73,
+     -318.0
+    ],
+    [
+     -150.0,
+     -1.9,
+     -318.0
+    ]
+   ]
+  },
+  {
+   "id": "o19",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "armco",
+   "points": [
+    [
+     200.0,
+     0.01,
+     -318.0
+    ],
+    [
+     -30.0,
+     -1.73,
+     -318.0
+    ]
+   ]
+  },
+  {
+   "id": "o20",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "armco",
+   "points": [
+    [
+     300.0,
+     -0.4,
+     30.0
+    ],
+    [
+     376.0,
+     1.46,
+     -14.0
+    ],
+    [
+     418.0,
+     3.72,
+     -110.0
+    ],
+    [
+     412.0,
+     4.65,
+     -200.0
+    ]
+   ]
+  },
+  {
+   "id": "o21",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "fence",
+   "points": [
+    [
+     -470.0,
+     5.03,
+     -330.0
+    ],
+    [
+     -470.0,
+     11.89,
+     330.0
+    ],
+    [
+     380.0,
+     12.56,
+     420.0
+    ],
+    [
+     470.0,
+     9.57,
+     200.0
+    ],
+    [
+     470.0,
+     8.43,
+     -330.0
+    ]
+   ]
+  },
+  {
+   "id": "o22",
+   "kind": "line_of_props",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "asset": "banner",
+   "points": [
+    [
+     50.0,
+     -3.05,
+     -317.0
+    ],
+    [
+     -6.0,
+     -1.65,
+     -317.0
+    ]
+   ]
+  },
+  {
+   "id": "o23",
+   "kind": "prop",
+   "pos": [
+    352.0,
+    4.87,
+    -330.0
+   ],
+   "yaw": -40.0,
+   "asset": "billboard_1"
+  },
+  {
+   "id": "o24",
+   "kind": "prop",
+   "pos": [
+    118.0,
+    -0.23,
+    90.0
+   ],
+   "yaw": 200.0,
+   "asset": "billboard_3"
+  },
+  {
+   "id": "o25",
+   "kind": "prop",
+   "pos": [
+    -200.0,
+    7.26,
+    330.0
+   ],
+   "yaw": 180.0,
+   "asset": "billboard_7"
+  },
+  {
+   "id": "o26",
+   "kind": "prop",
+   "pos": [
+    -250.0,
+    -3.16,
+    -345.0
+   ],
+   "yaw": 0.0,
+   "asset": "floodlight"
+  },
+  {
+   "id": "o27",
+   "kind": "prop",
+   "pos": [
+    -170.0,
+    -1.56,
+    -345.0
+   ],
+   "yaw": 0.0,
+   "asset": "floodlight"
+  },
+  {
+   "id": "o28",
+   "kind": "prop",
+   "pos": [
+    -90.0,
+    -1.68,
+    -345.0
+   ],
+   "yaw": 0.0,
+   "asset": "floodlight"
+  },
+  {
+   "id": "o29",
+   "kind": "prop",
+   "pos": [
+    -10.0,
+    -1.29,
+    -345.0
+   ],
+   "yaw": 0.0,
+   "asset": "floodlight"
+  },
+  {
+   "id": "o30",
+   "kind": "prop",
+   "pos": [
+    70.0,
+    -2.53,
+    -345.0
+   ],
+   "yaw": 0.0,
+   "asset": "floodlight"
+  },
+  {
+   "id": "o31",
+   "kind": "prop",
+   "pos": [
+    20.0,
+    -2.88,
+    60.0
+   ],
+   "yaw": 30.0,
+   "asset": "house_a"
+  },
+  {
+   "id": "o32",
+   "kind": "prop",
+   "pos": [
+    -40.0,
+    -4.41,
+    40.0
+   ],
+   "yaw": 100.0,
+   "asset": "barn"
+  },
+  {
+   "id": "o33",
+   "kind": "prop",
+   "pos": [
+    -330.0,
+    9.31,
+    390.0
+   ],
+   "yaw": 180.0,
+   "asset": "tower_block"
+  },
+  {
+   "id": "o34",
+   "kind": "prop",
+   "pos": [
+    -120.0,
+    -3.61,
+    -250.0
+   ],
+   "yaw": 90.0,
+   "asset": "warehouse"
+  },
+  {
+   "id": "o35",
+   "kind": "prop",
+   "pos": [
+    -98.0,
+    -3.28,
+    -262.0
+   ],
+   "yaw": 90.0,
+   "asset": "container"
+  },
+  {
+   "id": "o36",
+   "kind": "prop",
+   "pos": [
+    -60.0,
+    -3.71,
+    -252.0
+   ],
+   "yaw": 0.0,
+   "asset": "tent"
+  },
+  {
+   "id": "o37",
+   "kind": "prop",
+   "pos": [
+    -50.0,
+    -4.0,
+    -252.0
+   ],
+   "yaw": 0.0,
+   "asset": "tent"
+  },
+  {
+   "id": "o38",
+   "kind": "prop",
+   "pos": [
+    10.0,
+    -3.92,
+    40.0
+   ],
+   "yaw": 10.0,
+   "asset": "hay_bale"
+  },
+  {
+   "id": "o39",
+   "kind": "parked_car",
+   "pos": [
+    -78.0,
+    -3.23,
+    -256.0
+   ],
+   "yaw": 20.0,
+   "model": "golf"
+  },
+  {
+   "id": "o40",
+   "kind": "parked_car",
+   "pos": [
+    -74.0,
+    -3.3,
+    -256.0
+   ],
+   "yaw": 20.0,
+   "model": "bmw_e30"
+  },
+  {
+   "id": "o41",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_oak",
+    "tree_beech",
+    "tree_small",
+    "bush_big"
+   ],
+   "points": [
+    [
+     -140.0,
+     -3.15,
+     20.0
+    ],
+    [
+     90.0,
+     -1.82,
+     60.0
+    ],
+    [
+     60.0,
+     1.35,
+     170.0
+    ],
+    [
+     -40.0,
+     -1.24,
+     110.0
+    ],
+    [
+     -150.0,
+     -1.65,
+     140.0
+    ]
+   ],
+   "per_100m2": 0.8,
+   "seed": 3
+  },
+  {
+   "id": "o42",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_oak",
+    "tree_beech",
+    "tree_spruce",
+    "bush"
+   ],
+   "points": [
+    [
+     -560.0,
+     16.88,
+     300.0
+    ],
+    [
+     -300.0,
+     8.19,
+     330.0
+    ],
+    [
+     100.0,
+     8.26,
+     400.0
+    ],
+    [
+     420.0,
+     10.94,
+     360.0
+    ],
+    [
+     560.0,
+     21.39,
+     540.0
+    ],
+    [
+     -560.0,
+     23.42,
+     560.0
+    ]
+   ],
+   "per_100m2": 0.55,
+   "seed": 5
+  },
+  {
+   "id": "o43",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_spruce",
+    "tree_pine",
+    "tree_beech",
+    "bush"
+   ],
+   "points": [
+    [
+     440.0,
+     10.61,
+     -560.0
+    ],
+    [
+     680.0,
+     16.78,
+     -560.0
+    ],
+    [
+     680.0,
+     25.02,
+     560.0
+    ],
+    [
+     470.0,
+     18.49,
+     500.0
+    ],
+    [
+     450.0,
+     7.35,
+     100.0
+    ]
+   ],
+   "per_100m2": 0.55,
+   "seed": 7
+  },
+  {
+   "id": "o44",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_spruce",
+    "tree_beech",
+    "tree_oak",
+    "bush"
+   ],
+   "points": [
+    [
+     -690.0,
+     15.1,
+     -560.0
+    ],
+    [
+     -500.0,
+     9.55,
+     -560.0
+    ],
+    [
+     -490.0,
+     12.53,
+     300.0
+    ],
+    [
+     -690.0,
+     22.81,
+     300.0
+    ]
+   ],
+   "per_100m2": 0.5,
+   "seed": 9
+  },
+  {
+   "id": "o45",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_beech",
+    "tree_oak",
+    "tree_small",
+    "bush_big"
+   ],
+   "points": [
+    [
+     -480.0,
+     9.1,
+     -560.0
+    ],
+    [
+     420.0,
+     10.62,
+     -560.0
+    ],
+    [
+     420.0,
+     7.97,
+     -400.0
+    ],
+    [
+     -480.0,
+     7.45,
+     -400.0
+    ]
+   ],
+   "per_100m2": 0.45,
+   "seed": 13
+  },
+  {
+   "id": "o46",
+   "kind": "scatter",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "assets": [
+    "tree_small",
+    "bush",
+    "bush_big",
+    "tree_beech"
+   ],
+   "points": [
+    [
+     200.0,
+     1.11,
+     -230.0
+    ],
+    [
+     320.0,
+     4.03,
+     -170.0
+    ],
+    [
+     300.0,
+     -0.15,
+     -90.0
+    ],
+    [
+     180.0,
+     -3.43,
+     -70.0
+    ]
+   ],
+   "per_100m2": 0.5,
+   "seed": 17
+  },
+  {
+   "id": "o47",
+   "kind": "crowd",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "points": [
+    [
+     -140.0,
+     -1.66,
+     -327.0
+    ],
+    [
+     -20.0,
+     -1.44,
+     -327.0
+    ],
+    [
+     -20.0,
+     -1.61,
+     -320.0
+    ],
+    [
+     -140.0,
+     -1.86,
+     -320.0
+    ]
+   ],
+   "per_100m2": 16,
+   "seed": 4,
+   "pose": "stand"
+  },
+  {
+   "id": "o48",
+   "kind": "crowd",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "points": [
+    [
+     -66.0,
+     -3.53,
+     -248.0
+    ],
+    [
+     -44.0,
+     -4.16,
+     -248.0
+    ],
+    [
+     -44.0,
+     -4.07,
+     -242.0
+    ],
+    [
+     -66.0,
+     -3.48,
+     -242.0
+    ]
+   ],
+   "per_100m2": 8,
+   "seed": 5,
+   "pose": "stand"
+  },
+  {
+   "id": "o49",
+   "kind": "person",
+   "pos": [
+    228.0,
+    0.99,
+    -319.0
+   ],
+   "yaw": 0.0,
+   "pose": "marshal"
+  },
+  {
+   "id": "o50",
+   "kind": "flyover_camera",
+   "pos": [
+    0.0,
+    -5.5,
+    0.0
+   ],
+   "yaw": 0.0,
+   "keys": [
+    {
+     "pos": [
+      -210.0,
+      5.88,
+      -330.0
+     ],
+     "look": [
+      -60.0,
+      1.46,
+      -304.0
+     ],
+     "fov": 40,
+     "t": 0
+    },
+    {
+     "pos": [
+      -190.0,
+      8.52,
+      -330.0
+     ],
+     "look": [
+      -60.0,
+      1.46,
+      -304.0
+     ],
+     "fov": 40,
+     "t": 14
+    }
+   ]
+  },
+  {
+   "id": "o51",
+   "kind": "freeroam_place",
+   "pos": [
+    -80.0,
+    -3.19,
+    -252.0
+   ],
+   "yaw": 0.0,
+   "name": "Paddock",
+   "type": "parking",
+   "spots": [
+    [
+     -110.0,
+     -3.46,
+     -246.0,
+     180.0
+    ],
+    [
+     -104.0,
+     -3.35,
+     -246.0,
+     180.0
+    ],
+    [
+     -98.0,
+     -3.26,
+     -246.0,
+     180.0
+    ],
+    [
+     -92.0,
+     -3.19,
+     -246.0,
+     180.0
+    ]
+   ]
+  }
+ ],
+ "removed": [],
+ "traffic": {
+  "side": "left",
+  "density": 0.0
+ },
+ "crowd": {
+  "density": 1.0
+ },
+ "terrain": {
+  "nx": 177,
+  "nz": 145,
+  "cell": 8.0,
+  "x0": -704.0,
+  "z0": -576.0,
+  "heights": "terrain.f32",
+  "paint": "terrain.u8"
+ }
+}

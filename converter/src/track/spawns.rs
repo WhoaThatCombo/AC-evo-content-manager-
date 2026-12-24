@@ -143,7 +143,7 @@ fn footprint_up(g: &Ground, p: [f32; 3], fwd: [f32; 3], fallback: [f32; 3]) -> [
     if up[1] > 0.0 { up } else { fallback }
 }
 
-fn snap(g: &Ground, p: [f32; 3], fwd: [f32; 3]) -> Spot {
+pub(crate) fn snap(g: &Ground, p: [f32; 3], fwd: [f32; 3]) -> Spot {
     // AC1 drops cars from their dummy: the drivable surface just under it
     // (up to DROP below, REACH above), else any surface under it
     let hs = g.hits(p[0], p[2]);
@@ -186,7 +186,7 @@ fn along_line(l: &Layout, g: &Ground, n: usize, start: Option<f32>) -> Vec<Spot>
     }
 }
 
-fn along_ai(ai: &crate::ac1::ai::AiLine, g: &Ground, n: usize, start: Option<f32>) -> Vec<Spot> {
+pub(crate) fn along_ai(ai: &crate::ac1::ai::AiLine, g: &Ground, n: usize, start: Option<f32>) -> Vec<Spot> {
     let pts: Vec<[f32; 3]> = ai.points.iter().map(|p| p.pos).collect();
     if pts.len() < 4 || n == 0 {
         return Vec::new();
@@ -368,7 +368,7 @@ fn ai_forward(l: &Layout, at: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 /// A gate quad between two track-edge points.
-fn gate(n: u32, a: [f32; 3], b: [f32; 3], fwd_hint: Option<[f32; 3]>, g: &Ground) -> Gate {
+pub(crate) fn gate(n: u32, a: [f32; 3], b: [f32; 3], fwd_hint: Option<[f32; 3]>, g: &Ground) -> Gate {
     let across = norm3([b[0] - a[0], 0.0, b[2] - a[2]]);
     // forward = perpendicular to the line in xz, along the driving direction
     let mut fwd = [-across[2], 0.0, across[0]];
@@ -428,7 +428,7 @@ fn numbered_lr(l: &Layout, side: &str) -> Vec<(u32, [f32; 3])> {
     }).collect()
 }
 
-fn start_pos(name: &str, s: &Spot, types: &[u64], slot: Option<u32>) -> Entity {
+pub(crate) fn start_pos(name: &str, s: &Spot, types: &[u64], slot: Option<u32>) -> Entity {
     let mut d = Msg::default();
     if let Some(n) = slot.filter(|n| *n > 0) {
         d.set_varint(2, n as u64);

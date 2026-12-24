@@ -289,7 +289,7 @@ fn clusters(verts: &[([f32; 3], [f32; 3])], tris: &[[u32; 3]], threshold: f32) -
 }
 
 /// Euler (degrees) of a rotation taking local -Y onto `dir`.
-fn rotation_for(dir: [f32; 3]) -> [f32; 3] {
+pub(crate) fn rotation_for(dir: [f32; 3]) -> [f32; 3] {
     // forward (+Z) perpendicular to the beam, up (+Y) = -beam
     let up = [-dir[0], -dir[1], -dir[2]];
     let fwd = if up[1].abs() > 0.99 { [0.0, 0.0, 1.0] } else {
@@ -299,7 +299,7 @@ fn rotation_for(dir: [f32; 3]) -> [f32; 3] {
     super::scene::euler_of(fwd, up)
 }
 
-fn light_data(l: &Lamp) -> Msg {
+pub(crate) fn light_data(l: &Lamp) -> Msg {
     let mut d = Msg::default();
     if l.dir.is_some() {
         d.set_varint(1, 1);

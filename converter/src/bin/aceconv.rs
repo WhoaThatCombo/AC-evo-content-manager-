@@ -3,6 +3,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 
+use aceconv::map::traffic;
+
 const USAGE: &str = "aceconv <command> ...
 
   unpack <pkg.kspkg> <out dir> [filter]     extract (filter: path substring)
@@ -54,6 +56,13 @@ const USAGE: &str = "aceconv <command> ...
                                             --layouts: only these AC1 layout folders
   track-scan <ac1 track dir>...             scan AC1 tracks: layouts, meshes, spawns, AI lines
   veg-catalogue [content.kspkg]             the factory plants the vegetation stage picks from
+  map build | check | library | textures    the track editor's projects (`aceconv map` lists them)
+  map-traffic <track dir> <out dir> [--both-ways | --one-way] [--left] [--density <n>]
+                                            free roam traffic for a track without road data: lanes along
+                                            its AI line -> <out>\\<id>.scene + traffic.roadcache (nothing
+                                            is changed in <track dir>)
+  traffic-check <track dir>                 do a track's roads, crossings and traffic.roadcache agree?
+  traffic-check --stock [content.kspkg]     our traffic rules against the game's own map
   car-id <ac1 folder>... / track-id <ac1 folder>...
   brands <ac1 cars dir> [content.kspkg]     the stock brands, and the brand each AC1 car gets
   legacy-id <mods dir> <cars|tracks> <ac1 folder>   earlier conversions of the same source
@@ -66,6 +75,43 @@ ACECONV_UPSCALE (car maps below the stock texel density: on = the converter's ow
 normal maps and masks; lanczos = colour maps by Lanczos; unset / off = none),
 ACECONV_SR_DEVICE (where the upscaler runs: auto = the GPU when one works, else the CPU; cpu; gpu;
 the same bytes on any).";
+
+/// Lanes along the longest AI line of a finished track.
+fn map_traffic(dir: &Path, out: &Path, both: Option<bool>, side: traffic::Side, density: f32) -> Result<()> {
+    let id = dir.file_name().map(|x| x.to_string_lossy().into_owned()).context("not a track folder")?;
+    let mut best: Option<(f32, String, traffic::Road)> = None;
+    for e in std::fs::read_dir(dir.join("layouts")).context("the track has no layouts folder")?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if !n.to_lowercase().ends_with(".ideal_line.aisplinedata") {
+            continue;
+        }
+        let r = traffic::road_of_ai_line(&std::fs::read(e.path())?, both).with_context(|| n.clone())?;
+        let l: f32 = r.line.windows(2).map(|w| (0..3).map(|k| (w[1].pos[k] - w[0].pos[k]).powi(2)).sum::<f32>().sqrt()).sum();
+        if best.as_ref().map_or(true, |b| l > b.0) {
+            best = Some((l, n, r));
+        }
+    }
+    let (l, name, road) = best.context("the track has no AI line")?;
+    println!("{name}: {:.2} km, {} + {} lanes", l / 1000.0, road.forward, road.back);
+    let t = traffic::build(&traffic::Input { track: id.clone(), roads: vec![road], junctions: vec![], side, density });
+    println!("{:?}", t.stats);
+    for n in &t.notes {
+        println!("note: {n}");
+    }
+    let scene = traffic::put_in_scene(&std::fs::read(dir.join(format!("{id}.scene")))?, &t.entities, &|n| n.starts_with(traffic::PREFIX))?;
+    std::fs::create_dir_all(out.join("ui"))?;
+    std::fs::write(out.join(format!("{id}.scene")), scene)?;
+    if t.files.is_empty() {
+        // (none of an earlier run may stay)
+        let _ = std::fs::remove_file(out.join(traffic::CACHE));
+    }
+    for (p, b) in &t.files {
+        std::fs::write(out.join(p), b)?;
+    }
+    std::fs::write(out.join(aceconv::map::places::JSON), aceconv::map::places::json_file(&Default::default(), Some(&t)))?;
+    println!("-> {}", out.display());
+    Ok(())
+}
 
 /// Below-normal work by default: the converter shares the PC with the game.
 fn low_priority() {
@@ -663,6 +709,35 @@ fn run() -> Result<()> {
             }
             println!("-> {}", r.dir.display());
         }
+        "map-traffic" => {
+            let has = |f: &str| a.iter().any(|x| x == f);
+            let both = if has("--both-ways") { Some(true) } else if has("--one-way") { Some(false) } else { None };
+            let side = if has("--left") { traffic::Side::Left } else { traffic::Side::Right };
+            let density = a.iter().position(|x| x == "--density").and_then(|i| a.get(i + 1)).and_then(|x| x.parse().ok()).unwrap_or(1.0);
+            map_traffic(Path::new(arg(2)?), Path::new(arg(3)?), both, side, density)?;
+        }
+        "traffic-check" if a.get(2).map_or(false, |x| x == "--stock") => {
+            let pkg = aceconv::io::kspkg::Pkg::open(&content(a.get(3)))?;
+            let read = |p: &str| -> Result<Vec<u8>> { pkg.read(pkg.find(p).with_context(|| format!("no {p}"))?) };
+            for l in aceconv::map::roadcheck::against_stock(&read("content\\tracks\\eifel\\roads.scene")?, &read("content\\tracks\\eifel\\traffic.roadcache")?)? {
+                println!("{l}");
+            }
+        }
+        "traffic-check" => {
+            let d = Path::new(arg(2)?);
+            let id = d.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+            let r = aceconv::map::roadcheck::check(&std::fs::read(d.join(format!("{id}.scene")))?, &std::fs::read(d.join(traffic::CACHE))?)?;
+            println!("{} lanes, {} paths; worst distance from the road actors: across {:.3} m, up {:.3} m", r.lanes, r.paths, r.across, r.up);
+            for (what, v) in [("lane not in the cache", &r.missing), ("cached, but no lane", &r.extra), ("movement", &r.bad_movements), ("dead end", &r.dead_ends)] {
+                for x in v {
+                    println!("{what}: {x}");
+                }
+            }
+            if !r.clean() {
+                std::process::exit(1);
+            }
+            println!("ok");
+        }
         "veg-catalogue" => {
             let pkg = aceconv::io::kspkg::Pkg::open(&content(a.get(2)))?;
             let c = aceconv::track::vegcat::load(&pkg);
@@ -689,7 +764,8 @@ fn run() -> Result<()> {
                 std::process::exit(2);
             }
         }
-        "help" | "-h" | "--help" => println!("{USAGE}"),
+        "map" => aceconv::map::cli::run(&a[2..])?,
+        "help" | "-h" | "--help" => println!("{USAGE}\n\n{}", aceconv::map::cli::USAGE),
         c => bail!("unknown command {c}\n\n{USAGE}"),
     }
     Ok(())

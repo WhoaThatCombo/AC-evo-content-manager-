@@ -133,7 +133,7 @@ fn unique_name(base: String, seen: &mut HashSet<String>) -> String {
 /// A Spline entity (linear nodes, empty anchors, as stock centre / limit
 /// lines). `half_width` = SplineData f11 recorded_half_car_width (stock
 /// sets it, 1.055, on the ideal-line splines only).
-fn spline_entity(name: &str, kinds: &[&str], points: &[[f32; 3]], closed: bool, half_width: Option<f32>) -> Entity {
+pub(crate) fn spline_entity(name: &str, kinds: &[&str], points: &[[f32; 3]], closed: bool, half_width: Option<f32>) -> Entity {
     let mut sd = Msg::default();
     let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for p in points {
@@ -185,7 +185,7 @@ fn spline_entity(name: &str, kinds: &[&str], points: &[[f32; 3]], closed: bool, 
 ///   points, f11 1.055 as stock;
 /// - `<stem>_pitlane_spline` (tag `pitlane_spline`) when there is a pit
 ///   line (stock has one on 30 of 36 layouts).
-fn layout_splines(stem: &str, line: &[[f32; 3]], closed: bool, ideal: Option<&super::ai::Line>, pit: Option<&super::ai::Line>) -> Vec<Entity> {
+pub(crate) fn layout_splines(stem: &str, line: &[[f32; 3]], closed: bool, ideal: Option<&super::ai::Line>, pit: Option<&super::ai::Line>) -> Vec<Entity> {
     let mut out = Vec::new();
     if line.len() > 2 {
         out.push(spline_entity(&format!("{stem}_track_center_spline"), &["center_spline"], &resample(line, 5.0), closed, None));
@@ -230,7 +230,7 @@ fn resample(points: &[[f32; 3]], step: f32) -> Vec<[f32; 3]> {
     out
 }
 
-fn clean_out(dir: &Path) -> Result<()> {
+pub(crate) fn clean_out(dir: &Path) -> Result<()> {
     if !dir.exists() {
         return Ok(());
     }
