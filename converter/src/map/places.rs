@@ -158,12 +158,12 @@ pub fn build(track: &str, places: &[Place]) -> Output {
 }
 
 /// `ui\free_roam.json`: what a free roam server needs to know about the map.
-pub fn json_file(places: &Output, traffic: Option<&super::traffic::Output>) -> Vec<u8> {
+pub fn json_file(track: &str, places: &Output, traffic: Option<&super::traffic::Output>) -> Vec<u8> {
     let t = traffic.filter(|t| t.stats.lanes > 0).map(|t| json!({
         "lanes": t.stats.lanes, "lane_km": (t.stats.lane_km * 100.0).round() / 100.0, "crossings": t.stats.crossings,
         "server_files": t.files.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), "server_flags": t.server_flags,
     }));
-    serde_json::to_vec_pretty(&json!({"format": "acecm-free-roam", "version": 1, "places": places.rows, "traffic": t})).unwrap_or_default()
+    serde_json::to_vec_pretty(&json!({"format": "acecm-free-roam", "version": 1, "chart": super::chart::name(track), "places": places.rows, "traffic": t})).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -189,7 +189,7 @@ mod tests {
         // the far spot is inside the area
         assert!(o.entities[0].1.bounds.unwrap().1[0] > 40.0);
         assert!(zone(1).varint(28) == Some(1) && zone(1).subs(13).len() == 1 && row(1).varint(4).is_none());
-        let j: serde_json::Value = serde_json::from_slice(&json_file(&o, None)).unwrap();
+        let j: serde_json::Value = serde_json::from_slice(&json_file("t", &o, None)).unwrap();
         assert_eq!(j["places"].as_array().unwrap().len(), 2);
     }
 }

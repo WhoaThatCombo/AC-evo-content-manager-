@@ -17,6 +17,8 @@ pub struct Buf {
     pub nrm: Vec<V3>,
     pub uv: Vec<V2>,
     pub idx: Vec<u32>,
+    /// how much sky a corner sees, as the vertex colour wants it; empty = all
+    pub ao: Vec<f32>,
 }
 
 impl Buf {
@@ -275,6 +277,8 @@ pub struct Flags {
     pub collider: bool,
     /// not drawn past this distance (0 = always drawn)
     pub until: f32,
+    /// the levels change over in a dither, as the game's trees do
+    pub fade: bool,
 }
 
 /// The bytes of a `.mesh` and its bounds; None when nothing is in it.
@@ -296,7 +300,11 @@ pub fn encode(name: &str, levels: &[Level], f: Flags) -> Option<(Vec<u8>, V3, V3
         }
         if l.from > 0.0 {
             body.set_f32(3, l.from);
+            if f.fade {
+                body.set_f32(23, (l.from * 0.05).clamp(1.5, 12.0));
+            }
         }
+        let mut ao: Vec<f32> = Vec::new();
         let (mut pos, mut nrm, mut uv, mut tan, mut idx): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>) = Default::default();
         for (k, (mat, b)) in parts.iter().enumerate() {
             let mut batch = Msg::default();
@@ -312,6 +320,8 @@ pub fn encode(name: &str, levels: &[Level], f: Flags) -> Option<(Vec<u8>, V3, V3
             nrm.extend(b.nrm.iter().flat_map(|n| if n.iter().all(|x| x.is_finite()) && v::len(*n) > 0.5 { v::norm(*n) } else { [0.0, 1.0, 0.0] }));
             uv.extend(b.uv.iter().flatten());
             tan.extend(tangents(b));
+            // (the leaves' shader multiplies it by 505, others by 255)
+            ao.extend((0..b.pos.len()).map(|i| b.ao.get(i).copied().unwrap_or(1.0)));
             idx.extend(b.idx.iter().map(|i| i + base));
         }
         uvmax = uv.iter().fold(uvmax, |a, x| a.max(x.abs()));
@@ -333,7 +343,7 @@ pub fn encode(name: &str, levels: &[Level], f: Flags) -> Option<(Vec<u8>, V3, V3
         put(7, &uv);
         put(8, &tan);
         body.push(11, Val::Bytes(pb::varint_bytes(&idx)));
-        body.push(13, Val::Bytes(pb::f32_bytes(&[0.0, 0.0, 0.0, NEUTRAL_AO].repeat(n))));
+        body.push(13, Val::Bytes(pb::f32_bytes(&ao.iter().flat_map(|a| [0.0, 0.0, 0.0, a * NEUTRAL_AO]).collect::<Vec<_>>())));
         for x in [14, 15, 16] {
             body.push(x, Val::Bytes(vec![0; n * 8]));
         }

@@ -88,7 +88,7 @@ pub fn add(p: &Project, rs: &Roads, line: Option<&Line>, g: &Ground, b: &mut Sce
     d.notes.extend(pl.notes.iter().cloned());
     d.roam = !list.is_empty() || t.is_some();
     if d.roam {
-        d.files.push((places::JSON.into(), places::json_file(&pl, t.as_ref())));
+        d.files.push((places::JSON.into(), places::json_file(&track, &pl, t.as_ref())));
     }
     // ---- people and parked cars
     let ground = |q: V3| -> Option<(V3, V3)> {

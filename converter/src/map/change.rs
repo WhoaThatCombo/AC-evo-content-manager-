@@ -655,9 +655,11 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
         }
         (n, o) => n.or(o),
     };
+    let both = both.map(|mut r| { r["chart"] = serde_json::json!(super::chart::name(&id)); r });
     if let Some(r) = &both {
         build::write_file(&out, places::JSON, &serde_json::to_vec_pretty(r)?)?;
     }
+    chart(&out, &id, &old, pkg)?;
     build::map_fields(&mut j, &p, old_decl.as_ref().map_or(false, |o| o["freeroam"] == true) || (both.is_some() && !line.as_ref().map_or(false, |l| l.closed)));
     j["based_on"] = serde_json::json!(old);
     build::write_decl(&out, &j)?;
@@ -665,6 +667,32 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     std::fs::write(out.join("ui").join("build_report.txt"), report.iter().cloned().chain(notes.iter().map(|n| format!("note: {n}"))).collect::<Vec<_>>().join("\n"))?;
     progress(1.0, "Done");
     Ok(Built { id, name, dir: out, report, notes })
+}
+
+/// The free roam map of a changed track: the base's own when it has one,
+/// else one with its racing lines.
+fn chart(out: &Path, id: &str, old: &str, pkg: Option<&Pkg>) -> Result<()> {
+    use super::chart;
+    let was = out.join(chart::name(old));
+    if let Some(mut c) = std::fs::read(&was).ok().and_then(|b| Msg::parse(&b).ok()) {
+        std::fs::remove_file(&was)?;
+        chart::own(&mut c, id);
+        return build::write_file(out, &chart::name(id), &c.encode());
+    }
+    chart_of_lines(out, out, id, pkg)
+}
+
+/// A free roam map of a track's racing lines (`dir`: the finished track).
+pub fn chart_of_lines(dir: &Path, out: &Path, id: &str, pkg: Option<&Pkg>) -> Result<()> {
+    use super::chart;
+    let mut ways = Vec::new();
+    for f in list(&dir.join("layouts")).unwrap_or_default().iter().filter(|f| f.ends_with(".aisplinedata")) {
+        if let Some(l) = std::fs::read(dir.join("layouts").join(f)).ok().and_then(|b| ai::parse(&b).ok()) {
+            ways.push(chart::way(&l.points, 4.5, l.closed));
+        }
+    }
+    chart::write(out, id, &ways, chart::area(&ways, 200.0), &|_, _| [0.09, 0.13, 0.06], pkg)?;
+    Ok(())
 }
 
 /// Make the main scene's Container entity of `stem` declare `tags`;

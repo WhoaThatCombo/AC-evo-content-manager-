@@ -100,7 +100,10 @@ pub fn load(project: &Path, id: &str, store: &mut Store) -> Result<Shape> {
         }
         pic.mean_rough = m.rough;
         let look = if m.glow { Look::Glow(1.5) } else if m.cut { Look::Cut } else { Look::Solid };
-        let path = store.thing(&name, &pic, [m.colour[0], m.colour[1], m.colour[2]], m.rough.clamp(0.04, 1.0), m.metal.clamp(0.0, 1.0), look);
+        // nothing brighter than white paint is in the open
+        let bright = super::paint::luma([0, 1, 2].map(|k| pic.mean[k] * m.colour[k]));
+        let dim = if m.glow { 1.0 } else { (0.6 / bright.max(1e-4)).min(1.0) };
+        let path = store.thing(&name, &pic, [m.colour[0] * dim, m.colour[1] * dim, m.colour[2] * dim], m.rough.clamp(0.04, 1.0), m.metal.clamp(0.0, 1.0), look);
         all.add(&b, |p| p, |n| n);
         parts.push((path, b));
     }

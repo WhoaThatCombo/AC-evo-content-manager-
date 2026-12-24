@@ -41,7 +41,9 @@ pub fn grow(land: &Land, cat: &Catalogue, g: &Ground, keep: &Keep, b: &mut Scene
         }
     }
     let list: Vec<(i32, i32)> = cells.into_iter().collect();
-    let factor = |x: f32, z: f32| match land.kind(x, z) { 0 => 1.0f32, 1 => 0.7, 8 => 0.3, _ => 0.0 };
+    let factor = |x: f32, z: f32| if land.fields.iter().any(|f| f.depth(x, z) > 1.2) { 0.0 } else { match land.kind(x, z) { 0 => 1.0f32, 1 => 0.7, 8 => 0.5, _ => 0.0 } };
+    // no grass over a pavement's edge
+    let factor = |x: f32, z: f32| { let f = factor(x, z); if f > 0.0 && [[0.7f32, 0.0f32], [-0.7, 0.0], [0.0, 0.7], [0.0, -0.7]].iter().any(|d| matches!(land.kind(x + d[0], z + d[1]), 3 | 6 | 7)) { f * 0.12 } else { f } };
     // how much would grow, against what a track may carry
     let want: f64 = list.par_iter().map(|&(i, j)| {
         let (x, z) = ((i as f32 + 0.5) * CELL, (j as f32 + 0.5) * CELL);

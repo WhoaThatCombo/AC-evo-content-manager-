@@ -237,6 +237,32 @@ impl Canvas {
         }
     }
 
+    /// Take out what is lighter or darker over larger parts of the picture:
+    /// laid side by side a thousand times, such parts line up into stripes
+    /// one sees from far. `n` = parts to a side.
+    pub fn even(&mut self, n: usize) {
+        for _ in 0..2 {
+            let mean = luma(self.mean()).max(1e-5);
+            let mut s = vec![(0f64, 0u32); n * n];
+            let at = |i: usize, w: usize, h: usize| ((i / w) * n / h) * n + (i % w) * n / w;
+            for (i, c) in self.col.iter().enumerate() {
+                let k = at(i, self.w, self.h);
+                s[k].0 += luma(*c) as f64;
+                s[k].1 += 1;
+            }
+            let g: Vec<f32> = s.iter().map(|x| mean / ((x.0 / x.1.max(1) as f64) as f32).max(1e-5)).collect();
+            let (w, h) = (self.w, self.h);
+            self.col.par_iter_mut().enumerate().for_each(|(i, c)| {
+                let (x, y) = (((i % w) as f32 + 0.5) / w as f32 * n as f32 - 0.5, ((i / w) as f32 + 0.5) / h as f32 * n as f32 - 0.5);
+                let (a, b) = (x.floor(), y.floor());
+                let (fx, fy) = (x - a, y - b);
+                let q = |i: f32, j: f32| g[(j as i32).rem_euclid(n as i32) as usize * n + (i as i32).rem_euclid(n as i32) as usize];
+                let k = (q(a, b) * (1.0 - fx) + q(a + 1.0, b) * fx) * (1.0 - fy) + (q(a, b + 1.0) * (1.0 - fx) + q(a + 1.0, b + 1.0) * fx) * fy;
+                *c = scale(*c, k);
+            });
+        }
+    }
+
     pub fn mean_rough(&self) -> f32 {
         self.rgh.iter().sum::<f32>() / self.rgh.len() as f32
     }

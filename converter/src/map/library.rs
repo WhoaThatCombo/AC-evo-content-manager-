@@ -58,42 +58,42 @@ pub struct Asset {
     pub plant: bool,
 }
 
-struct S {
-    p: Parts,
+pub(super) struct S {
+    pub(super) p: Parts,
     /// 0 close, 1 middle, 2 far
-    d: usize,
+    pub(super) d: usize,
 }
 
 impl S {
-    fn new(d: usize) -> S {
+    pub(super) fn new(d: usize) -> S {
         S { p: Parts::new(), d }
     }
-    fn m(&mut self, mat: &'static str) -> &mut Buf {
+    pub(super) fn m(&mut self, mat: &'static str) -> &mut Buf {
         self.p.entry(mat).or_default()
     }
-    fn block(&mut self, mat: &'static str, lo: V3, hi: V3) {
+    pub(super) fn block(&mut self, mat: &'static str, lo: V3, hi: V3) {
         let t = tile(mat);
         self.m(mat).block(lo, hi, t);
     }
     /// No bottom face: it stands on the ground.
-    fn stand(&mut self, mat: &'static str, lo: V3, hi: V3) {
+    pub(super) fn stand(&mut self, mat: &'static str, lo: V3, hi: V3) {
         let t = tile(mat);
         self.m(mat).cuboid(lo, hi, t, [true, true, false, true, true, true]);
     }
-    fn face(&mut self, mat: &'static str, c: &[V3]) {
+    pub(super) fn face(&mut self, mat: &'static str, c: &[V3]) {
         let t = tile(mat);
         self.m(mat).face(c, t);
     }
-    fn tube(&mut self, mat: &'static str, a: V3, b: V3, r: f32) {
+    pub(super) fn tube(&mut self, mat: &'static str, a: V3, b: V3, r: f32) {
         self.bar(mat, &[(a, r), (b, r)]);
     }
-    fn bar(&mut self, mat: &'static str, l: &[(V3, f32)]) {
+    pub(super) fn bar(&mut self, mat: &'static str, l: &[(V3, f32)]) {
         let (n, ends) = ([10, 6, 4][self.d], self.d < 2);
         let t = tile(mat);
         self.m(mat).tube(l, n, t, ends);
     }
     /// A profile (x, y), counter-clockwise seen from +z... run along z.
-    fn run(&mut self, mat: &'static str, prof: &[[f32; 2]], z0: f32, z1: f32, caps: bool) {
+    pub(super) fn run(&mut self, mat: &'static str, prof: &[[f32; 2]], z0: f32, z1: f32, caps: bool) {
         let t = tile(mat);
         let b = self.m(mat);
         let n = prof.len();
@@ -146,7 +146,7 @@ fn tile(mat: &str) -> f32 {
     }
 }
 
-fn levels(f: impl Fn(&mut S)) -> Vec<(f32, Parts)> {
+pub(super) fn levels(f: impl Fn(&mut S)) -> Vec<(f32, Parts)> {
     [0.0, NEAR, FAR].iter().enumerate().map(|(d, from)| {
         let mut s = S::new(d);
         f(&mut s);
@@ -154,7 +154,7 @@ fn levels(f: impl Fn(&mut S)) -> Vec<(f32, Parts)> {
     }).collect()
 }
 
-fn asset(id: &str, name: &str, group: &'static str, levels: Vec<(f32, Parts)>) -> Asset {
+pub(super) fn asset(id: &str, name: &str, group: &'static str, levels: Vec<(f32, Parts)>) -> Asset {
     let mut a = Asset { id: id.into(), name: name.into(), group, levels, hits: true, upright: true, until: 600.0, ..Default::default() };
     // levels as heavy as the one before are left out
     let mut keep: Vec<(f32, Parts)> = Vec::new();
@@ -176,7 +176,8 @@ pub fn list() -> Vec<(String, String, &'static str)> {
         ("cone", "Cone", "Track"), ("bollard", "Bollard", "Track"), ("kerb_piece", "Kerb", "Track"), ("board_50", "50 m board", "Track"), ("board_100", "100 m board", "Track"), ("board_150", "150 m board", "Track"), ("board_200", "200 m board", "Track"),
         ("start_gantry", "Start gantry", "Track"), ("marshal_post", "Marshal post", "Track"),
         ("sign_bend_left", "Left bend", "Signs"), ("sign_bend_right", "Right bend", "Signs"), ("sign_limit_50", "50 km/h", "Signs"), ("sign_limit_80", "80 km/h", "Signs"), ("sign_give_way", "Give way", "Signs"), ("sign_stop", "Stop", "Signs"),
-        ("sign_no_entry", "No entry", "Signs"), ("sign_danger", "Danger", "Signs"), ("sign_pit", "Pit", "Signs"), ("sign_parking", "Parking", "Signs"), ("traffic_light", "Traffic light", "Signs"),
+        ("sign_no_entry", "No entry", "Signs"), ("sign_danger", "Danger", "Signs"), ("sign_pit", "Pit", "Signs"), ("sign_parking", "Parking", "Signs"), ("sign_limit_30", "30 km/h", "Signs"), ("sign_limit_60", "60 km/h", "Signs"), ("sign_limit_100", "100 km/h", "Signs"),
+        ("sign_curve_left", "Danger: left bend", "Signs"), ("sign_curve_right", "Danger: right bend", "Signs"), ("sign_crossroads", "Danger: crossing", "Signs"), ("sign_steep", "Danger: steep", "Signs"), ("sign_priority", "Priority road", "Signs"), ("traffic_light", "Traffic light", "Signs"),
         ("pit_wall", "Pit wall", "Pits"), ("pit_stand", "Pit wall stand", "Pits"), ("garage", "Garage", "Pits"), ("pit_building", "Pit building", "Pits"), ("tent", "Tent", "Pits"), ("container", "Container", "Pits"),
         ("grandstand", "Grandstand", "Buildings"), ("bleachers", "Small stand", "Buildings"), ("house_a", "House", "Buildings"), ("house_b", "House, two floors", "Buildings"), ("house_c", "Farm house", "Buildings"), ("shed", "Shed", "Buildings"),
         ("barn", "Barn", "Buildings"), ("shop", "Shop", "Buildings"), ("tower_block", "Tower block", "Buildings"), ("warehouse", "Warehouse", "Buildings"), ("petrol_station", "Petrol station", "Buildings"),
@@ -187,7 +188,7 @@ pub fn list() -> Vec<(String, String, &'static str)> {
         ("bench", "Bench", "Small things"), ("power_pole", "Power pole", "Small things"), ("hay_bale", "Hay bale", "Small things"), ("banner", "Advert banner", "Small things"),
     ];
     v.sort_by_key(|_| 0);
-    let mut o: Vec<(String, String, &'static str)> = v.into_iter().map(|(a, b, c)| (a.into(), b.into(), c)).collect();
+    let mut o: Vec<(String, String, &'static str)> = v.into_iter().chain(super::houses::LIST).map(|(a, b, c)| (a.into(), b.into(), c)).collect();
     for (i, b) in signs::BOARDS.iter().enumerate() {
         let n = b.to_lowercase();
         let n = n[..1].to_uppercase() + &n[1..];
@@ -197,13 +198,30 @@ pub fn list() -> Vec<(String, String, &'static str)> {
 }
 
 /// Things whose pieces join up into one row.
-const CHAINS: [&str; 15] = ["armco", "concrete_barrier", "concrete_wall", "catch_fence", "tyre_wall", "plastic_barrier", "fence", "fence_wood", "kerb_piece", "pit_wall", "hedge",
-    "bridge", "tunnel", "retaining_wall", "banner"];
+const CHAINS: [&str; 17] = ["armco", "concrete_barrier", "concrete_wall", "catch_fence", "tyre_wall", "plastic_barrier", "fence", "fence_wood", "kerb_piece", "pit_wall", "hedge",
+    "bridge", "tunnel", "retaining_wall", "banner", "picket_fence", "garden_wall"];
+
+/// How deep the foot of a building reaches.
+const FOOT: f32 = 1.8;
 
 /// The asset of an id.
 pub fn make(id: &str) -> Option<Asset> {
     let mut a = shape(id)?;
     a.chain = CHAINS.contains(&id);
+    // a building's walls go on into the ground: no slope shows under it
+    if matches!(a.group, "Buildings" | "Pits") && !a.chain {
+        let feet: Vec<(V3, V3)> = a.solid.iter().filter(|(lo, hi)| lo[1] <= 0.05 && (hi[0] - lo[0]).max(hi[2] - lo[2]) >= 3.5).copied().collect();
+        for (lo, hi) in &feet {
+            for (_, l) in &mut a.levels {
+                l.entry("concrete").or_default().cuboid([lo[0] - 0.02, -FOOT, lo[2] - 0.02], [hi[0] + 0.02, 0.0, hi[2] + 0.02], 4.0, [true, true, false, false, true, true]);
+            }
+        }
+        for (lo, hi) in &mut a.solid {
+            if feet.contains(&(*lo, *hi)) {
+                lo[1] = -FOOT;
+            }
+        }
+    }
     Some(a)
 }
 
@@ -211,6 +229,9 @@ fn shape(id: &str) -> Option<Asset> {
     let (id, name, group) = list().into_iter().find(|x| x.0 == id)?;
     let mk = |l: Vec<(f32, Parts)>| asset(&id, &name, group, l);
     let half = |s: f32| s / 2.0;
+    if let Some(a) = super::houses::make(&id) {
+        return Some(a);
+    }
     Some(match id.as_str() {
         "armco" => {
             // a W-beam, 31 cm high, twice; posts behind
@@ -861,7 +882,7 @@ fn shape(id: &str) -> Option<Asset> {
             a.until = 0.0;
             a
         }
-        n if n.starts_with("tree_") || n.starts_with("bush") || n == "hedge" => plant(n, &name),
+        n if n.starts_with("tree_") || n.starts_with("bush") || n == "hedge" => super::trees::plant(n, &name),
         "rock_small" | "rock_big" | "boulder" => {
             let (r, seed) = match id.as_str() { "rock_small" => (0.45f32, 5u32), "rock_big" => (1.3, 9), _ => (2.8, 14) };
             let mut a = mk(levels(|s| {
@@ -1000,9 +1021,10 @@ fn shape(id: &str) -> Option<Asset> {
             let mut a = mk(levels(|s| {
                 s.bar("wood_dark", &[([0.0, -0.4, 0.0], 0.16), ([0.0, 9.5, 0.0], 0.11)]);
                 for y in [8.4f32, 9.1] {
-                    s.block("wood_dark", [-1.1, y, -0.06], [1.1, y + 0.12, 0.06]);
-                    for x in [-1.0f32, -0.4, 0.4, 1.0] {
-                        s.tube("plaster_white", [x, y + 0.12, 0.0], [x, y + 0.3, 0.0], 0.04);
+                    // (the wires run along x, the way a row goes)
+                    s.block("wood_dark", [-0.06, y, -1.1], [0.06, y + 0.12, 1.1]);
+                    for z in [-1.0f32, 1.0] {
+                        s.tube("plaster_white", [0.0, y + 0.12, z], [0.0, y + 0.3, z], 0.04);
                     }
                 }
             }));
@@ -1052,7 +1074,7 @@ fn shape(id: &str) -> Option<Asset> {
 }
 
 /// A sign plate with its picture in front and a grey back.
-fn plate(s: &mut S, lo: [f32; 2], hi: [f32; 2], z: f32, uv: [f32; 4]) {
+pub(super) fn plate(s: &mut S, lo: [f32; 2], hi: [f32; 2], z: f32, uv: [f32; 4]) {
     s.m("signs").picture([[lo[0], lo[1], z], [hi[0], lo[1], z], [hi[0], hi[1], z], [lo[0], hi[1], z]], uv);
     // the back wears the same outline
     s.m("signs_back").picture([[hi[0], lo[1], z - 0.012], [lo[0], lo[1], z - 0.012], [lo[0], hi[1], z - 0.012], [hi[0], hi[1], z - 0.012]], [uv[2], uv[1], uv[0], uv[3]]);
@@ -1085,7 +1107,7 @@ fn lattice(s: &mut S, a: V3, b: V3, w: f32) {
 }
 
 /// The two slopes of a gable roof (ridge along z) with their undersides.
-fn gable(s: &mut S, mat: &'static str, hw: f32, hd: f32, h: f32, ridge: f32, over: f32) {
+pub(super) fn gable(s: &mut S, mat: &'static str, hw: f32, hd: f32, h: f32, ridge: f32, over: f32) {
     let k = (ridge - h) / hw;
     let (xe, ye) = (hw + over, h - over * k);
     let z = hd + over;
@@ -1112,7 +1134,7 @@ fn gable(s: &mut S, mat: &'static str, hw: f32, hd: f32, h: f32, ridge: f32, ove
 }
 
 /// A slope with its picture straight down it.
-fn roof_face(s: &mut S, mat: &'static str, c: &[V3]) {
+pub(super) fn roof_face(s: &mut S, mat: &'static str, c: &[V3]) {
     let t = tile(mat);
     let n = v::norm(v::cross(v::sub(c[1], c[0]), v::sub(c[2], c[0])));
     let u = v::norm(v::cross([0.0, 1.0, 0.0], n));
@@ -1126,7 +1148,7 @@ fn roof_face(s: &mut S, mat: &'static str, c: &[V3]) {
 
 /// Walls of `floors` storeys from the 3 m cells of the house front picture:
 /// `pick(floor, bay, side)` = cell (0 window, 1 shutters, 2 door, 3 shop).
-fn walls(s: &mut S, mat: &'static str, hw: f32, hd: f32, floors: usize, pick: &dyn Fn(usize, usize, usize) -> usize) {
+pub(super) fn walls(s: &mut S, mat: &'static str, hw: f32, hd: f32, floors: usize, pick: &dyn Fn(usize, usize, usize) -> usize) {
     for side in 0..4 {
         let l = if side % 2 == 0 { hw } else { hd };
         let n = (2.0 * l / 3.0).round().max(1.0) as usize;
@@ -1148,7 +1170,7 @@ fn walls(s: &mut S, mat: &'static str, hw: f32, hd: f32, floors: usize, pick: &d
     }
 }
 
-fn house(s: &mut S, w: f32, d: f32, floors: usize, wall: &'static str, roof: &'static str, seed: u32) {
+pub(super) fn house(s: &mut S, w: f32, d: f32, floors: usize, wall: &'static str, roof: &'static str, seed: u32) {
     let (hw, hd) = (w / 2.0, d / 2.0);
     let h = floors as f32 * 3.0;
     let mid = (w / 3.0) as usize / 2;
@@ -1160,7 +1182,7 @@ fn house(s: &mut S, w: f32, d: f32, floors: usize, wall: &'static str, roof: &'s
     for (m, b) in &g.p {
         s.m(m).add(b, |p| [p[2], p[1], -p[0]], |n| [n[2], n[1], -n[0]]);
     }
-    let plain = match wall { "facade_cream" => "plaster_cream", "facade_ochre" => "plaster_ochre", _ => "plaster_white" };
+    let plain = match wall { "facade_cream" => "plaster_cream", "facade_ochre" => "plaster_ochre", "facade_rose" => "plaster_rose", "facade_green" => "plaster_green", _ => "plaster_white" };
     s.face(plain, &[[hw, h, hd], [hw, h, -hd], [hw, ridge, 0.0]]);
     s.face(plain, &[[-hw, h, -hd], [-hw, h, hd], [-hw, ridge, 0.0]]);
     let cx = hw * 0.45;
@@ -1171,6 +1193,18 @@ fn house(s: &mut S, w: f32, d: f32, floors: usize, wall: &'static str, roof: &'s
     s.block("concrete", [dx - 0.9, -0.3, hd], [dx + 0.9, 0.14, hd + 1.1]);
     if s.d < 2 {
         s.block("wood_dark", [dx - 0.95, 2.45, hd], [dx + 0.95, 2.53, hd + 1.0]);
+        // a plinth, gutters under the eaves and their pipes
+        for (lo, hi) in [([-hw - 0.04, -0.2, hd], [dx - 0.9, 0.32, hd + 0.04]), ([dx + 0.9, -0.2, hd], [hw + 0.04, 0.32, hd + 0.04]), ([-hw - 0.04, -0.2, -hd - 0.04], [hw + 0.04, 0.32, -hd])] {
+            s.block("concrete_dark", lo, hi);
+        }
+        let k = (ridge - h) / hd;
+        for sg in [1.0f32, -1.0] {
+            let (z, y) = (sg * (hd + 0.54), h - 0.5 * k);
+            s.block("sheet_grey", [-hw - 0.5, y - 0.02, z - 0.07], [hw + 0.5, y + 0.09, z + 0.07]);
+            if s.d == 0 {
+                s.tube("steel", [hw - 0.12, 0.0, sg * (hd + 0.07)], [hw - 0.12, y, sg * (hd + 0.07)], 0.045);
+            }
+        }
     }
 }
 
@@ -1217,166 +1251,6 @@ fn rock(r: f32, seed: u32, detail: usize) -> Buf {
     }
     b.smooth(38.0);
     b
-}
-
-/// What a plant looks like.
-struct Grow {
-    height: f32,
-    /// where the crown starts and its widest radius
-    crown: f32,
-    radius: f32,
-    trunk: f32,
-    /// 0 ball, 1 cone, 2 column, 3 umbrella
-    shape: u32,
-    cards: usize,
-    size: f32,
-    leaf: &'static str,
-    tone: [u8; 3],
-}
-
-fn plant(id: &str, name: &str) -> Asset {
-    let g = match id {
-        "tree_oak" => Grow { height: 13.0, crown: 2.6, radius: 5.6, trunk: 0.36, shape: 0, cards: 330, size: 2.3, leaf: "leaves_oak", tone: [74, 92, 44] },
-        "tree_beech" => Grow { height: 17.0, crown: 3.2, radius: 5.0, trunk: 0.34, shape: 0, cards: 340, size: 2.3, leaf: "leaves_broad", tone: [82, 108, 46] },
-        "tree_poplar" => Grow { height: 19.0, crown: 1.6, radius: 1.9, trunk: 0.24, shape: 2, cards: 210, size: 1.8, leaf: "leaves_broad", tone: [80, 104, 48] },
-        "tree_small" => Grow { height: 6.0, crown: 1.7, radius: 2.3, trunk: 0.11, shape: 0, cards: 120, size: 1.4, leaf: "leaves_broad", tone: [88, 112, 50] },
-        "tree_pine" => Grow { height: 16.0, crown: 7.5, radius: 4.2, trunk: 0.28, shape: 3, cards: 190, size: 2.2, leaf: "leaves_needle", tone: [60, 84, 50] },
-        "tree_spruce" => Grow { height: 19.0, crown: 1.0, radius: 3.4, trunk: 0.26, shape: 1, cards: 330, size: 2.1, leaf: "leaves_needle", tone: [48, 72, 46] },
-        "bush" => Grow { height: 1.4, crown: 0.0, radius: 0.95, trunk: 0.0, shape: 0, cards: 34, size: 0.95, leaf: "leaves_bush", tone: [82, 104, 54] },
-        "bush_big" => Grow { height: 3.0, crown: 0.0, radius: 1.9, trunk: 0.0, shape: 0, cards: 70, size: 1.45, leaf: "leaves_bush", tone: [76, 98, 50] },
-        _ => Grow { height: 1.5, crown: 0.0, radius: 0.5, trunk: 0.0, shape: 9, cards: 64, size: 0.85, leaf: "leaves_bush", tone: [70, 94, 48] },
-    };
-    let seed = crate::ids::fnv1a64(id);
-    // half width of the crown at a height (0 its foot, 1 the top)
-    let wide = |t: f32| -> f32 {
-        match g.shape {
-            1 => (1.0 - t).powf(0.85) * 0.97 + 0.03,
-            2 => ((t * 3.14159).sin()).max(0.0).powf(0.45) * (1.0 - 0.35 * t),
-            3 => (1.0 - ((t - 0.45) / 0.58).powi(2)).max(0.02).sqrt(),
-            _ => (1.0 - ((t - 0.42) / 0.6).powi(2)).max(0.02).sqrt(),
-        }
-    };
-    let ch = g.height - g.crown;
-    let mid = [0.0, g.crown + ch * 0.42, 0.0];
-    // the leaf twigs: where they start, their direction
-    let mut r = Rng::new(seed);
-    let mut twigs: Vec<(V3, V3, f32)> = Vec::new();
-    for k in 0..g.cards {
-        if g.shape == 9 {
-            // a hedge: a row along z
-            let z = r.range(-1.0, 1.0);
-            let y = r.range(0.1, g.height - 0.35);
-            let a = r.range(0.0, std::f32::consts::TAU);
-            let p = [a.cos() * 0.22, y, z];
-            twigs.push((p, v::norm([a.cos(), 0.7, a.sin() * 0.3]), g.size * r.range(0.8, 1.15)));
-            continue;
-        }
-        // even over the crown: turned by an angle that never repeats, more where it is wide
-        let mut t = r.f();
-        for _ in 0..4 {
-            if r.f() < wide(t) { break; }
-            t = r.f();
-        }
-        let a = k as f32 * 2.399963 + r.range(-0.3, 0.3);
-        // most near the skin, some inside
-        let d = wide(t) * g.radius * if r.f() < 0.72 { r.range(0.72, 1.0) } else { r.range(0.25, 0.72) };
-        let lump = 1.0 + 0.16 * v::noise(a.cos() * 1.7 + 5.0, a.sin() * 1.7 + t * 4.0, seed as u32);
-        let out = [a.cos(), 0.0, a.sin()];
-        let p = [out[0] * d * lump, g.crown + t * ch * 0.94, out[2] * d * lump];
-        let droop = match g.shape { 1 => -0.25, 2 => 1.6, 3 => 0.35, _ => 0.35 + 0.5 * t };
-        let dir = v::norm([out[0] + r.range(-0.4, 0.4), droop + r.range(-0.25, 0.25), out[2] + r.range(-0.4, 0.4)]);
-        // small at the very top of a cone
-        let s = g.size * r.range(0.8, 1.2) * if g.shape == 1 { 0.45 + 0.65 * (1.0 - t) } else { 1.0 };
-        twigs.push((p, dir, s));
-    }
-    let lv = |d: usize| -> Parts {
-        let mut p = Parts::new();
-        let mut rr = Rng::new(seed ^ 77);
-        if g.trunk > 0.0 {
-            let sides = [9, 6, 4][d];
-            let b = p.entry("bark").or_default();
-            let lean = rr.range(-0.03, 0.03);
-            let top = if g.shape == 0 { g.crown + ch * 0.55 } else { g.height * 0.94 };
-            let n = [7, 4, 2][d];
-            let line: Vec<(V3, f32)> = (0..=n).map(|k| {
-                let t = k as f32 / n as f32;
-                let y = t * top;
-                let foot = if k == 0 { 1.55 } else { 1.0 };
-                ([lean * y + 0.12 * g.trunk * (t * 9.0).sin(), if k == 0 { -0.25 } else { y }, -lean * y * 0.6], g.trunk * foot * (1.0 - 0.85 * t))
-            }).collect();
-            b.tube(&line, sides, 1.0, false);
-            if d < 2 {
-                // branches out to some of the twigs
-                let every = [6, 14][d];
-                for (k, (q, _, _)) in twigs.iter().enumerate() {
-                    if k % every != 0 {
-                        continue;
-                    }
-                    let y0 = match g.shape { 1 | 2 => q[1] - v::flat(*q, [0.0; 3]) * if g.shape == 1 { -0.1 } else { 1.8 }, _ => (g.crown * 0.8 + (q[1] - g.crown) * 0.45).min(top * 0.97) }.clamp(g.crown * 0.6, top * 0.98);
-                    let t = y0 / top;
-                    let a = [lean * y0, y0, -lean * y0 * 0.6];
-                    let w = (g.trunk * (1.0 - 0.85 * t) * 0.42).clamp(0.02, 0.16);
-                    let m = v::add(v::lerp3(a, *q, 0.55), [0.0, 0.05 * v::dist(a, *q), 0.0]);
-                    b.tube(&[(a, w), (m, w * 0.6), (*q, w * 0.22)], [5, 4][d], 1.0, false);
-                }
-            }
-        }
-        let b = p.entry(g.leaf).or_default();
-        let (every, grow) = [(1usize, 1.0f32), (3, 1.65), (11, 2.9)][d];
-        for (k, (q, dir, s)) in twigs.iter().enumerate() {
-            if k % every != 0 {
-                continue;
-            }
-            let s = s * grow;
-            let from = v::mad(*q, *dir, -0.45 * s);
-            let side0 = v::norm(v::cross(*dir, if dir[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
-            let spin = rr.range(0.0, 3.14);
-            let up0 = v::cross(side0, *dir);
-            for c in 0..if d == 0 { 2 } else { 1 } {
-                let a = spin + c as f32 * 1.4;
-                let side = v::add(v::mul(side0, a.cos()), v::mul(up0, a.sin()));
-                let e = v::mad(from, *dir, s);
-                let h = v::mul(side, s * 0.5);
-                let corners = [v::sub(from, h), v::add(from, h), v::add(e, h), v::sub(e, h)];
-                // shaded as part of the round crown, not as a flat card
-                let base = b.pos.len() as u32;
-                let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-                for (p, t) in corners.iter().zip(uv) {
-                    let o = v::norm(v::sub(*p, mid));
-                    let n = v::norm([o[0], o[1] * 0.8 + 0.45, o[2]]);
-                    b.vert(*p, n, t);
-                }
-                b.tri(base, base + 1, base + 2);
-                b.tri(base, base + 2, base + 3);
-            }
-        }
-        p
-    };
-    let mut a = Asset {
-        id: id.into(), name: name.into(), group: "Plants", levels: vec![(0.0, lv(0)), (NEAR * 0.8, lv(1)), (FAR * 0.8, lv(2))], hits: g.trunk > 0.15, upright: true, plant: true,
-        until: if g.height > 5.0 { 1600.0 } else { 350.0 }, ..Default::default()
-    };
-    if g.trunk > 0.0 {
-        let t = g.trunk * 1.1;
-        a.solid = vec![([-t, 0.0, -t], [t, g.crown.max(3.0), t])];
-    }
-    if g.shape == 9 {
-        a.step = 2.0;
-    }
-    // the editor's form: a trunk and a lump of green
-    let mut trunk = Buf::default();
-    if g.trunk > 0.0 {
-        trunk.tube(&[([0.0, 0.0, 0.0], g.trunk), ([0.0, g.crown + ch * 0.3, 0.0], g.trunk * 0.6)], 6, 1.0, false);
-    }
-    let mut crown = Buf::default();
-    if g.shape == 9 {
-        crown.block([-0.45, 0.0, -1.0], [0.45, g.height, 1.0], 1.0);
-    } else {
-        let line: Vec<(V3, f32)> = (0..=6).map(|k| { let t = k as f32 / 6.0; ([0.0, g.crown + t * ch, 0.0], (wide(t) * g.radius).max(0.05)) }).collect();
-        crown.tube(&line, 9, 1.0, true);
-    }
-    a.preview = Some(vec![([84, 70, 54], trunk), (g.tone, crown)]);
-    a
 }
 
 /// Size of the box round an asset and its corners.
@@ -1473,7 +1347,7 @@ mod tests {
                 }
             }
             let (lo, hi) = bounds(&a);
-            assert!(hi[1] > 0.04 && lo[1] > -1.6 && hi[1] < 45.0, "{id} {lo:?} {hi:?}");
+            assert!(hi[1] > 0.01 && lo[1] > -FOOT - 0.1 && hi[1] < 45.0, "{id} {lo:?} {hi:?}");
         }
     }
 

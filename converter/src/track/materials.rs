@@ -44,11 +44,15 @@ pub const T_MULTI: &str = "content\\tracks\\brands_hatch\\materials\\curb-grass.
 pub const T_PARTICLE: &str = "content\\tracks\\common_assets\\meshes\\props\\airplanes\\small_plane\\navigation_lights.material";
 pub const T_SEMAPHORE: &str = "content\\tracks\\common_assets\\materials\\starting_lights.material";
 
+const T_LEAVES: &str = "content\\tracks\\common_assets\\meshes\\vegetation\\big\\trees\\beech_8\\d\\beech8d_mat.material";
+
 pub struct Templates {
     pub default: Msg,
     pub multi: Msg,
     pub particle: Msg,
     pub semaphore: Msg,
+    /// a stock tree's leaves (shader Subsurface); none without the archive
+    pub leaves: Option<Msg>,
     /// templates that came from the built-in fallback
     pub builtin: Vec<&'static str>,
 }
@@ -115,7 +119,9 @@ impl Templates {
             m.set_varint(2, 2);
             m
         });
-        Templates { default, multi, particle, semaphore, builtin: builtin_used }
+        // (not in the list: only the map builder uses it, and does without)
+        let leaves = pkg.and_then(|p| p.find(T_LEAVES).and_then(|e| p.read(e).ok())).and_then(|b| Msg::parse(&b).ok()).filter(|m| m.str(1).as_deref() == Some("Subsurface"));
+        Templates { default, multi, particle, semaphore, leaves, builtin: builtin_used }
     }
 }
 

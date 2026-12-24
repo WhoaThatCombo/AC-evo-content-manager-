@@ -235,7 +235,8 @@ pub fn material_albedo(m: &Msg, tex: &dyn Fn(&str) -> Option<[f32; 4]>) -> Optio
     if m.str(1).as_deref() == Some("DynamicTrack") {
         return Some(dynamic_track_albedo(m, tex));
     }
-    if get_prop(m, "Base_HasBaseColorMap", 1).is_none() {
+    // (the trees' shader names Base_ values too but shows txDiffuse)
+    if get_prop(m, "Base_HasBaseColorMap", 1).is_none() || m.str(1).as_deref() == Some("Subsurface") {
         // the simple shaders (DefaultMaterial, ...)
         return Some(colour("", "txDiffuse", "HasBaseColorMap", "Modulation_BaseColor"));
     }

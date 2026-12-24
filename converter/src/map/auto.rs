@@ -5,7 +5,7 @@
 use super::curve;
 use super::lines;
 use super::starts::start_at;
-use super::project::{Node, Object, Project, Road};
+use super::project::{Junction, Lanes, Node, Object, Project, Road};
 use super::roads::{self, Edge};
 use super::v::{self, V3};
 
@@ -137,4 +137,102 @@ pub fn pits(p: &mut Project) -> Option<String> {
         shape_terrain: Some(14.0), extra, ..Default::default()
     });
     Some(format!("a pit lane of {len:.0} m is laid out {} the start straight", if sg > 0.0 { "left of" } else { "right of" }))
+}
+
+/// Radius of a roundabout's lane when the project does not say (m).
+const RING: f32 = 15.0;
+
+/// Every `roundabout` junction becomes a one-way ring its roads end at. Its
+/// `radius` is the middle of the lane, `island`: `none` leaves the middle
+/// bare. Returns what could not be done.
+pub fn roundabouts(p: &mut Project) -> Vec<String> {
+    let mut notes = Vec::new();
+    let list: Vec<Junction> = p.junctions.iter().filter(|j| j.kind == "roundabout").cloned().collect();
+    for j in list {
+        let ends: Vec<(usize, bool)> = j.ends.iter().filter_map(|(id, e)| Some((p.roads.iter().position(|r| r.id == *id && !r.closed && r.nodes.len() > 1)?, e == "end"))).collect();
+        if ends.len() < 2 {
+            notes.push(format!("roundabout {}: it needs two or more road ends", j.id));
+            continue;
+        }
+        let c = {
+            let mut s = [0.0; 3];
+            for &(r, e) in &ends {
+                let n = &p.roads[r].nodes;
+                s = v::add(s, if e { n[n.len() - 1].pos } else { n[0].pos });
+            }
+            v::mul(s, 1.0 / ends.len() as f32)
+        };
+        let radius = j.extra.get("radius").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|r| (9.0..80.0).contains(r)).unwrap_or(RING);
+        let wide = ends.iter().map(|&(r, _)| p.roads[r].nodes[0].width).fold(0.0, f32::max).clamp(6.0, 9.0);
+        let at = |a: f32| -> V3 { [c[0] + radius * a.sin(), c[1], c[2] + radius * a.cos()] };
+        // round the middle on its right (left-hand traffic) or its left
+        let way = if p.traffic.side == "left" { -1.0f32 } else { 1.0 };
+        let id = format!("{}_ring", j.id);
+        let first = &p.roads[ends[0].0];
+        let mut ring = Road { id: id.clone(), name: "Roundabout".into(), closed: true, surface: first.surface.clone(), markings: "edge_lines".into(), edge_left: first.edge_left.clone(), edge_right: first.edge_right.clone(),
+            lanes: Lanes { forward: 1, back: 0, speed_kmh: 30.0, ..Default::default() }, traffic: ends.iter().any(|&(r, _)| p.roads[r].traffic), shape_terrain: Some(10.0), extra: first.extra.clone(), ..Default::default() };
+        ring.nodes = (0..12).map(|k| Node { pos: at(way * k as f32 / 12.0 * std::f32::consts::TAU), width: wide, ..Default::default() }).collect();
+        // the roads stop at the ring, looking at its middle
+        for (k, &(r, e)) in ends.iter().enumerate() {
+            let road = &mut p.roads[r];
+            if e { road.nodes.reverse(); }
+            while road.nodes.len() > 2 && v::flat(road.nodes[1].pos, c) < radius + 6.0 {
+                road.nodes.remove(1);
+            }
+            let d = v::sub(road.nodes[1].pos, c);
+            let a = d[0].atan2(d[2]);
+            let q = at(a);
+            road.nodes[0].pos = q;
+            // straight in for the last metres
+            let far = v::flat(road.nodes[1].pos, c);
+            if far > radius + 34.0 {
+                let u = v::norm([d[0], 0.0, d[2]]);
+                let t = 16.0 / (far - radius);
+                let mut n = road.nodes[0].clone();
+                n.pos = v::mad(q, u, 16.0);
+                n.pos[1] = v::lerp(q[1], road.nodes[1].pos[1], t);
+                road.nodes.insert(1, n);
+            }
+            if e { road.nodes.reverse(); }
+            let rid = road.id.clone();
+            p.junctions.push(Junction { id: format!("{}_{k}", j.id), pos: q, ends: vec![(rid, if e { "end".into() } else { "start".into() })], kind: "give_way".into(), ..Default::default() });
+        }
+        p.junctions.retain(|x| x.id != j.id);
+        let room = radius - wide / 2.0 - 1.0;
+        if j.extra.get("island").and_then(|x| x.as_str()) != Some("none") && room > 4.0 {
+            let mut put = |k: usize, a: &str, pos: V3, yaw: f32| {
+                let mut o = Object { id: format!("{}_i{k}", j.id), kind: "prop".into(), pos, yaw, ..Default::default() };
+                o.more.insert("asset".into(), serde_json::json!(a));
+                p.objects.push(o);
+            };
+            put(0, "tree_beech", c, 40.0);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                put(k + 1, if k % 2 == 0 { "garden_bed" } else { "bush" }, [c[0] + room * 0.62 * a.sin(), c[1], c[2] + room * 0.62 * a.cos()], a.to_degrees());
+            }
+        }
+        p.roads.push(ring);
+    }
+    notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_roundabout_is_a_ring_with_its_roads_at_it() {
+        let road = |id: &str, a: V3, b: V3| Road { id: id.into(), markings: "two_lane".into(), nodes: [a, v::lerp3(a, b, 0.5), b].iter().map(|q| Node { pos: *q, width: 7.0, ..Default::default() }).collect(), ..Default::default() };
+        let mut p = Project { roads: vec![road("a", [0.0, 1.0, 120.0], [0.0, 1.0, 0.0]), road("b", [0.0, 1.0, 0.0], [120.0, 1.0, 0.0]), road("c", [-90.0, 1.0, -90.0], [0.0, 1.0, 0.0])], ..Default::default() };
+        p.junctions.push(Junction { id: "j".into(), ends: vec![("a".into(), "end".into()), ("b".into(), "start".into()), ("c".into(), "end".into())], kind: "roundabout".into(), ..Default::default() });
+        assert!(roundabouts(&mut p).is_empty());
+        assert_eq!((p.roads.len(), p.junctions.len()), (4, 3));
+        let rs = roads::build(&p);
+        assert_eq!(rs.joints.len(), 3, "{:?}", rs.notes);
+        assert!(rs.joints.iter().all(|j| j.through.map(|t| rs.roads[t.0].id.as_str()) == Some("j_ring")));
+        // the middle is on the left where one drives on the right
+        let r = &rs.roads[3];
+        let st = r.at(5.0);
+        assert!(v::dot(v::sub([0.0, 1.0, 0.0], st.pos), st.left) > 10.0);
+    }
 }

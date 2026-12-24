@@ -95,25 +95,28 @@ const BLUE: u32 = 0x1b4f9c;
 const YELLOW: u32 = 0xe0b01c;
 
 /// The cells of the sign picture, by name.
-pub const SIGNS: [&str; 16] = ["bend_left", "bend_right", "board_50", "board_100", "board_150", "board_200", "limit_50", "limit_80", "give_way", "stop", "no_entry", "danger", "pit", "parking", "arrow_left", "arrow_right"];
+pub const SIGNS: [&str; 26] = ["bend_left", "bend_right", "board_50", "board_100", "board_150", "board_200", "limit_50", "limit_80", "give_way", "stop", "no_entry", "danger", "pit", "parking", "arrow_left", "arrow_right",
+    "limit_30", "limit_60", "limit_100", "bus", "km", "curve_left", "curve_right", "crossroads", "steep", "priority"];
 
 pub fn cell(name: &str) -> [f32; 4] {
     let i = SIGNS.iter().position(|s| *s == name).unwrap_or(0);
-    let (x, y) = ((i % 4) as f32 * 0.25, (i / 4) as f32 * 0.25);
-    [x + 0.002, y + 0.002, x + 0.248, y + 0.248]
+    let (x, y) = ((i % 4) as f32 * 0.25, (i / 4) as f32 * 0.125);
+    [x + 0.002, y + 0.001, x + 0.248, y + 0.124]
 }
 
 pub fn signs() -> Canvas {
-    let mut c = Canvas::new(2048, 2048, [4.0, 4.0]).fill(|u, v| {
-        let (i, j) = ((u * 4.0).floor() as usize, (v * 4.0).floor() as usize);
-        let p = [(u * 4.0).fract(), (v * 4.0).fract()];
-        let e = 0.004;
+    let mut c = Canvas::new(1024, 2048, [4.0, 8.0]).fill(|u, v| {
+        let (i, j) = ((u * 4.0).floor() as usize, (v * 8.0).floor() as usize);
+        let p = [(u * 4.0).fract(), (v * 8.0).fract()];
+        let e = 0.005;
         let k = j * 4 + i;
         let sq = |m: f32| 1.0 - smooth(0.5 - m - e, 0.5 - m + e, (p[0] - 0.5).abs().max((p[1] - 0.5).abs()));
         let circle = |r: f32| 1.0 - smooth(r - e, r + e, ((p[0] - 0.5).powi(2) + (p[1] - 0.5).powi(2)).sqrt());
         let (mut a, mut col): (f32, C3) = (sq(0.01), rgb(WHITE));
         let ink = |col: &mut C3, c: u32, t: f32| *col = mix(*col, rgb(c), t);
-        match SIGNS[k.min(15)] {
+        // a warning triangle: outline and field
+        let warn = |m: f32| { let y = 0.94 - p[1]; let w = 0.47 * (1.0 - y / 0.86); 1.0 - smooth(-e, e, ((p[0] - 0.5).abs() - w + m * 1.1).max(-y + m * 0.6)) };
+        match SIGNS.get(k).copied().unwrap_or("") {
             n @ ("bend_left" | "bend_right") => {
                 let x = if n == "bend_left" { p[0] } else { 1.0 - p[0] };
                 // three chevrons
@@ -166,6 +169,34 @@ pub fn signs() -> Canvas {
             "parking" => {
                 col = rgb(BLUE);
                 ink(&mut col, WHITE, centred(p, "P", [0.5, 0.5], 0.6, 0.055, e));
+            }
+            "bus" => {
+                a = circle(0.49);
+                col = rgb(0x1c7a3c);
+                ink(&mut col, YELLOW, circle(0.41));
+                ink(&mut col, 0x1c7a3c, centred(p, "H", [0.5, 0.5], 0.42, 0.045, e));
+            }
+            "km" => {
+                col = rgb(BLUE);
+                ink(&mut col, WHITE, centred(p, "KM", [0.5, 0.5], 0.42, 0.045, e));
+            }
+            n @ ("curve_left" | "curve_right" | "crossroads" | "steep") => {
+                a = warn(0.0);
+                col = rgb(RED);
+                ink(&mut col, WHITE, warn(0.10));
+                let x = if n == "curve_right" { 1.0 - p[0] } else { p[0] };
+                let q = [x, p[1]];
+                let d = match n {
+                    "crossroads" => seg(q, [0.5, 0.42], [0.5, 0.82]).min(seg(q, [0.34, 0.66], [0.66, 0.66])),
+                    "steep" => seg(q, [0.27, 0.80], [0.70, 0.80]).min(seg(q, [0.70, 0.80], [0.52, 0.46])).min(seg(q, [0.27, 0.80], [0.52, 0.46]) + 0.012),
+                    _ => seg(q, [0.56, 0.82], [0.56, 0.62]).min(seg(q, [0.56, 0.62], [0.42, 0.48])).min(seg(q, [0.42, 0.48], [0.44, 0.58])).min(seg(q, [0.42, 0.48], [0.52, 0.49])),
+                };
+                ink(&mut col, BLACK, 1.0 - smooth(0.026, 0.026 + e, d));
+            }
+            "priority" => {
+                let o = |r: f32| 1.0 - smooth(r - e, r + e, (p[0] - 0.5).abs() + (p[1] - 0.5).abs());
+                a = o(0.49);
+                ink(&mut col, YELLOW, o(0.34));
             }
             n => {
                 let x = if n == "arrow_left" { p[0] } else { 1.0 - p[0] };

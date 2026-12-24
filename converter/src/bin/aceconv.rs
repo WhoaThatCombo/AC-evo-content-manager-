@@ -59,7 +59,8 @@ const USAGE: &str = "aceconv <command> ...
   map build | check | library | textures    the track editor's projects (`aceconv map` lists them)
   map-traffic <track dir> <out dir> [--both-ways | --one-way] [--left] [--density <n>]
                                             free roam traffic for a track without road data: lanes along
-                                            its AI line -> <out>\\<id>.scene + traffic.roadcache (nothing
+                                            its AI line -> <out>\\<id>.scene + traffic.roadcache + the
+                                            free roam map (nothing
                                             is changed in <track dir>)
   traffic-check <track dir>                 do a track's roads, crossings and traffic.roadcache agree?
   traffic-check --stock [content.kspkg]     our traffic rules against the game's own map
@@ -108,7 +109,10 @@ fn map_traffic(dir: &Path, out: &Path, both: Option<bool>, side: traffic::Side, 
     for (p, b) in &t.files {
         std::fs::write(out.join(p), b)?;
     }
-    std::fs::write(out.join(aceconv::map::places::JSON), aceconv::map::places::json_file(&Default::default(), Some(&t)))?;
+    std::fs::write(out.join(aceconv::map::places::JSON), aceconv::map::places::json_file(&id, &Default::default(), Some(&t)))?;
+    // the free roam map with the track on it
+    let pkg = aceconv::io::kspkg::Pkg::open(&aceconv::io::gamedir::evo_content()).ok();
+    aceconv::map::change::chart_of_lines(dir, out, &id, pkg.as_ref())?;
     println!("-> {}", out.display());
     Ok(())
 }

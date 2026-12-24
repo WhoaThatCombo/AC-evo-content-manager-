@@ -799,6 +799,9 @@ struct Seg {
     b: Station,
     /// the piece ends here: beyond it is outside
     free: (bool, bool),
+    /// that end is near: what lies beyond it is the last length's to tell
+    /// (place, way out of the road)
+    caps: [Option<(V3, V3)>; 2],
 }
 
 /// Finds the roads near a point quickly.
@@ -826,7 +829,9 @@ impl<'a> Index<'a> {
                     if i + 1 == n {
                         b.s = r.length;
                     }
-                    segs.push(Seg { road: ri, a: p.st[i], b, free: (!lp && i == 0, !lp && i + 2 == n) });
+                    let cap = |e: &Station, sg: f32, last: bool| (!lp && !last && v::flat(e.pos, b.pos).min(v::flat(e.pos, p.st[i].pos)) < e.half + 1.0).then(|| (e.pos, v::mul(v::norm([e.fwd[0], 0.0, e.fwd[2]]), sg)));
+                    let caps = [cap(&p.st[0], -1.0, i == 0), cap(&p.st[n - 1], 1.0, i + 2 == n)];
+                    segs.push(Seg { road: ri, a: p.st[i], b, free: (!lp && i == 0, !lp && i + 2 == n), caps });
                 }
             }
         }
@@ -862,6 +867,9 @@ impl<'a> Index<'a> {
         let mut out: Vec<Near> = Vec::new();
         for &k in ss {
             let s = &self.segs[k as usize];
+            if s.caps.iter().flatten().any(|(e, f)| (x - e[0]) * f[0] + (z - e[2]) * f[2] > 0.0) {
+                continue;
+            }
             let (d, t, u) = seg(&s.a, &s.b, x, z);
             let half = v::lerp(s.a.half, s.b.half, t);
             // before the first or past the last station of a piece the road
@@ -925,6 +933,22 @@ mod tests {
 
     fn road(id: &str, pts: &[[f32; 3]], width: f32) -> Road {
         Road { id: id.into(), nodes: pts.iter().map(|p| Node { pos: *p, width, ..Default::default() }).collect(), ..Default::default() }
+    }
+
+    /// Past a road's end its ground begins at once, all across.
+    #[test]
+    fn a_road_ends_where_it_ends() {
+        let p = Project { roads: vec![road("a", &[[0.0, 0.0, -80.0], [10.0, 0.0, 0.0], [-20.0, 0.0, 90.0]], 7.0)], ..Default::default() };
+        let r = build(&p);
+        let ix = Index::new(&r, 30.0);
+        let e = r.roads[0].at(r.roads[0].length);
+        for u in [-3.0f32, -1.0, 0.0, 1.0, 3.0] {
+            for w in [0.1f32, 0.5, 1.5, 3.0] {
+                let q = v::mad(v::mad(e.pos, e.fwd, w), e.left, u);
+                let n = ix.near(q[0], q[2]);
+                assert!((n[0].out - w).abs() < 0.05, "{u} {w}: {}", n[0].out);
+            }
+        }
     }
 
     #[test]

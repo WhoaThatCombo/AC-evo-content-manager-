@@ -1,0 +1,179 @@
+//! No holes to fall into: the game stops with an error when a wheel's middle
+//! has nothing under it (within about a metre of the hub) while its edge
+//! still touches something.
+//!
+//! - [`under`] lays a second, hidden ground a little below every road, so
+//!   the hairline between two road meshes never opens onto nothing. (Beside
+//!   the roads the ground mesh does that: it runs on under them.)
+//! - [`find`] looks for what is left: it drops a fine raster of points on
+//!   the roads, the ground beside them and the places cars start from.
+
+use rayon::prelude::*;
+
+use super::build::surface_index;
+use super::meshout::Buf;
+use super::project::Project;
+use super::roadmesh::surface_of;
+use super::roads::{self, Index};
+use super::terrain::Land;
+use super::v::{self, V3};
+use crate::track::ground::Ground;
+
+/// The hidden ground lies this far under the road.
+const BELOW: f32 = 0.3;
+/// A drop the wheels may meet (the hub is about 0.33 m up and finds the
+/// ground to 0.96 m below it).
+const DROP: f32 = 0.55;
+/// Raster and the reach of a wheel's edge (m).
+const STEP: f32 = 0.21;
+const WHEEL: usize = 2;
+/// This far beside the roads is looked at.
+const BESIDE: f32 = 7.0;
+
+/// The hidden ground: one sheet per road.
+pub fn under(ix: &Index) -> Vec<(String, &'static str, Buf)> {
+    let mut out = Vec::new();
+    for r in &ix.roads.roads {
+        let mut st = r.line.clone();
+        if r.closed {
+            st.push(roads::at(&r.line, false, r.length, 0.0));
+        }
+        for (part, w) in (0..st.len().saturating_sub(1)).collect::<Vec<_>>().chunks(1200).enumerate() {
+            let mut b = Buf::default();
+            for s in &st[w[0]..=w[w.len() - 1] + 1] {
+                let h = (s.half - 0.35).max(0.4);
+                for u in [h, 0.0, -h] {
+                    let mut p = roads::surface(s, u, r.race);
+                    p[1] = ix.near(p[0], p[2]).iter().filter(|n| n.out < 0.0 && (n.y - p[1]).abs() < 1.5).map(|n| n.y).fold(p[1], f32::min) - BELOW;
+                    b.vert(p, [0.0, 1.0, 0.0], [0.0, 0.0]);
+                }
+            }
+            for j in 0..w.len() as u32 {
+                for i in 0..2u32 {
+                    let (a, c) = (j * 3 + i, (j + 1) * 3 + i);
+                    b.tri(a, c, c + 1);
+                    b.tri(a, c + 1, a + 1);
+                }
+            }
+            out.push((format!("under_{}_{part}", crate::track::materials::safe(&r.id)), surface_of(r), b));
+        }
+    }
+    out
+}
+
+/// One line of the raster: what lies under each point.
+fn holes(g: &Ground, wall: usize, w: usize, pts: &[(V3, f32)]) -> Vec<(V3, Option<f32>)> {
+    // rows of `w` points; (height, stands on something cars cannot reach)
+    let y: Vec<Option<(f32, bool)>> = pts.iter().map(|(p, from)| g.below(p[0], *from, p[2]).map(|h| (h.y, h.surface == wall))).collect();
+    let mut bad = Vec::new();
+    for (k, (p, _)) in pts.iter().enumerate() {
+        let (i, j) = (k % w, k / w);
+        let mut top = f32::NEG_INFINITY;
+        for b in j.saturating_sub(WHEEL)..=(j + WHEEL).min(pts.len() / w - 1) {
+            for a in i.saturating_sub(WHEEL)..=(i + WHEEL).min(w - 1) {
+                // (a wheel is round)
+                if a.abs_diff(i).pow(2) + b.abs_diff(j).pow(2) > WHEEL * WHEEL {
+                    continue;
+                }
+                if let Some((h, false)) = y[b * w + a] {
+                    top = top.max(h);
+                }
+            }
+        }
+        // (nothing near: outside the map)
+        if top.is_finite() && y[k].map_or(true, |h| h.0 < top - DROP) {
+            bad.push(([p[0], top, p[2]], y[k].map(|h| top - h.0)));
+        }
+    }
+    bad
+}
+
+/// Holes and ledges in the ground cars drive on: where, one per spot, and
+/// how far down it goes (None = no ground at all).
+/// `g` holds all collision, the hidden ground included.
+pub fn find(p: &Project, land: &Land, g: &Ground) -> Vec<(V3, Option<f32>)> {
+    let ix = land.roads;
+    let wall = surface_index(super::props::WALL) as usize;
+    let mut jobs: Vec<(usize, f32, f32)> = Vec::new();
+    for (ri, r) in ix.roads.roads.iter().enumerate() {
+        let mut s = 0.0;
+        while s < r.length {
+            jobs.push((ri, s, (s + 20.0).min(r.length)));
+            s += 20.0;
+        }
+    }
+    let mut bad: Vec<(V3, Option<f32>)> = jobs.par_iter().flat_map_iter(|&(ri, a, e)| {
+        let r = &ix.roads.roads[ri];
+        let wide = r.at(a).half.max(r.at(e).half) + BESIDE;
+        let w = (2.0 * wide / STEP) as usize + 1;
+        let n = ((e - a) / STEP) as usize + 2;
+        let mut pts = Vec::with_capacity(w * n);
+        for j in 0..n {
+            let st = r.at(a + j as f32 * STEP);
+            for i in 0..w {
+                // (off the lines the meshes are built on)
+                let u = -wide + i as f32 * STEP + 0.0137 * (j % 7) as f32;
+                let q = roads::surface(&st, u.clamp(-st.half, st.half), r.race);
+                let q = v::mad(q, st.left, u - u.clamp(-st.half, st.half));
+                let up = if u.abs() <= st.half { q[1] } else { q[1].max(land.height(q[0], q[2]).min(q[1] + 8.0)) };
+                pts.push((q, up + 0.9));
+            }
+        }
+        holes(g, wall, w, &pts)
+    }).collect();
+    let spots: Vec<V3> = p.objects.iter().filter(|o| matches!(o.kind.as_str(), "freeroam_place" | "pit_spot" | "grid_spot" | "hotlap_start")).flat_map(|o| o.spots()).map(|s| s.0).collect();
+    bad.par_extend(spots.par_iter().flat_map_iter(|c| {
+        let w = (18.0 / STEP) as usize;
+        let pts: Vec<(V3, f32)> = (0..w * w).map(|k| {
+            let (x, z) = (c[0] - 9.0 + (k % w) as f32 * STEP, c[2] - 9.0 + (k / w) as f32 * STEP + 0.0137 * (k % 7) as f32);
+            let y = land.height(x, z);
+            ([x, y, z], y.max(if (y - c[1]).abs() < 3.0 { c[1] } else { y }) + 0.9)
+        }).collect();
+        holes(g, wall, w, &pts)
+    }));
+    let mut one: Vec<(V3, Option<f32>)> = Vec::new();
+    for q in bad {
+        if one.len() < 200 && one.iter().all(|o| v::flat(o.0, q.0) > 3.0) {
+            one.push(q);
+        }
+    }
+    one
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::build;
+    use crate::map::templates;
+
+    /// Every template: no hole beside, under or between its roads.
+    #[test]
+    fn no_template_has_a_hole() {
+        for (t, name, _) in templates::LIST {
+            let d = std::env::temp_dir().join(format!("aceconv_map_gaps_{t}"));
+            let _ = std::fs::remove_dir_all(&d);
+            templates::new(&d, name, t, None).unwrap();
+            let p = Project::read(&d).unwrap();
+            let h = build::holes_of(p).unwrap();
+            let _ = std::fs::remove_dir_all(&d);
+            assert!(h.is_empty(), "{t}: {} holes, first at {:?}", h.len(), &h[..h.len().min(5)]);
+        }
+    }
+
+    #[test]
+    fn a_missing_piece_is_found() {
+        use crate::map::project::{Ground as Painted, Node, Road};
+        use crate::track::ground::Tri;
+        let p = Project { roads: vec![Road { id: "r".into(), nodes: [-60.0f32, 60.0].iter().map(|z| Node { pos: [0.0, 0.5, *z], width: 7.0, ..Default::default() }).collect(), ..Default::default() }], ..Default::default() };
+        let rs = roads::build(&p);
+        let ix = Index::new(&rs, 75.0);
+        let land = Land::new(Painted::flat(300.0, 8.0, 0.0), &ix);
+        let quad = |x0: f32, z0: f32, x1: f32, z1: f32| [Tri { v: [[x0, 0.5, z0], [x0, 0.5, z1], [x1, 0.5, z1]], surface: 0 }, Tri { v: [[x0, 0.5, z0], [x1, 0.5, z1], [x1, 0.5, z0]], surface: 0 }];
+        let mut t: Vec<Tri> = quad(-40.0, -90.0, 40.0, 10.0).into();
+        t.extend(quad(-40.0, 10.5, 40.0, 90.0));
+        let g = Ground::from_triangles(t.clone(), vec![true]);
+        assert!(!find(&p, &land, &g).is_empty());
+        t.extend(quad(-40.0, 9.0, 40.0, 11.0));
+        assert!(find(&p, &land, &Ground::from_triangles(t, vec![true])).is_empty());
+    }
+}

@@ -599,12 +599,12 @@ fn deck(out: &mut Out, r: &BuiltRoad, safe: &str, st: &[Station], land: &Land) {
     let mut i = 0;
     let mut nr = 0;
     while i < st.len() {
-        if high(&st[i]) < 0.8 {
+        if high(&st[i]) < 0.45 {
             i += 1;
             continue;
         }
         let mut j = i;
-        while j + 1 < st.len() && high(&st[j + 1]) >= 0.8 {
+        while j + 1 < st.len() && high(&st[j + 1]) >= 0.45 {
             j += 1;
         }
         let run = &st[i..=j];

@@ -259,6 +259,15 @@ A track editor project (`map.json`, its fields: the editor's plan and `src/map/p
 
 Ours (module headers have the details): the ground is squares halving down to about a metre towards the roads, its colour one picture per 1024 m square on the layered shader's Base map with three patterns laid from above in metres; every road brings a 3.2 m strip of ground along in the same material and the ground mesh dips under it; asphalt is a macro picture x a stone pattern; paint is thin blended strips 6 mm over the road; things are instances of generated meshes.
 
+What the real game taught us about them (2026-12):
+
+- **`cullMode` 0 on a two-sided surface makes it black.** The shaders drop the back of a surface whose variable `cullMode` is 0 while the depth pass, which knows only the render state (f6), has already drawn it. Leaves need f6 = 2 and `cullMode` 2; `doNotInvertNormalOnBackside` 1 keeps the crown's normals on both sides (stock trees: shader Subsurface with exactly that, vertex colour alpha x 505 = how much sky a corner sees). Our leaves are the stock beech's material with our pictures.
+- **A wheel over nothing stops the game** (null surface): when the middle of a wheel has no collision within 0.96 m below the hub while its edge still touches some. So a collision-only sheet lies 0.3 m under every road (`under_*`), the ground mesh runs on under the roads' edges, and `src/map/gaps.rs` rasters every road, its sides and every start place at 0.21 m on each build and in a test over all templates.
+- **Buildings and parking places get level ground** (`src/map/pads.rs`): the ground is brought to a rectangle under them and blended back over 5 to 45 m; a parking place off the road is paved, marked and gets a drive to the road.
+- **Leaf pictures**: 20 to 30 % of a stock tree's leaf card is leaf (beech_8 0.19, birch 0.20, maple 0.26 of the texels), its colour dark (sRGB about 60, 91, 17), about 680 cards in each of three levels, and a crossed picture of the tree from 350 m. Our first cards, 39 % leaf in one lump and only 30 large ones far off, read as solid squares in the game.
+- **Ground pictures** show 1/64 more than their square on every side: in the small levels the far side showed through as a line across the land.
+- **Free roam map** (`src/map/chart.rs`): `<id>.terrainchart` = TerrainChartData {f1 folder of the tiles, f5 {f4 side of a level 0 tile 512 m, f5 its pixels 1024}}, tiles `roads_<level>_<x>_<z>.texture` and `background_...`, x to the right and z down, 512 m x 2^level each, levels 0 to 6. The page (`FreeroamMapManager.load`) asks for `content/tracks/eifel/eifel.terrainchart` whatever the track is, so another map shows the Eifel's roads at its own coordinates, or nothing. The race HUD's map is another thing: the picture `images\trackmaps\<slug>-<slug>.texture` (above).
+
 ### Free roam traffic (`src/map/{traffic, roadcheck}.rs`)
 
 Read off Eifel (`roads.scene` 2,712 roads and 1,903 crossings, `traffic.roadcache` 255 MB), the message descriptors in the exe, and the December 2026 server exe; `aceconv traffic-check --stock` repeats the comparison.

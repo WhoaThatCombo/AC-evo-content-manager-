@@ -48,6 +48,36 @@ pub struct Store {
     pub bytes: usize,
 }
 
+/// Leaves the way the game's own trees are made: its shader and render state
+/// (light through the leaves, both sides, the crown's normals kept, wind),
+/// our picture. Each tree takes one of eight tints.
+fn leaves(t: &Msg, pic: &Pic, tint: C3, rough: f32) -> Msg {
+    let mut m = base_of(t);
+    // the render state too: `base_of` keeps the names only. Without it
+    // (blend mode 1 = cut out by alpha to coverage, both sides, the shadows'
+    // own cut-offs, wind) the game draws every card solid
+    m.fields.extend(t.fields.iter().filter(|f| !matches!(f.num, 1 | 4 | 5)).cloned());
+    for s in ["txDiffuse", "SubsurfaceColorMap"] {
+        slot(&mut m, s, &pic.albedo);
+    }
+    slot(&mut m, "NormalMap", &pic.normal);
+    slot(&mut m, "RoughnessMap", "");
+    var(&mut m, "Basecolor", &[tint[0], tint[1], tint[2], 0.0]);
+    // light through a leaf is yellower and brighter than light off it
+    var(&mut m, "Subsurface_Color", &[1.9, 1.75, 0.8, 0.0]);
+    for (k, x) in [("HasBaseColorMap", 1.0), ("Modulation_BaseColor", 1.0), ("HasSubsurfaceColorMap", 1.0), ("HasNormalMap", !pic.normal.is_empty() as u8 as f32), ("PackedNormal", 0.0),
+        ("HasRoughnessMap", 0.0), ("Modulation_Roughness", 0.0), ("Roughness", rough.max(0.05)), ("cullMode", 2.0), ("doNotInvertNormalOnBackside", 1.0), ("blendMode", 2.0),
+        // the trunk stands still: the leaves only a little less so
+        ("Wind_Intensity", 20.0), ("Pigment_Enable", 1.0)] {
+        var(&mut m, k, &[x]);
+    }
+    const TINTS: [C3; 8] = [[1.0, 1.0, 1.0], [0.88, 0.96, 0.86], [1.08, 1.04, 0.90], [0.94, 0.92, 0.94], [1.14, 1.06, 0.86], [0.82, 0.90, 0.84], [1.02, 1.08, 0.94], [1.10, 0.98, 0.84]];
+    for (k, c) in TINTS.iter().enumerate() {
+        var(&mut m, &format!("Pigment_ColorVar{k}"), &[c[0], c[1], c[2], 0.0]);
+    }
+    m
+}
+
 /// One pattern layer of a ground material: picture and metres per repeat.
 pub type Layer<'a> = Option<(&'a str, f32)>;
 
@@ -130,6 +160,12 @@ impl Store {
         if let Some(p) = self.have.get(name) {
             return p.clone();
         }
+        if look == Look::Leaves {
+            if let Some(t) = &self.tpl.leaves {
+                let m = leaves(t, pic, tint, rough);
+                return self.put(name, m, MatInfo { albedo: [0, 1, 2].map(|k| pic.mean[k] * tint[k]), opaque: false, foliage: true, emissive: false, shader: "Subsurface" });
+            }
+        }
         let mut m = base_of(&self.tpl.default);
         let has = !pic.albedo.is_empty();
         slot(&mut m, "txDiffuse", &pic.albedo);
@@ -163,8 +199,11 @@ impl Store {
             m.set_f32(9, 1.2);
             m.set_f32(10, 0.1);
             m.set_varint(6, 2);
+            // 2, never 0: the shader drops the back of a one-sided surface
+            // while the depth pass has drawn it, and it stays black
+            var(&mut m, "cullMode", &[2.0]);
             // leaves keep the crown's own shading on both sides
-            var(&mut m, "cullMode", &[if look == Look::Leaves { 0.0 } else { 2.0 }]);
+            var(&mut m, "doNotInvertNormalOnBackside", &[(look == Look::Leaves) as u8 as f32]);
             var(&mut m, "blendMode", &[2.0]);
         } else {
             var(&mut m, "blendMode", &[0.0]);
@@ -318,4 +357,30 @@ pub fn mean_of(img: &Image) -> C3 {
     }
     let _ = paint::luma;
     s.map(|x| (x / f64::max(w, 1e-9)) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cut-out picture needs the engine's own switch besides the shader's
+    /// variable (validate::render_state_problems).
+    #[test]
+    fn cut_outs_are_cut_out() {
+        let content = crate::io::gamedir::evo_content();
+        let pkg = crate::io::kspkg::Pkg::open(&content).ok();
+        let mut s = Store::new("t", Path::new("."), pkg.as_ref());
+        let p = Pic { albedo: "a".into(), mean: [0.2; 3], ..Default::default() };
+        for (n, l) in [("solid", Look::Solid), ("cut", Look::Cut), ("leaves", Look::Leaves)] {
+            s.thing(n, &p, [1.0; 3], 0.8, 0.0, l);
+        }
+        for (n, m) in &s.mats {
+            assert_eq!(crate::validate::render_state_problem(m), None, "{n}");
+            assert_eq!((m.varint(2).unwrap_or(0), m.varint(6).unwrap_or(0)), if n == "solid" { (0, 0) } else { (1, 2) }, "{n}");
+        }
+        if pkg.is_some() {
+            let m = &s.mats.last().unwrap().1;
+            assert_eq!((m.str(1).as_deref(), m.varint(102), m.varint(14)), (Some("Subsurface"), Some(1), Some(1)));
+        }
+    }
 }

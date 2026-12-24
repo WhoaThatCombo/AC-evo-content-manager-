@@ -17,7 +17,7 @@ pub enum Look {
 /// (material, picture, tint, roughness (0 = the picture's own), metal, look)
 pub type Def = (&'static str, &'static str, u32, f32, f32, Look);
 
-pub const DEFS: [Def; 53] = [
+pub const DEFS: [Def; 67] = [
     ("concrete", "concrete", 0xffffff, 0.0, 0.0, Look::Solid),
     ("concrete_dark", "concrete", 0xb0b0b0, 0.0, 0.0, Look::Solid),
     ("steel", "metal_plain", 0xf2f4f6, 0.0, 0.55, Look::Solid),
@@ -42,6 +42,14 @@ pub const DEFS: [Def; 53] = [
     ("facade_white", "facade", 0xffffff, 0.0, 0.0, Look::Solid),
     ("facade_cream", "facade", 0xf6ead0, 0.0, 0.0, Look::Solid),
     ("facade_ochre", "facade", 0xe6c088, 0.0, 0.0, Look::Solid),
+    ("plaster_rose", "plaster", 0xdca48e, 0.0, 0.0, Look::Solid),
+    ("plaster_grey", "plaster", 0xc6ccd0, 0.0, 0.0, Look::Solid),
+    ("plaster_green", "plaster", 0xc3ccae, 0.0, 0.0, Look::Solid),
+    ("facade_rose", "facade", 0xdca48e, 0.0, 0.0, Look::Solid),
+    ("facade_grey", "facade", 0xc6ccd0, 0.0, 0.0, Look::Solid),
+    ("facade_green", "facade", 0xc3ccae, 0.0, 0.0, Look::Solid),
+    ("roof_brown", "roof_tiles", 0xb49684, 0.0, 0.0, Look::Solid),
+    ("sheet_green", "metal_sheet", 0x88ab9c, 0.0, 0.0, Look::Solid),
     ("tarp_white", "plaster", 0xffffff, 0.7, 0.0, Look::Cut),
     ("tarp_red", "plaster", 0xc84038, 0.7, 0.0, Look::Cut),
     ("brick", "brick", 0xffffff, 0.0, 0.0, Look::Solid),
@@ -59,16 +67,22 @@ pub const DEFS: [Def; 53] = [
     ("signs_back", "signs", 0x8a8d90, 0.5, 0.0, Look::Cut),
     ("boards", "boards", 0xffffff, 0.5, 0.0, Look::Solid),
     ("fence", "chain_link", 0xffffff, 0.5, 0.0, Look::Cut),
-    ("bark", "bark", 0xffffff, 0.95, 0.0, Look::Solid),
+    ("bark", "bark", 0xe6d2ba, 0.95, 0.0, Look::Solid),
     ("leaves_broad", "leaves_broad", 0xffffff, 0.75, 0.0, Look::Leaves),
     ("leaves_oak", "leaves_oak", 0xffffff, 0.75, 0.0, Look::Leaves),
     ("leaves_needle", "leaves_needle", 0xffffff, 0.8, 0.0, Look::Leaves),
     ("leaves_bush", "leaves_bush", 0xffffff, 0.75, 0.0, Look::Leaves),
+    ("far_tree_oak", "far_tree_oak", 0xffffff, 0.8, 0.0, Look::Leaves),
+    ("far_tree_beech", "far_tree_beech", 0xffffff, 0.8, 0.0, Look::Leaves),
+    ("far_tree_poplar", "far_tree_poplar", 0xffffff, 0.8, 0.0, Look::Leaves),
+    ("far_tree_small", "far_tree_small", 0xffffff, 0.8, 0.0, Look::Leaves),
+    ("far_tree_pine", "far_tree_pine", 0xffffff, 0.8, 0.0, Look::Leaves),
+    ("far_tree_spruce", "far_tree_spruce", 0xffffff, 0.8, 0.0, Look::Leaves),
     ("glow_white", "metal_plain", 0xfff8ec, 0.5, 0.0, Look::Glow(2.0)),
     ("glow_warm", "metal_plain", 0xffd8a0, 0.5, 0.0, Look::Glow(3.0)),
     ("glow_red", "metal_plain", 0xff3020, 0.5, 0.0, Look::Glow(1.5)),
     ("asset_colour", "metal_plain", 0xffffff, 0.6, 0.0, Look::Solid),
-    ("ground_soil", "det_soil", 0xffffff, 0.95, 0.0, Look::Solid),
+    ("ground_soil", "det_soil", 0x9a7c5c, 0.95, 0.0, Look::Solid),
     ("cobbles", "road_cobbles", 0xffffff, 0.0, 0.0, Look::Solid),
     ("road_concrete", "road_concrete", 0xffffff, 0.0, 0.0, Look::Solid),
 ];

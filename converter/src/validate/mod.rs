@@ -1034,6 +1034,15 @@ pub fn track(dir: &Path, id: &str, game: &Game) -> Result<Report> {
     }
     check_dynamic_track(&files, &prefix, id, &mut r);
     check_albedo(dir, &files, game, &mut r);
+    let mut state: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (k, b) in files.iter().filter(|(k, _)| k.to_lowercase().ends_with(".material")) {
+        if let Some(p) = Msg::parse(b).ok().and_then(|m| render_state_problem(&m)) {
+            state.entry(p).or_default().push(k.rsplit('\\').next().unwrap_or("").to_string());
+        }
+    }
+    for (p, l) in state {
+        r.err(format!("{} material(s): {p}: {}", l.len(), l.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+    }
     check_ai_splines(&files, &prefix, &mut r);
     // lighting invariants of the static meshes + entity boxes
     let mut b2b: Vec<(usize, String)> = Vec::new();
@@ -1112,6 +1121,28 @@ fn check_albedo(dir: &Path, files: &BTreeMap<String, Vec<u8>>, game: &Game, r: &
     if !lost.is_empty() {
         r.err(format!("{} DynamicTrack material(s) with track textures in slots that shader never samples (Base_BaseColorMap / txDiffuse / layers / SpatMap; the road texture and its painted lines are lost): {}", lost.len(), lost.join(", ")));
     }
+}
+
+/// Does a material's render state (what the engine and its depth pass go by)
+/// say the same as the shader's variables of the same names? Every stock
+/// track material does (over 370 cut-out ones read): variable `blendMode` 2
+/// or 4 comes with f2 = 1 or 4, variable `cullMode` equals f6. With f2
+/// missing the game draws leaves as solid cards; with `cullMode` 0 against
+/// f6 = 2 the backs stay black (both seen in the game).
+pub fn render_state_problem(m: &Msg) -> Option<&'static str> {
+    use crate::io::material::get_prop;
+    // (one that inherits may leave either to its parent)
+    if m.str(20).is_some() {
+        return None;
+    }
+    let var = |n: &str| get_prop(m, n, 1).map(|v| v[0]);
+    if var("blendMode").map_or(false, |v| v == 2.0 || v == 4.0) && !matches!(m.varint(2), Some(1 | 4)) {
+        return Some("cut-out picture without the cut-out render state: drawn solid");
+    }
+    if var("cullMode") == Some(0.0) && m.varint(6) == Some(2) {
+        return Some("both sides are drawn but the shader drops one: it stays black");
+    }
+    None
 }
 
 /// The road colour checks of [`check_albedo`] on the written materials,

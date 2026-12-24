@@ -162,6 +162,6 @@ fn main() -> anyhow::Result<()> {
     let ours = |n: &str| [traffic::PREFIX, places::PREFIX, people::CONTAINER, people::CAR_CONTAINER].iter().any(|p| n.starts_with(p));
     std::fs::write(out.join(format!("{id}.scene")), traffic::put_in_scene(&std::fs::read(dir.join(format!("{id}.scene")))?, &main, &ours)?)?;
     std::fs::write(out.join(traffic::CACHE), &t.files[0].1)?;
-    std::fs::write(out.join(places::JSON), places::json_file(&pl, Some(&t)))?;
+    std::fs::write(out.join(places::JSON), places::json_file(&id, &pl, Some(&t)))?;
     Ok(())
 }

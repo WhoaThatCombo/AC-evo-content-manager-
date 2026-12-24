@@ -19,7 +19,7 @@ use super::roadmesh::{self, LineColour, Skin};
 use super::roads::{self, Index, Paving};
 use super::terrain::{self, Land};
 use super::v::{self, V3};
-use super::{auto, cameras, cover, lines, preview, roam, starts};
+use super::{auto, cameras, chart, cover, fields, gaps, lines, pads, preview, roadside, roam, starts};
 use crate::io::kspkg::Pkg;
 use crate::io::pb::{Msg, Val};
 use crate::track::ai::{self, Line};
@@ -130,6 +130,47 @@ pub fn free_name(want: &str, id: &str, pkg: Option<&Pkg>) -> String {
     n
 }
 
+/// The ground with its level places, the things on it moved along.
+fn levelled<'a>(p: &mut Project, painted: Painted, ix: &'a Index<'a>, report: &mut Vec<String>) -> Land<'a> {
+    let mut land = Land::new(painted, ix);
+    let level = pads::find(p, &land);
+    if !level.is_empty() {
+        report.push(format!("level ground under {} building(s) and place(s)", level.iter().filter(|q| q.rise == 0.0).count()));
+        let was = Land::new(land.ground.clone(), ix);
+        land.pads = pads::Pads::new(level);
+        pads::shift(p, &|x, z| was.height(x, z), &|x, z| land.height(x, z));
+    }
+    land.fields = fields::read(p);
+    land
+}
+
+/// What cars drive on, as triangles.
+fn drive_on<'a>(meshes: impl Iterator<Item = (&'a Buf, &'a str)>) -> Vec<Tri> {
+    let mut tris: Vec<Tri> = Vec::new();
+    for (b, s) in meshes {
+        let k = surface_index(s);
+        tris.extend(b.idx.chunks_exact(3).map(|t| Tri { v: [0, 1, 2].map(|i| b.pos[t[i] as usize]), surface: k }));
+    }
+    tris
+}
+
+/// The holes in the ground of a map (gaps.rs), without building it.
+pub fn holes_of(mut p: Project) -> Result<Vec<(V3, Option<f32>)>> {
+    auto::pits(&mut p);
+    auto::roundabouts(&mut p);
+    let rs = roads::build(&p);
+    let painted = match &p.terrain {
+        Some(t) => Painted::read(&p.dir, t)?,
+        None => around(&rs),
+    };
+    let ix = Index::new(&rs, 75.0);
+    let land = levelled(&mut p, painted, &ix, &mut Vec::new());
+    let (ground, parts, under) = (terrain::mesh(&land), roadmesh::build(&rs, &land), gaps::under(&ix));
+    let all = ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(under.iter().map(|u| (&u.2, u.1)));
+    let g = Ground::from_triangles(drive_on(all), kinds().iter().map(|k| k.track()).collect());
+    Ok(gaps::find(&p, &land, &g))
+}
+
 struct Mesh {
     name: String,
     material: String,
@@ -157,7 +198,7 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     if let Some(n) = auto::pits(&mut p) {
         notes.push(n);
     }
-    let p = p;
+    notes.extend(auto::roundabouts(&mut p));
     // ---- roads and ground
     progress(0.03, "Laying the roads");
     let rs = roads::build(&p);
@@ -167,20 +208,21 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
         None => around(&rs),
     };
     let ix = Index::new(&rs, 75.0);
-    let land = Land::new(painted, &ix);
+    let land = levelled(&mut p, painted, &ix, &mut report);
+    let p = p;
     progress(0.06, "Shaping the ground");
     let ground = terrain::mesh(&land);
     let parts = roadmesh::build(&rs, &land);
     let ks = kinds();
     let flags: Vec<bool> = ks.iter().map(|k| k.track()).collect();
-    let mut tris: Vec<Tri> = Vec::new();
-    let mut add = |b: &Buf, s: &str| {
-        let k = surface_index(s);
-        tris.extend(b.idx.chunks_exact(3).map(|t| Tri { v: [0, 1, 2].map(|i| b.pos[t[i] as usize]), surface: k }));
-    };
-    ground.iter().for_each(|c| add(&c.buf, c.surface));
-    parts.iter().for_each(|c| if let Some(s) = c.surface { add(&c.buf, s) });
-    let g = Ground::from_triangles(tris, flags.clone());
+    let mut tris = drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))));
+    let g = Ground::from_triangles(tris.clone(), flags.clone());
+    let under = gaps::under(&ix);
+    tris.extend(drive_on(under.iter().map(|u| (&u.2, u.1))));
+    for (h, d) in gaps::find(&p, &land, &Ground::from_triangles(tris, flags.clone())).iter().take(5) {
+        let what = d.map_or("a hole in the ground".to_string(), |d| format!("a step of {d:.1} m"));
+        notes.push(format!("{what} at {:.0}, {:.0}, {:.0}: a car driving over it can stop the game", h[0], h[1], h[2]));
+    }
     report.push(format!("ground {} x {} m, {} meshes; {} road(s), {:.1} km, {} junction(s); {} triangles to drive on", land.ground.hi()[0] - land.ground.x0, land.ground.hi()[1] - land.ground.z0,
         ground.len(), rs.roads.len(), rs.roads.iter().map(|r| r.length).sum::<f32>() / 1000.0, rs.joints.len(), g.triangle_count()));
 
@@ -208,7 +250,22 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
         play.zones = zones;
         play.ideal = Some(ideal);
     } else {
-        notes.push("no road for a racing line: free driving only, no AI and no lap times".into());
+        // the game wants a line and the track's limits all the same: a round
+        // one past the place cars start from, the way they look
+        let (at, yaw) = ["grid_spot", "pit_spot", "freeroam_place"].iter().find_map(|k| p.ordered(k).first().map(|o| o.spots()[0])).unwrap_or(([0.0; 3], 0.0));
+        let hi = land.ground.hi();
+        let r = 60.0f32.min((hi[0] - land.ground.x0).min(hi[1] - land.ground.z0) * 0.2);
+        let c = v::mad(at, v::left_of(v::heading(yaw)), r);
+        let first = (at[0] - c[0]).atan2(at[2] - c[2]);
+        let ring: Vec<V3> = (0..96).map(|k| {
+            let a = first + k as f32 / 96.0 * std::f32::consts::TAU;
+            let (x, z) = ((c[0] + r * a.sin()).clamp(land.ground.x0 + 3.0, hi[0] - 3.0), (c[2] + r * a.cos()).clamp(land.ground.z0 + 3.0, hi[1] - 3.0));
+            [x, land.height(x, z), z]
+        }).collect();
+        let line = ai::build(&ring, true, ai::IDEAL_STEP, &g, &ks, false, None);
+        play.cps = ai::control_points(&line);
+        play.ideal = Some(line);
+        notes.push("no road for a racing line: free driving only, no lap times (the game gets a small round line as a stand-in)".into());
     }
     let sp = starts::make(&p, path.as_ref(), &rs, &g);
     notes.extend(sp.notes.iter().cloned());
@@ -218,10 +275,27 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     progress(0.13, "Putting the things in place");
     let mut store = Store::new(&id, &out, pkg);
     let mut shapes = Shapes::new(&p.dir);
-    let clear = |x: f32, z: f32| ix.near(x, z).iter().map(|n| n.out).fold(1e6f32, f32::min);
+    let clear = |x: f32, z: f32| ix.near(x, z).iter().map(|n| n.out).fold(land.pads.out(x, z), f32::min);
     let mut puts = props::collect(&p, &mut shapes, &mut store, &g, &clear);
     for (steel, l) in roadmesh::rails(&rs, &land) {
         props::row(&mut puts, if steel { "armco" } else { "concrete_wall" }, &l, None, Some(true), &mut shapes, &mut store, &g);
+    }
+
+    let n = roadside::add(&p, &rs, &land, &mut puts, &mut shapes, &mut store, &g);
+    if n > 0 {
+        report.push(format!("{n} rails, posts and signs along the country roads"));
+    }
+    let wires = roadside::wires(&puts);
+    let sea = p.extra.get("sea_level").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|x| x.is_finite());
+    for (q, k) in terrain::Far::new(&land, sea).trees() {
+        let id = if k < 0.42 { "tree_beech" } else if k < 0.55 { "tree_oak" } else if k < 0.68 { "tree_pine" } else { "tree_spruce" };
+        if shapes.get(id, &mut store).is_some() {
+            let mut t = Put::new(id, q, (k * 9973.0) % 360.0);
+            let s = 0.8 + 0.5 * (k * 611.0).fract();
+            t.scale = [s, s * 1.05, s];
+            (t.solid, t.far) = (false, true);
+            puts.push(t);
+        }
     }
 
     // ---- materials of the ground and the roads
@@ -262,7 +336,10 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
         start_paint(&mut b, q, &rs, &sp);
         meshes.push(Mesh { name: "paint_start".into(), material: skins.entry(Skin::Line(LineColour::White)).or_insert_with(|| skin(&Skin::Line(LineColour::White), &mut store)).clone(), surface: None, buf: b, cast: false, lod: false });
     }
-    let sea = p.extra.get("sea_level").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|x| x.is_finite());
+    let bays = pads::bays(&p, &land, &|x, z| g.below(x, land.height(x, z) + 1.5, z).map(|h| h.y));
+    if !bays.is_empty() {
+        meshes.push(Mesh { name: "paint_bays".into(), material: skins.entry(Skin::Line(LineColour::White)).or_insert_with(|| skin(&Skin::Line(LineColour::White), &mut store)).clone(), surface: None, buf: bays, cast: false, lod: false });
+    }
     if let Some(y) = sea {
         let pic = store.own_picture("water");
         let m = store.thing("water", &pic, [1.0; 3], 0.06, 0.0, super::mats::Look::Solid);
@@ -306,6 +383,23 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
                 refs.push(MeshRef { file: out.join("static_mesh").join(format!("{name}.mesh")), lo, hi, drawn: true, ground: m.surface.is_some(), drivable: m.surface.map_or(false, |s| flags[surface_index(s) as usize]) });
             }
         }
+    }
+    let dark = store.own("paint_black");
+    for (k, buf) in wires.into_iter().enumerate() {
+        let name = format!("wires_{k}");
+        if let Some((bytes, lo, hi)) = meshout::encode(&name, &[Level { from: 0.0, parts: vec![(dark.clone(), buf)] }], Flags { cast: false, until: 450.0, ..Default::default() }) {
+            std::fs::write(out.join("static_mesh").join(format!("{name}.mesh")), bytes)?;
+            b.add(None, meshout::smesh(&name, &format!("content\\tracks\\{id}\\static_mesh\\{name}.mesh"), lo, hi, None, false));
+        }
+    }
+    for (name, s, buf) in under {
+        // (never seen: collision only)
+        let l = [Level { from: 0.0, parts: vec![(crate::track::meshes::COLLIDER_MATERIAL.to_string(), buf)] }];
+        let Some((bytes, lo, hi)) = meshout::encode(&name, &l, Flags { collider: true, ..Default::default() }) else { continue };
+        std::fs::create_dir_all(out.join("static_mesh").join("physics"))?;
+        std::fs::write(out.join("static_mesh").join("physics").join(format!("{name}.mesh")), bytes)?;
+        b.add(Some(&lstem), meshout::smesh(&name, &format!("content\\tracks\\{id}\\static_mesh\\physics\\{name}.mesh"), lo, hi, Some(s), true));
+        used.insert(s);
     }
     let things = props::write(&puts, &shapes, &store, &mut b, &[lstem.clone()])?;
     notes.extend(shapes.notes.iter().cloned());
@@ -437,6 +531,10 @@ fn fresh(mut p: Project, out_root: &Path, pkg: Option<&Pkg>, progress: Progress)
     std::fs::create_dir_all(out.join("ui"))?;
     let img = picture(&all, &store, &land, &rs, path.as_ref(), &puts, &shapes)?;
     super::cli::png(&out.join("ui").join("preview.png"), &img)?;
+    let ways: Vec<chart::Way> = rs.roads.iter().map(|r| chart::way(&r.line.iter().map(|s| s.pos).collect::<Vec<_>>(), r.line.iter().map(|s| s.half).sum::<f32>() / r.line.len().max(1) as f32, r.closed)).collect();
+    let gh = land.ground.hi();
+    let n = chart::write(&out, &id, &ways, ([land.ground.x0, land.ground.z0], [gh[0], gh[1]]), &|x, z| terrain::seen(&land, x, z), pkg)?;
+    report.push(format!("free roam map: {n} tiles"));
     let mut ui_notes = Vec::new();
     // without a racing line the map pictures show the first road
     let shown: Vec<V3> = if centre.is_empty() { rs.roads.iter().max_by(|a, b| a.length.total_cmp(&b.length)).map(|r| r.line.iter().map(|s| s.pos).collect()).unwrap_or_default() } else { centre.clone() };
@@ -467,6 +565,7 @@ pub fn map_fields(j: &mut serde_json::Value, p: &Project, free_roam: bool) {
     j["author"] = serde_json::json!(p.author);
     j["description"] = serde_json::json!(p.description);
     j["freeroam"] = serde_json::json!(free_roam);
+    j["terrainchart"] = serde_json::json!(super::chart::name(j["track_id"].as_str().unwrap_or_default()));
 }
 
 pub fn layout_name(p: &Project) -> String {
@@ -604,7 +703,9 @@ fn extent(rs: &roads::Roads, ideal: Option<&Line>, land: &Land) -> ([f32; 2], [f
         lo = [lo[0].min(p[0]), lo[1].min(p[2])];
         hi = [hi[0].max(p[0]), hi[1].max(p[2])];
     }
-    if lo[0].is_finite() { (lo, hi) } else { ([land.ground.x0, land.ground.z0], land.ground.hi()) }
+    // (room round the line: the map's picture ends at this frame)
+    let m = 0.035 * (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    if lo[0].is_finite() { ([lo[0] - m, lo[1] - m], [hi[0] + m, hi[1] + m]) } else { ([land.ground.x0, land.ground.z0], land.ground.hi()) }
 }
 
 fn road_box(rs: &roads::Roads, land: &Land) -> ([f32; 2], [f32; 2]) {

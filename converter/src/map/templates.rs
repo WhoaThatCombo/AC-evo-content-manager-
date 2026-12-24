@@ -6,7 +6,9 @@ use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::path::Path;
 
+use super::planting::{Planter, Street};
 use super::project::{Base, Ground, Junction, Lanes, Layout, Node, Object, Place, Project, Road, TerrainDef};
+use super::roads;
 use super::v::{self, fbm, smooth, V3};
 
 /// (id, name, what it is)
@@ -110,35 +112,67 @@ fn start(template: &str) -> Result<Make> {
             for (i, side) in [(3usize, "gravel"), (5, "grass"), (10, "gravel"), (13, "grass")] {
                 r.nodes[i].right = Some(json!(side));
             }
-            for k in 0..3 {
-                m.prop("grandstand", -120.0 + 28.0 * k as f32, -334.0, 0.0);
+            let woods: Vec<Vec<[f32; 2]>> = vec![vec![[-690.0, 330.0], [-300.0, 340.0], [100.0, 410.0], [690.0, 400.0], [690.0, 690.0], [-690.0, 690.0]], vec![[450.0, -690.0], [690.0, -690.0], [690.0, 380.0], [470.0, 380.0]],
+                vec![[-690.0, -690.0], [-500.0, -690.0], [-490.0, 320.0], [-690.0, 320.0]], vec![[-140.0, 20.0], [90.0, 60.0], [60.0, 170.0], [-40.0, 110.0], [-150.0, 140.0]]];
+            {
+                let mut q = Planter::new(&mut m.p, &mut m.g, 7);
+                for k in 0..3 {
+                    q.building("grandstand", -120.0 + 28.0 * k as f32, -334.0, 0.0, json!({}));
+                }
+                q.prop("start_gantry", 30.0, -304.0, -90.0);
+                for (a, x) in [("board_200", 50.0f32), ("board_150", 100.0), ("board_100", 150.0), ("board_50", 200.0)] {
+                    q.prop(a, x, -314.0, -90.0);
+                }
+                q.row("catch_fence", &[[-30.0, -318.0], [-150.0, -318.0]], None);
+                q.row("armco", &[[200.0, -318.0], [-30.0, -318.0]], None);
+                q.row("armco", &[[-160.0, -318.0], [-280.0, -318.0]], None);
+                q.row("tyre_wall", &[[396.0, -240.0], [352.0, -296.0], [300.0, -322.0]], None);
+                q.row("tyre_wall", &[[330.0, 300.0], [344.0, 250.0], [318.0, 196.0]], None);
+                q.row("banner", &[[50.0, -317.0], [-6.0, -317.0]], None);
+                q.row("fence", &[[-470.0, -330.0], [-470.0, 330.0], [380.0, 420.0], [470.0, 200.0], [470.0, -330.0]], None);
+                for (x, z, a) in [(226.0f32, -322.0f32, 0.0f32), (396.0, -120.0, -90.0), (178.0, 172.0, -130.0), (-430.0, 170.0, 90.0), (-268.0, -60.0, -60.0)] {
+                    q.prop("marshal_post", x, z, a);
+                    q.put("person", x + 2.2, z + 2.0, a, json!({"pose": "marshal"}));
+                }
+                for (a, x, z, y) in [("billboard_1", 352.0f32, -330.0f32, -40.0f32), ("billboard_3", 118.0, 90.0, 200.0), ("billboard_7", -200.0, 330.0, 180.0)] {
+                    q.prop(a, x, z, y);
+                }
+                for x in [-250.0f32, -170.0, -90.0, -10.0, 70.0] {
+                    q.prop("floodlight", x, -345.0, 0.0);
+                }
+                // the paddock inside the straight
+                for j in 0..q.g.nz {
+                    for i in 0..q.g.nx {
+                        let (x, z) = (q.g.x0 + i as f32 * q.g.cell, q.g.z0 + j as f32 * q.g.cell);
+                        if (-190.0..=-30.0).contains(&x) && (-230.0..=-178.0).contains(&z) {
+                            let k = j * q.g.nx + i;
+                            q.g.paint[k] = 6;
+                        }
+                    }
+                }
+                q.building("warehouse", -170.0, -205.0, 90.0, json!({"ground": "asphalt"}));
+                for k in 0..4 {
+                    q.prop("tent", -110.0 + 9.0 * k as f32, -205.0, 0.0);
+                    q.put("parked_car", -109.0 + 9.0 * k as f32, -196.0, 20.0 * k as f32, json!({"model": (["golf", "bmw_e30", "van", "truck"][k])}));
+                }
+                q.put("freeroam_place", -80.0, -188.0, 180.0, json!({"name": "Paddock", "type": "parking", "spots": [[-86.0, q.g.height(-86.0, -188.0), -188.0, 180.0], [-82.8, q.g.height(-83.0, -188.0), -188.0, 180.0], [-79.6, q.g.height(-80.0, -188.0), -188.0, 180.0], [-76.4, q.g.height(-76.0, -188.0), -188.0, 180.0]]}));
+                q.keep(-100.0, -198.0, 0.0, 130.0, 44.0);
+                // people by the stands
+                let c: Vec<V3> = [[-140.0f32, -327.0f32], [-40.0, -327.0], [-40.0, -320.5], [-140.0, -320.5]].iter().map(|p| [p[0], q.g.height(p[0], p[1]), p[1]]).collect();
+                q.put("crowd", -90.0, -324.0, 0.0, json!({"points": c, "per_100m2": 14.0, "seed": 4, "pose": "stand", "look": [-90.0, 0.0, -304.0]}));
+                // a farm in the infield, fields round the track
+                q.building("house_c", 20.0, 100.0, 200.0, json!({}));
+                q.building("barn", -20.0, 210.0, 100.0, json!({}));
+                q.farmland(&[[-480.0, -680.0], [440.0, -680.0], [440.0, -350.0], [-480.0, -350.0]], 8.0, (110.0, 80.0), &woods);
+                q.farmland(&[[-290.0, -170.0], [300.0, -170.0], [180.0, -60.0], [90.0, 20.0], [-290.0, 30.0]], 25.0, (90.0, 60.0), &woods);
             }
-            m.prop("start_gantry", 30.0, -304.0, -90.0);
-            m.row("armco", &[[200.0, -318.0], [-280.0, -318.0]], None);
-            m.row("tyre_wall", &[[396.0, -240.0], [352.0, -296.0], [300.0, -322.0]], None);
+            m.wood(&woods[3], 0.7, &["tree_oak", "tree_beech", "tree_small", "bush_big"]);
             m.wood(&[[-690.0, 330.0], [-300.0, 340.0], [100.0, 410.0], [690.0, 400.0], [690.0, 690.0], [-690.0, 690.0]], 0.5, &["tree_oak", "tree_beech", "tree_spruce", "bush"]);
             m.wood(&[[450.0, -690.0], [690.0, -690.0], [690.0, 380.0], [470.0, 380.0]], 0.5, &["tree_spruce", "tree_pine", "tree_beech", "bush"]);
             m.wood(&[[-690.0, -690.0], [-500.0, -690.0], [-490.0, 320.0], [-690.0, 320.0]], 0.5, &["tree_beech", "tree_oak", "bush_big"]);
             m
         }
-        "touge" => {
-            let up = |x: f32, z: f32| 150.0 * (-((x + 40.0 + 60.0 * (z / 260.0).sin()) / 330.0).powi(2)).exp() * (0.35 + 0.65 * smooth(-500.0, 250.0, z)) + 24.0 * fbm(x / 260.0, z / 260.0, 5, 21) + 5.0 * fbm(x / 60.0, z / 60.0, 3, 31);
-            let mut m = mk(ground(209, 8.0, |x, z| (up(x, z), if fbm(x / 90.0, z / 90.0, 4, 78) > 0.0 { 8 } else { 0 })), place("JP", 36.5, 138.7), "uphill", false, Some("pass"));
-            let l = [[560.0, -640.0], [500.0, -560.0], [470.0, -460.0], [505.0, -360.0], [450.0, -285.0], [350.0, -300.0], [268.0, -262.0], [300.0, -182.0], [395.0, -150.0], [440.0, -80.0], [380.0, -22.0], [270.0, -48.0], [178.0, -20.0],
-                [205.0, 62.0], [300.0, 92.0], [352.0, 160.0], [290.0, 222.0], [185.0, 200.0], [95.0, 226.0], [110.0, 312.0], [200.0, 352.0], [235.0, 432.0], [165.0, 498.0], [60.0, 470.0], [-40.0, 500.0], [-130.0, 590.0]];
-            let r = m.road("pass", "Pass road", "two_lane", &l, 7.0, false, 5);
-            r.surface = "old_asphalt".into();
-            r.edge_left = "gravel".into();
-            r.edge_right = "gravel".into();
-            for i in (3..24).step_by(2) {
-                r.nodes[i].right = Some(json!("barrier"));
-                r.nodes[i + 1].right = Some(json!("gravel"));
-            }
-            m.wood(&[[-780.0, -780.0], [150.0, -700.0], [180.0, -300.0], [120.0, 100.0], [60.0, 440.0], [-200.0, 480.0], [-780.0, 780.0]], 0.5, &["tree_spruce", "tree_pine", "bush_big", "rock_big"]);
-            m.wood(&[[540.0, -300.0], [780.0, -300.0], [780.0, 780.0], [300.0, 780.0], [270.0, 500.0], [420.0, 200.0]], 0.5, &["tree_spruce", "tree_beech", "tree_pine", "bush"]);
-            m.put("freeroam_place", 560.0, -640.0, -30.0, json!({"name": "Foot of the pass", "type": "parking"}));
-            m
-        }
+        "touge" => touge(mk),
         "drift_lot" => {
             let lot = |x: f32, z: f32| x.abs() < 130.0 && z.abs() < 90.0;
             let mut m = mk(ground(161, 4.0, |x, z| {
@@ -156,7 +190,42 @@ fn start(template: &str) -> Result<Make> {
                 m.prop("floodlight", x, 98.0, 180.0);
                 m.prop("floodlight", x, -98.0, 0.0);
             }
-            m.prop("bleachers", 0.0, 104.0, 180.0);
+            {
+                let mut q = Planter::new(&mut m.p, &mut m.g, 3);
+                for x in [-24.0f32, 0.0, 24.0] {
+                    q.building("bleachers", x, 105.0, 180.0, json!({}));
+                }
+                let c: Vec<V3> = [[-34.0f32, 95.5f32], [34.0, 95.5], [34.0, 99.0], [-34.0, 99.0]].iter().map(|p| [p[0], q.g.height(p[0], p[1]), p[1]]).collect();
+                q.put("crowd", 0.0, 97.0, 180.0, json!({"points": c, "per_100m2": 22.0, "seed": 2, "pose": "stand", "look": [0.0, 0.0, 0.0]}));
+                // walls to drift along, tyres at the ends
+                q.row("concrete_wall", &[[-20.0, 52.0], [28.0, 52.0]], None);
+                q.row("tyre_wall", &[[34.0, 50.0], [34.0, 40.0]], None);
+                q.row("concrete_wall", &[[20.0, -52.0], [-34.0, -48.0]], None);
+                for (x, z) in [(-100.0f32, 30.0f32), (-104.0, 10.0), (-100.0, -10.0), (100.0, 30.0), (104.0, 10.0), (100.0, -10.0), (0.0, 26.0), (0.0, -26.0)] {
+                    q.prop("cone", x, z, 0.0);
+                }
+                // the teams
+                for k in 0..6 {
+                    let x = -40.0 + 16.0 * k as f32;
+                    q.prop("tent", x, -84.0, 0.0);
+                    q.put("parked_car", x + 5.0, -83.0, 10.0 + 9.0 * k as f32, json!({"model": (["nissan", "bmw_e30", "toyota", "van", "nissan", "bmw"][k])}));
+                    q.put("person", x + 2.5, -80.0, 40.0 * k as f32, json!({"pose": "stand"}));
+                }
+                // the industry round it
+                q.building("warehouse", -165.0, 30.0, 90.0, json!({"ground": "asphalt"}));
+                q.building("warehouse", -165.0, -30.0, 90.0, json!({"ground": "asphalt"}));
+                q.building("warehouse", 172.0, 0.0, -90.0, json!({"ground": "asphalt"}));
+                for (x, z, a) in [(150.0f32, 60.0f32, 90.0f32), (150.0, 63.0, 90.0), (152.0, 72.0, 60.0), (-60.0, 128.0, 4.0), (-52.0, 129.0, -8.0), (60.0, -112.0, 0.0), (68.0, -112.0, 0.0)] {
+                    q.prop("container", x, z, a);
+                }
+                for (a, x, z, y) in [("billboard_3", -100.0f32, 112.0f32, 180.0f32), ("billboard_5", 90.0, 112.0, 180.0), ("billboard_8", 100.0, -112.0, 0.0)] {
+                    q.prop(a, x, z, y);
+                }
+                q.row("fence", &[[-200.0, -140.0], [-200.0, 140.0], [205.0, 140.0], [205.0, -140.0], [-120.0, -140.0]], None);
+                q.row("power_pole", &[[-300.0, 160.0], [300.0, 168.0]], Some(42.0));
+                q.farmland(&[[-318.0, 180.0], [318.0, 180.0], [318.0, 318.0], [-318.0, 318.0]], 5.0, (90.0, 56.0), &[]);
+            }
+            m.wood(&[[-318.0, -318.0], [318.0, -318.0], [318.0, -170.0], [-318.0, -160.0]], 0.7, &["tree_beech", "tree_oak", "tree_pine", "bush_big"]);
             for k in 0..6 {
                 m.put("pit_spot", -118.0 + 5.0 * k as f32, -78.0, 0.0, json!({"order": k}));
             }
@@ -164,10 +233,14 @@ fn start(template: &str) -> Result<Make> {
             m
         }
         "city_block" => {
-            let mut m = mk(ground(161, 6.0, |x, z| (hills(x, z, 2.0) * smooth(260.0, 420.0, x.abs().max(z.abs())), if x.abs().max(z.abs()) < 230.0 { 7 } else { dry(x, z) })), place("US", 40.7, -74.0), "city", false, None);
+            let mut m = mk(ground(161, 6.0, |x, z| (hills(x, z, 2.0) * smooth(260.0, 420.0, x.abs().max(z.abs())), {
+                // paved along the streets, green in the yards and the park
+                let near = [-180.0f32, 0.0, 180.0].iter().map(|s| (x - s).abs().min((z - s).abs())).fold(1e6, f32::min);
+                let park = x > -165.0 && x < -15.0 && z > 15.0 && z < 165.0;
+                if x.abs().max(z.abs()) < 212.0 && near < if park { 14.0 } else { 27.0 } { 7 } else { dry(x, z) }
+            })), place("US", 40.7, -74.0), "city", false, None);
             let (a, b) = (180.0f32, 0.0f32);
             let xs = [-a, b, a];
-            let mut n = 0;
             for (i, &x) in xs.iter().enumerate() {
                 for k in 0..2 {
                     let (z0, z1) = (xs[k], xs[k + 1]);
@@ -187,30 +260,66 @@ fn start(template: &str) -> Result<Make> {
                     if k < 2 { ends.push((format!("ns{i}{k}"), "start".into())); }
                     if i > 0 { ends.push((format!("ew{k}{}", i - 1), "end".into())); }
                     if i < 2 { ends.push((format!("ew{k}{i}"), "start".into())); }
-                    m.p.junctions.push(Junction { id: format!("j{i}{k}"), pos: [x, 0.0, z], ends, kind: "stop".into(), ..Default::default() });
+                    m.p.junctions.push(Junction { id: format!("j{i}{k}"), pos: [x, 0.0, z], ends, kind: if (i, k) == (1, 1) { "roundabout" } else { "stop" }.into(), ..Default::default() });
                 }
             }
-            for (cx, cz) in [(-90.0f32, -90.0f32), (90.0, -90.0), (-90.0, 90.0), (90.0, 90.0)] {
-                for (dx, dz, yaw) in [(0.0f32, 62.0f32, 0.0f32), (0.0, -62.0, 180.0), (62.0, 0.0, 90.0), (-62.0, 0.0, -90.0)] {
-                    for s in [-36.0f32, 0.0, 36.0] {
-                        let asset = ["tower_block", "shop", "house_c", "house_b"][n % 4];
-                        n += 1;
-                        let (x, z) = if dx == 0.0 { (cx + s, cz + dz) } else { (cx + dx, cz + s) };
-                        if (dx != 0.0) && s != 0.0 { continue; }
-                        m.prop(asset, x, z, yaw);
+            {
+                let mut q = Planter::new(&mut m.p, &mut m.g, 17);
+                // the park: north-west; a car park: south-east
+                q.keep(-90.0, 90.0, 0.0, 150.0, 150.0);
+                q.keep(90.0, -90.0, 0.0, 70.0, 60.0);
+                let high = ["tower_block", "house_f", "house_i", "tower_block", "bakery", "house_f"];
+                let low = ["house_i", "shop", "house_f", "bakery", "inn", "house_f", "house_e"];
+                for (i, k) in [(0usize, 0usize), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+                    for (axis, list) in [("ns", &high[..]), ("ew", &low[..])] {
+                        q.street(&Street { road: &format!("{axis}{i}{k}"), from: 14.0, to: -14.0, houses: list, setback: (3.0, 3.6), gap: (0.6, 7.0), sides: (true, true), gardens: false });
                     }
                 }
-            }
-            for &x in &xs {
-                for z in [-135.0f32, -90.0, -45.0, 45.0, 90.0, 135.0] {
-                    m.prop("lamp", x + 6.6, z, -90.0);
-                    m.prop("lamp", z, x - 6.6, 0.0);
+                for i in 0..3 {
+                    for k in 0..2 {
+                        for axis in ["ns", "ew"] {
+                            let r = format!("{axis}{i}{k}");
+                            q.along(&r, "lamp", 22.0, -14.0, 34.0, 1.6, true, true);
+                            q.along(&r, "lamp", 38.0, -14.0, 34.0, 1.6, false, true);
+                            q.along(&r, "tree_small", 30.0, -20.0, 34.0, 2.1, true, true);
+                            q.along(&r, "bin", 44.0, -20.0, 70.0, 1.9, false, true);
+                            q.along(&r, "drain", 26.0, -14.0, 36.0, 0.1, true, true);
+                        }
+                    }
                 }
+                q.along("ew10", "bus_stop", 60.0, 61.0, 9.0, 2.6, true, true);
+                q.along("ns11", "bus_stop", 110.0, 111.0, 9.0, 2.6, false, true);
+                // the park
+                q.prop("well", -90.0, 90.0, 0.0);
+                for k in 0..8 {
+                    let a = k as f32 * 45.0;
+                    let f = v::heading(a);
+                    q.prop("bench", -90.0 + 7.0 * f[0], 90.0 + 7.0 * f[2], a + 180.0);
+                    q.prop("garden_bed", -90.0 + 12.0 * f[0], 90.0 + 12.0 * f[2], a);
+                    q.prop(["tree_oak", "tree_beech"][k % 2], -90.0 + 34.0 * f[0], 90.0 + 34.0 * f[2], 31.0 * a);
+                    q.prop(["tree_beech", "tree_small"][k % 2], -90.0 + 56.0 * v::heading(a + 22.0)[0], 90.0 + 56.0 * v::heading(a + 22.0)[2], 17.0 * a);
+                    q.put("person", -90.0 + 5.0 * v::heading(a + 20.0)[0], 90.0 + 5.0 * v::heading(a + 20.0)[2], a, json!({"pose": "stand"}));
+                }
+                q.row("hedge", &[[-20.0, 24.0], [-20.0, 156.0]], None);
+                q.row("hedge", &[[-156.0, 24.0], [-30.0, 24.0]], None);
+                // yards behind the houses
+                for (cx, cz) in [(-90.0f32, -90.0f32), (90.0, 90.0), (90.0, -90.0)] {
+                    for k in 0..9 {
+                        let (a, d) = (k as f32 * 40.0, 22.0 + 6.0 * (k % 4) as f32);
+                        let f = v::heading(a);
+                        let (x, z) = (cx + f[0] * d, cz + f[2] * d);
+                        if q.free(x, z, 3.0) {
+                            q.prop(["tree_oak", "tree_small", "garage_small", "bush_big", "tree_beech", "bench"][k % 6], x, z, a);
+                        }
+                    }
+                }
+                // cars at the kerbs of the car park
+                for k in 0..7 {
+                    q.put("parked_car", 72.0 + 5.2 * k as f32, -104.0, if k % 2 == 0 { 0.0 } else { 180.0 }, json!({"model": (["golf", "audi", "fiat", "porsche", "hyundai", "mercedes", "toyota"][k])}));
+                }
+                q.put("freeroam_place", 85.0, -80.0, 0.0, json!({"name": "City car park", "type": "parking", "spots": [[74.0, q.g.height(74.0, -80.0), -80.0, 0.0], [77.4, q.g.height(77.0, -80.0), -80.0, 0.0], [80.8, q.g.height(81.0, -80.0), -80.0, 0.0], [84.2, q.g.height(84.0, -80.0), -80.0, 0.0], [87.6, q.g.height(88.0, -80.0), -80.0, 0.0], [91.0, q.g.height(91.0, -80.0), -80.0, 0.0]]}));
+                q.farmland(&[[-470.0, -470.0], [470.0, -470.0], [470.0, 470.0], [-470.0, 470.0]], 11.0, (110.0, 80.0), &[vec![[-250.0, -250.0], [250.0, -250.0], [250.0, 250.0], [-250.0, 250.0]]]);
             }
-            for k in 0..5 {
-                m.put("parked_car", -5.9 - 180.0 + 180.0 + 0.0, 30.0 + 12.0 * k as f32, 180.0, json!({}));
-            }
-            m.put("freeroam_place", -120.0, 0.0, 90.0, json!({"name": "Main street", "type": "parking", "spots": [[-120.0, 0.0, 2.2, 90.0], [-110.0, 0.0, 2.2, 90.0]]}));
             m
         }
         "island" => {
@@ -226,13 +335,148 @@ fn start(template: &str) -> Result<Make> {
                 [d * a.sin(), d * a.cos()]
             }).collect();
             m.road("coast", "Coast road", "two_lane", &l, 7.5, true, 4);
-            m.wood(&[[-180.0, -180.0], [180.0, -180.0], [200.0, 180.0], [-200.0, 180.0]], 0.45, &["tree_pine", "tree_small", "bush", "rock_big"]);
+            let long = roads::build(&m.p).roads[0].length;
+            {
+                let mut q = Planter::new(&mut m.p, &mut m.g, 23);
+                let houses = ["house_a", "house_d", "house_b", "house_f", "house_h", "house_i", "house_e", "bakery"];
+                // a fishing village in the north, some houses in the south
+                q.street(&Street { road: "coast", from: 30.0, to: 420.0, houses: &houses, setback: (3.4, 7.0), gap: (0.5, 8.0), sides: (true, true), gardens: true });
+                q.street(&Street { road: "coast", from: long * 0.5, to: long * 0.5 + 220.0, houses: &houses, setback: (4.0, 9.0), gap: (4.0, 26.0), sides: (true, true), gardens: true });
+                q.along("coast", "lamp", 30.0, 420.0, 34.0, 1.6, true, true);
+                q.building("lighthouse", 30.0, 505.0, 0.0, json!({}));
+                q.building("church", 60.0, 330.0, 20.0, json!({}));
+                let mut r = v::Rng::new(9);
+                for k in 0..60 {
+                    let a = k as f32 * 6.0 + r.range(-2.0, 2.0);
+                    let f = v::heading(a);
+                    let d = r.range(500.0, 560.0);
+                    let id = ["rock_big", "boulder", "rock_small"][r.below(3)];
+                    q.prop(id, f[0] * d, f[2] * d, a * 7.0);
+                }
+                q.farmland(&[[-330.0, -330.0], [330.0, -330.0], [330.0, 330.0], [-330.0, 330.0]], 33.0, (74.0, 50.0), &[vec![[-190.0, -190.0], [190.0, -190.0], [210.0, 190.0], [-210.0, 190.0]]]);
+            }
+            m.wood(&[[-180.0, -180.0], [180.0, -180.0], [200.0, 180.0], [-200.0, 180.0]], 0.95, &["tree_pine", "tree_pine", "tree_small", "bush", "rock_big"]);
             m.p.extra.insert("sea_level".into(), json!(0.0));
             m.put("freeroam_place", l[0][0], l[0][1], 90.0, json!({"name": "North shore", "type": "landmark"}));
+            m.put("freeroam_place", 0.0, 0.0, 0.0, json!({"name": "Harbour", "type": "parking", "spots": (0..4).map(|k| { let r = roads::build(&m.p).roads[0].at(440.0 + 6.0 * k as f32); let sg = if r.left[0] * r.pos[0] + r.left[2] * r.pos[2] > 0.0 { 1.0 } else { -1.0 }; let (x, z) = (r.pos[0] + r.left[0] * sg * 13.0, r.pos[2] + r.left[2] * sg * 13.0); json!([x, m.g.height(x, z), z, v::yaw_of([-r.left[0] * sg, 0.0, -r.left[2] * sg])]) }).collect::<Vec<_>>()}));
             m
         }
         t => bail!("there is no template {t:?}: use {}", LIST.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")),
     })
+}
+
+/// A mountain road over a valley with a village, its fields and its woods.
+fn touge(mk: impl Fn(Ground, Place, &str, bool, Option<&str>) -> Make) -> Make {
+    let place = Place { country: "JP".into(), lat: Some(36.5), lon: Some(138.7), ..Default::default() };
+    let up = |x: f32, z: f32| {
+        let hill = 150.0 * (-((x + 40.0 + 60.0 * (z / 260.0).sin()) / 330.0).powi(2)).exp() * (0.35 + 0.65 * smooth(-500.0, 250.0, z)) + 24.0 * fbm(x / 260.0, z / 260.0, 5, 21) + 5.0 * fbm(x / 60.0, z / 60.0, 3, 31);
+        // the valley floor in the south is gentle
+        let floor = 16.0 + 9.0 * fbm(x / 420.0, z / 420.0, 3, 22) + 1.2 * fbm(x / 90.0, z / 90.0, 3, 23) + 0.022 * (z + 600.0) + 0.012 * (x - 200.0).abs();
+        v::lerp(hill, floor, smooth(-330.0, -500.0, z + 30.0 * fbm(x / 200.0, 3.0, 3, 24)))
+    };
+    let mut m = mk(ground(225, 8.0, |x, z| (up(x, z), if fbm(x / 150.0, z / 150.0, 3, 78) > 0.26 { 1 } else { 0 })), place, "uphill", false, Some("pass"));
+    // up the flank in hairpins
+    let l = [[640.0, -780.0], [585.0, -690.0], [520.0, -590.0], [474.0, -470.0], [505.0, -360.0], [450.0, -285.0], [350.0, -300.0], [268.0, -262.0], [300.0, -182.0], [395.0, -150.0], [440.0, -80.0], [380.0, -22.0], [270.0, -48.0], [178.0, -20.0],
+        [205.0, 62.0], [300.0, 92.0], [352.0, 160.0], [290.0, 222.0], [185.0, 200.0], [95.0, 226.0], [110.0, 312.0], [200.0, 352.0], [235.0, 432.0], [165.0, 498.0], [60.0, 470.0], [-40.0, 500.0], [-130.0, 590.0]];
+    let r = m.road("pass", "Pass road", "two_lane", &l, 7.0, false, 6);
+    r.surface = "old_asphalt".into();
+    (r.edge_left, r.edge_right) = ("dirt".into(), "dirt".into());
+    r.extra.insert("edge_width".into(), json!(0.9));
+    for (i, b) in [(7usize, -4.0f32), (11, 4.0), (13, -4.0), (17, 4.0), (19, -4.0), (23, 4.0)] {
+        r.nodes[i].bank = -b;
+        r.nodes[i].width = 8.5;
+    }
+    let start = r.nodes[2].pos;
+    // the village: a main street off the pass road, a lane round the church, one out to the farms
+    let street = |m: &mut Make, id: &str, name: &str, l: &[[f32; 2]], w: f32, edge: &str, speed: f32| {
+        let r = m.road(id, name, "two_lane", l, w, false, 3);
+        (r.edge_left, r.edge_right) = (edge.into(), edge.into());
+        r.lanes.speed_kmh = speed;
+        r.shape_terrain = Some(14.0);
+    };
+    street(&mut m, "main", "Main street", &[[520.0, -590.0], [440.0, -596.0], [350.0, -604.0], [255.0, -590.0], [150.0, -596.0], [30.0, -628.0], [-120.0, -640.0], [-300.0, -600.0]], 6.6, "concrete", 50.0);
+    street(&mut m, "church", "Church lane", &[[350.0, -604.0], [344.0, -545.0], [310.0, -500.0], [240.0, -492.0], [180.0, -520.0], [150.0, -596.0]], 5.6, "concrete", 30.0);
+    street(&mut m, "farm", "Farm lane", &[[255.0, -590.0], [262.0, -650.0], [300.0, -715.0], [380.0, -745.0], [480.0, -735.0], [585.0, -690.0]], 5.2, "dirt", 50.0);
+    m.p.roads[3].markings = "none".into();
+    m.p.roads[0].nodes[2].pos = start;
+    // side roads meet the others at their height
+    let at = |m: &Make, road: usize, node: usize| m.p.roads[road].nodes[node].pos;
+    let join = |m: &mut Make, road: usize, node: usize, y: f32| m.p.roads[road].nodes[node].pos[1] = y;
+    let y = at(&m, 0, 2)[1];
+    join(&mut m, 1, 0, y);
+    let y = at(&m, 1, 2)[1];
+    join(&mut m, 2, 0, y);
+    let y = at(&m, 1, 4)[1];
+    join(&mut m, 2, 5, y);
+    let y = at(&m, 1, 3)[1];
+    join(&mut m, 3, 0, y);
+    let y = at(&m, 0, 1)[1];
+    join(&mut m, 3, 5, y);
+    for (id, road, node, ends) in [("j_pass", 0usize, 2usize, vec![("main", "start")]), ("j_church", 1, 2, vec![("church", "start")]), ("j_square", 1, 4, vec![("church", "end")]), ("j_farm", 1, 3, vec![("farm", "start")]), ("j_foot", 0, 1, vec![("farm", "end")])] {
+        let pos = at(&m, road, node);
+        m.p.junctions.push(Junction { id: id.into(), pos, ends: ends.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), kind: "give_way".into(), ..Default::default() });
+    }
+    let woods: Vec<Vec<[f32; 2]>> = vec![
+        vec![[-860.0, -440.0], [-260.0, -430.0], [60.0, -400.0], [180.0, -300.0], [120.0, 100.0], [60.0, 440.0], [-200.0, 480.0], [-860.0, 860.0]],
+        vec![[560.0, -300.0], [860.0, -330.0], [860.0, 860.0], [300.0, 860.0], [270.0, 500.0], [420.0, 200.0], [505.0, 0.0]],
+        vec![[330.0, -262.0], [420.0, -232.0], [420.0, -180.0], [320.0, -205.0]],
+        vec![[180.0, 90.0], [300.0, 130.0], [280.0, 190.0], [180.0, 170.0], [120.0, 190.0], [110.0, 60.0]],
+        vec![[-700.0, -870.0], [-520.0, -860.0], [-480.0, -760.0], [-560.0, -690.0], [-720.0, -700.0]],
+    ];
+    {
+        let mut q = Planter::new(&mut m.p, &mut m.g, 41);
+        // what stands for itself
+        q.building("church", 268.0, -540.0, 180.0, json!({}));
+        q.building("inn", 311.0, -580.5, 176.0, json!({"ground": "concrete", "apron": 7.0}));
+        q.building("bakery", 402.0, -583.5, 175.0, json!({"ground": "concrete", "apron": 3.5}));
+        q.building("petrol_station", 462.0, -620.0, 5.0, json!({}));
+        q.building("barn", 420.0, -775.0, 160.0, json!({"drive": "gravel"}));
+        q.building("stable", 385.0, -778.0, 164.0, json!({}));
+        q.building("house_c", 455.0, -772.0, 175.0, json!({"drive": "gravel", "drive_at": 6.0}));
+        q.put("freeroam_place", 208.0, -577.0, 180.0, json!({"name": "Village square", "type": "parking", "spots": [[200.0, q.g.height(200.0, -574.0), -574.0, 180.0], [203.2, q.g.height(203.0, -574.0), -574.0, 180.0], [206.4, q.g.height(206.0, -574.0), -574.0, 180.0], [209.6, q.g.height(209.0, -574.0), -574.0, 180.0], [212.8, q.g.height(212.0, -574.0), -574.0, 180.0], [216.0, q.g.height(216.0, -574.0), -574.0, 180.0]]}));
+        q.keep(208.0, -574.0, 0.0, 26.0, 18.0);
+        q.put("freeroam_place", 462.0, -620.0, 0.0, json!({"name": "Petrol station", "type": "gas", "spots": [[458.0, q.g.height(458.0, -620.0), -620.0, 5.0], [466.0, q.g.height(466.0, -620.0), -620.0, 5.0]]}));
+        q.prop("well", 232.0, -571.0, 0.0);
+        for (x, z, a) in [(226.0, -566.0, 90.0), (238.0, -566.0, -90.0), (226.0, -576.0, 90.0)] {
+            q.prop("bench", x, z, a);
+        }
+        q.prop("garden_bed", 232.0, -563.5, 0.0);
+        q.prop("tree_beech", 243.0, -560.0, 0.0);
+        q.prop("tree_small", 222.0, -559.0, 40.0);
+        q.keep(232.0, -568.0, 0.0, 26.0, 18.0);
+        q.row("garden_wall", &[[256.0, -527.0], [280.0, -527.0]], None);
+        // houses: close together in the middle, gardens farther out
+        let old = ["house_i", "house_f", "house_e", "house_h", "shop", "house_f"];
+        let new = ["house_a", "house_b", "house_d", "house_e", "house_g", "house_h", "house_c", "house_d", "house_g"];
+        q.street(&Street { road: "main", from: 60.0, to: 330.0, houses: &old, setback: (2.6, 3.4), gap: (0.4, 5.0), sides: (true, true), gardens: false });
+        q.street(&Street { road: "church", from: 14.0, to: -14.0, houses: &new, setback: (3.6, 7.0), gap: (0.5, 4.0), sides: (true, true), gardens: true });
+        q.street(&Street { road: "main", from: 330.0, to: 640.0, houses: &new, setback: (4.0, 8.0), gap: (0.5, 9.0), sides: (true, true), gardens: true });
+        q.street(&Street { road: "farm", from: 14.0, to: 200.0, houses: &new, setback: (4.0, 8.0), gap: (1.0, 14.0), sides: (true, true), gardens: true });
+        q.along("main", "lamp", 14.0, 640.0, 34.0, 1.75, true, true);
+        q.along("church", "lamp", 24.0, -20.0, 38.0, 1.75, false, true);
+        q.along("main", "drain", 20.0, 640.0, 32.0, 0.1, false, true);
+        q.along("main", "drain", 36.0, 640.0, 32.0, 0.1, true, true);
+        q.along("main", "bin", 70.0, 400.0, 85.0, 2.2, false, true);
+        q.along("main", "bus_stop", 205.0, 206.0, 10.0, 3.0, false, true);
+        for (road, s, left, sign) in [("main", 40.0f32, true, "sign_limit_50"), ("main", 662.0, false, "sign_limit_50"), ("church", 20.0, true, "sign_limit_30"), ("church", 330.0, false, "sign_limit_30"), ("pass", 60.0, true, "sign_priority"), ("pass", 172.0, true, "sign_crossroads"), ("pass", 330.0, true, "sign_steep")] {
+            q.along(road, sign, s, s + 1.0, 10.0, 1.6, left, false);
+        }
+        // power over the fields to the village
+        q.row("power_pole", &[[-420.0, -690.0], [-180.0, -700.0], [60.0, -690.0], [235.0, -690.0], [330.0, -780.0], [560.0, -800.0], [760.0, -760.0]], Some(42.0));
+        // fields round it
+        q.farmland(&[[-560.0, -868.0], [868.0, -868.0], [868.0, -360.0], [560.0, -330.0], [420.0, -330.0], [240.0, -400.0], [60.0, -420.0], [-280.0, -450.0], [-600.0, -470.0]], 14.0, (112.0, 78.0), &woods);
+        // smaller ones in the gaps
+        q.farmland(&[[-560.0, -868.0], [868.0, -868.0], [868.0, -360.0], [560.0, -330.0], [420.0, -330.0], [240.0, -400.0], [60.0, -420.0], [-280.0, -450.0], [-600.0, -470.0]], 22.0, (62.0, 40.0), &woods);
+        q.put("freeroam_place", -130.0, 590.0, -45.0, json!({"name": "Summit", "type": "landmark", "spots": [[-90.0, q.g.height(-90.0, 545.0), 545.0, -45.0]]}));
+        q.prop("billboard_8", -20.0, 520.0, 150.0);
+        for (x, z, a, pose) in [(228.5f32, -569.0f32, 90.0f32, "stand"), (230.0, -566.5, 160.0, "stand"), (236.0, -574.0, -60.0, "stand"), (306.0, -589.0, 176.0, "stand"), (399.0, -591.5, 170.0, "stand"), (404.5, -591.0, 200.0, "stand"), (268.0, -557.0, 180.0, "stand")] {
+            q.put("person", x, z, a, json!({"pose": pose}));
+        }
+    }
+    for (l, per, assets) in woods.iter().zip([0.62f32, 0.62, 0.8, 0.8, 0.6]).zip([&["tree_spruce", "tree_pine", "tree_spruce", "tree_beech", "bush_big", "rock_big"][..], &["tree_spruce", "tree_beech", "tree_oak", "tree_pine", "bush_big"], &["tree_spruce", "bush_big", "rock_small"], &["tree_spruce", "tree_pine", "bush_big", "boulder"], &["tree_beech", "tree_oak", "bush_big"]]).map(|((a, b), c)| (a, b, c)) {
+        m.wood(l, per, assets);
+    }
+    m
 }
 
 /// Make a project folder. `from` = the folder of an installed track to

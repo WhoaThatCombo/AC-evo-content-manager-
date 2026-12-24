@@ -40,11 +40,13 @@ pub struct Put {
     pub up: V3,
     pub scale: V3,
     pub solid: bool,
+    /// far outside the map: throws no shade on it
+    pub far: bool,
 }
 
 impl Put {
     pub fn new(asset: &str, pos: V3, yaw: f32) -> Put {
-        Put { asset: asset.into(), pos, fwd: v::heading(yaw), up: [0.0, 1.0, 0.0], scale: [1.0; 3], solid: true }
+        Put { asset: asset.into(), pos, fwd: v::heading(yaw), up: [0.0, 1.0, 0.0], scale: [1.0; 3], solid: true, far: false }
     }
     /// A point of the shape in the world.
     pub fn at(&self, p: V3) -> V3 {
@@ -313,7 +315,7 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
     let made: Vec<Result<()>> = by.par_iter().map(|(k, _)| {
         let s = shapes.have[*k].as_ref().unwrap();
         let tall = s.hi[1] - s.lo[1] >= crate::track::meshes::FAR_SHADOW_HEIGHT;
-        let f = Flags { cast: true, far: tall, until: s.until, ..Default::default() };
+        let f = Flags { cast: true, far: tall, until: s.until, fade: s.plant, ..Default::default() };
         if let Some((bytes, ..)) = meshout::encode(&names[*k], &s.levels, f) {
             std::fs::write(dir.join(format!("{}.mesh", names[*k])), bytes)?;
         }
@@ -340,7 +342,9 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
             if p.solid {
                 collide(&mut walls, p, s);
             }
-            shade(&mut w.shade, p, s, store);
+            if !p.far {
+                shade(&mut w.shade, p, s, store);
+            }
         }
         let reach = s.lo.iter().chain(&s.hi).fold(0f32, |a, x| a.max(x.abs()));
         for ((x, z), list) in tiles {

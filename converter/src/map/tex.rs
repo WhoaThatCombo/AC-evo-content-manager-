@@ -31,10 +31,11 @@ pub fn make(name: &str) -> Option<Canvas> {
         "tyres" => tyres(),
         "chain_link" => chain_link(),
         "bark" => bark(),
-        "leaves_broad" => leaves(0),
-        "leaves_oak" => leaves(1),
-        "leaves_needle" => leaves(2),
-        "leaves_bush" => leaves(3),
+        "leaves_broad" => sprigs(0),
+        "leaves_oak" => sprigs(1),
+        "leaves_needle" => needles(),
+        "leaves_bush" => sprigs(3),
+        n if n.starts_with("far_") => super::trees::far_picture(&n[4..])?,
         "stone" => stone(),
         "facade" => facade(),
         "water" => water(),
@@ -83,6 +84,7 @@ fn det_grass() -> Canvas {
     c.each(|_, _, _, z, r, _| {
         *r = 0.9 - 2.0 * (*z).max(0.0);
     });
+    c.even(8);
     c.level(DETAIL);
     c
 }
@@ -105,6 +107,7 @@ fn det_soil() -> Canvas {
         let base = 0.010 * tfbm(p[0] / size, p[1] / size, [10, 10], 6, 7) - 0.2 * rad;
         c.stone(p, rad, rad * 0.9, base, [(0.42 + warm) * tone, 0.41 * tone, (0.39 - warm) * tone], k);
     }
+    c.even(8);
     c.level(DETAIL);
     c
 }
@@ -128,6 +131,7 @@ fn det_rock() -> Canvas {
         let col = mix(scale([0.42, 0.40, 0.37], tone), scale([0.45, 0.45, 0.33], tone), lichen * 0.55);
         (scale(col, 0.55 + 0.45 * crack), h, 0.88, 1.0)
     });
+    c.even(8);
     c.level(DETAIL);
     c
 }
@@ -153,6 +157,7 @@ fn blocks() -> Canvas {
         let col = mix(scale([0.42, 0.40, 0.37], tone), scale([0.44, 0.44, 0.32], tone), lichen * 0.6);
         (scale(col, 0.4 + 0.6 * crack * (0.7 + 0.3 * crack2)), h, 0.86, 1.0)
     });
+    c.even(8);
     c.level(DETAIL);
     c
 }
@@ -177,6 +182,7 @@ fn det_asphalt() -> Canvas {
         *r = 0.93 - 60.0 * (*z).max(0.0);
         *col = scale(*col, 1.0 + 0.10 * tfbm(u, v, [7, 7], 3, 41));
     });
+    c.even(8);
     c.level(DETAIL);
     c
 }
@@ -556,23 +562,115 @@ fn stone() -> Canvas {
     c
 }
 
-/// Leaf branches for the tree cards: a sprig fills the picture, alpha has
-/// its outline. 0 broad leaves, 1 oak-like, 2 needles, 3 small bush leaves.
-fn leaves(kind: u32) -> Canvas {
+/// Four different leaf sprigs, one in each quarter of the picture (the cards
+/// take one each). Much of a sprig is air: the game's own leaf pictures
+/// cover 20 to 30 % of theirs, and a crown is as airy as they are.
+/// 0 broad leaves, 1 oak, 3 the small leaves of a bush.
+fn sprigs(kind: u32) -> Canvas {
     let n = 1024usize;
     let mut c = Canvas { wrap: false, ..Canvas::new(n, n, [1.0, 1.0]) }.fill(|_, _| ([0.0; 3], -1.0, 0.7, 0.0));
-    let mut r = Rng::new(230 + kind as u64);
     let greens: [u32; 4] = match kind {
-        0 => [0x4c6b26, 0x5d7c2e, 0x3f5c22, 0x6f8a35],
-        1 => [0x47602a, 0x566e2d, 0x3a5124, 0x6b7a33],
-        2 => [0x2f4a2c, 0x3b5832, 0x263e28, 0x46643a],
-        _ => [0x4a6430, 0x5b763a, 0x3b5229, 0x72863f],
+        0 => [0x455a22, 0x526827, 0x384c1d, 0x64762f],
+        1 => [0x465626, 0x52612b, 0x3a4920, 0x626a30],
+        _ => [0x4a5d2d, 0x576a32, 0x3d4e26, 0x687538],
     };
+    let bark = rgb(0x3b3127);
+    let mut r = Rng::new(610 + kind as u64);
+    // (centre line, direction, reach as a share of the whole picture)
+    for cell in 0..4 {
+        let o = [(cell % 2) as f32 * 0.5, (cell / 2) as f32 * 0.5];
+        let at = |p: [f32; 2]| [o[0] + 0.5 * p[0], o[1] + 0.5 * p[1]];
+        // nothing over the quarter's edge
+        let inside = |p: [f32; 2]| p[0] > 0.035 && p[0] < 0.965 && p[1] > 0.035 && p[1] < 0.995;
+        let mut leaves: Vec<([f32; 2], f32, f32)> = Vec::new();
+        let mut twigs: Vec<([f32; 2], f32, f32, f32, u32)> = vec![([0.5 + r.range(-0.04, 0.04), 0.99], -std::f32::consts::FRAC_PI_2 + r.range(-0.12, 0.12), 0.76, 0.0085, 0)];
+        while let Some((a, d, l, w, depth)) = twigs.pop() {
+            let steps = if depth == 0 { 14 } else { 7 };
+            let bend = r.range(-0.55, 0.55) * if depth == 0 { 0.5 } else { 1.0 };
+            let (mut p, mut d) = (a, d);
+            for s in 0..steps {
+                let t = s as f32 / steps as f32;
+                let q = [p[0] + d.cos() * l / steps as f32, p[1] + d.sin() * l / steps as f32];
+                if !inside(q) {
+                    break;
+                }
+                let h = w * (1.0 - 0.75 * t);
+                c.stroke(at(p), at(q), h * 0.5, |_, a| Some((scale(bark, 1.1 - 0.5 * a.abs()), 0.0)));
+                d += bend / steps as f32 + r.range(-0.08, 0.08);
+                p = q;
+                if depth == 0 && s >= 2 {
+                    // side twigs in turn, the longest a third of the way up; one left out now and then
+                    let long = 0.43 * (1.0 - (t - 0.36).abs() * 1.35).max(0.2);
+                    for sg in [-1.0f32, 1.0] {
+                        if r.f() < 0.80 {
+                            twigs.push((p, d + sg * r.range(0.55, 1.05), long * r.range(0.65, 1.1), w * 0.55, 1));
+                        }
+                    }
+                } else if depth == 1 && s >= 1 {
+                    if r.f() < 0.42 && l > 0.2 {
+                        twigs.push((p, d + if s % 2 == 0 { 1.0 } else { -1.0 } * r.range(0.5, 1.0), l * 0.42, w * 0.6, 2));
+                    }
+                }
+                if depth > 0 && s >= 1 || t > 0.75 {
+                    for sg in [-1.0f32, 1.0] {
+                        if r.f() < 0.72 {
+                            leaves.push((p, d + sg * r.range(0.45, 1.25), r.f()));
+                        }
+                    }
+                }
+            }
+            leaves.push((p, d + r.range(-0.3, 0.3), 1.0));
+        }
+        let count = leaves.len();
+        for (k, (p, d, t)) in leaves.into_iter().enumerate() {
+            let z = 0.004 + 0.012 * k as f32 / count as f32 + 0.004 * r.f();
+            let g = scale(mix(rgb(greens[r.below(4)]), rgb(greens[r.below(4)]), r.f()), r.range(0.72, 1.28));
+            let l = match kind { 0 => r.range(0.050, 0.078), 1 => r.range(0.052, 0.080), _ => r.range(0.036, 0.054) } * (0.8 + 0.3 * t);
+            // turned away leaves look narrower
+            let w = l * match kind { 0 => 0.33, 1 => 0.31, _ => 0.33 } * r.range(0.55, 1.0);
+            let q = [p[0] + d.cos() * l, p[1] + d.sin() * l];
+            if !inside(q) {
+                continue;
+            }
+            let fold = r.range(-0.3, 0.3);
+            c.stroke(at(p), at(q), w * 0.5, |s, a| {
+                // the outline: a leaf, or lobes
+                let e = (s * std::f32::consts::PI).sin().powf(0.75) * (1.15 - 0.4 * s);
+                let e = if kind == 1 { e * (0.78 + 0.26 * (s * 19.0).sin()) } else { e };
+                if a.abs() > e { return None; }
+                let rib = (1.0 - (a.abs() / 0.12).min(1.0)) * 0.18;
+                Some((scale(g, 0.88 + rib + fold * a + 0.18 * s), z + 0.0015 * (1.0 - a.abs())))
+            });
+        }
+    }
+    cut_out(&mut c, mix(rgb(greens[0]), rgb(greens[1]), 0.5));
+    c
+}
+
+/// Alpha from what was painted; the colour outside is the leaves' own, so
+/// the edges do not darken.
+fn cut_out(c: &mut Canvas, g: C3) {
+    for i in 0..c.hgt.len() {
+        if c.hgt[i] >= 0.0 {
+            c.alpha[i] = 1.0;
+        } else {
+            c.col[i] = g;
+            c.alpha[i] = 0.0;
+            c.hgt[i] = 0.0;
+        }
+    }
+}
+
+/// A branch of needles filling the picture, for conifers.
+fn needles() -> Canvas {
+    let n = 1024usize;
+    let mut c = Canvas { wrap: false, ..Canvas::new(n, n, [1.0, 1.0]) }.fill(|_, _| ([0.0; 3], -1.0, 0.7, 0.0));
+    let mut r = Rng::new(232);
+    let greens: [u32; 4] = [0x2b4127, 0x354c2c, 0x243825, 0x3e5535];
     let twig = rgb(0x4d4030);
-    // twigs: from the bottom middle up and out
     struct T { a: [f32; 2], d: f32, l: f32, w: f32, depth: u32 }
-    let mut todo = vec![T { a: [0.5, 0.985], d: -std::f32::consts::FRAC_PI_2, l: if kind == 2 { 0.80 } else { 0.74 }, w: 0.007, depth: 0 }];
-    let mut put: Vec<([f32; 2], f32, f32)> = Vec::new();
+    let mut todo = vec![T { a: [0.5, 0.985], d: -std::f32::consts::FRAC_PI_2, l: 0.70, w: 0.007, depth: 0 }];
+    let mut put: Vec<([f32; 2], f32)> = Vec::new();
     while let Some(t) = todo.pop() {
         let steps = 10;
         let (mut p, mut d) = (t.a, t.d);
@@ -582,61 +680,28 @@ fn leaves(kind: u32) -> Canvas {
             c.stroke(p, q, w, |_, a| Some((scale(twig, 1.0 - 0.4 * a.abs()), 0.0)));
             d += r.range(-0.10, 0.10);
             p = q;
-            let every = if kind == 2 { 1 } else { 2 };
-            if t.depth < 2 && s >= 1 && s % every == 0 {
+            if t.depth < 2 && s >= 1 {
                 for side in [-1.0f32, 1.0] {
-                    todo.push(T { a: p, d: d + side * r.range(0.6, 1.05), l: t.l * r.range(0.36, 0.52) * (1.1 - 0.65 * s as f32 / steps as f32), w: t.w * 0.6, depth: t.depth + 1 });
+                    todo.push(T { a: p, d: d + side * r.range(0.6, 1.05), l: t.l * r.range(0.34, 0.52) * if t.depth == 0 { (1.15 - 1.0 * (s as f32 / steps as f32 - 0.25).abs()).max(0.3) } else { 0.9 - 0.4 * s as f32 / steps as f32 }, w: t.w * 0.6, depth: t.depth + 1 });
                 }
             }
             if t.depth >= 1 || s > steps / 2 {
-                for _ in 0..if kind == 2 { 7 } else { 2 } {
-                    put.push((p, d + r.range(-1.5, 1.5), r.f()));
+                for _ in 0..5 {
+                    put.push((p, d + r.range(-1.5, 1.5)));
                 }
             }
         }
-        put.push((p, d, 1.0));
+        put.push((p, d));
     }
     let count = put.len();
-    for (k, (p, d, t)) in put.into_iter().enumerate() {
+    for (k, (p, d)) in put.into_iter().enumerate() {
         let z = 0.01 + 0.05 * k as f32 / count as f32 + 0.02 * r.f();
-        let g = mix(rgb(greens[r.below(4)]), rgb(greens[r.below(4)]), r.f());
-        let g = scale(g, r.range(0.75, 1.25));
-        match kind {
-            2 => {
-                let l = r.range(0.035, 0.06);
-                let q = [p[0] + d.cos() * l, p[1] + d.sin() * l];
-                c.stroke(p, q, 0.0019, |s, a| Some((scale(g, 0.7 + 0.5 * s - 0.2 * a.abs()), z)));
-            }
-            _ => {
-                let l = match kind { 0 => r.range(0.06, 0.095), 1 => r.range(0.055, 0.085), _ => r.range(0.028, 0.045) } * (0.8 + 0.3 * t);
-                let w = l * match kind { 0 => 0.36, 1 => 0.30, _ => 0.33 };
-                let q = [p[0] + d.cos() * l, p[1] + d.sin() * l];
-                let fold = r.range(-0.25, 0.25);
-                c.stroke(p, q, w, |s, a| {
-                    // the outline: a leaf, or lobes
-                    let e = (s * std::f32::consts::PI).sin().powf(0.75) * (1.15 - 0.4 * s);
-                    let e = if kind == 1 { e * (0.82 + 0.22 * (s * 22.0).sin()) } else { e };
-                    if a.abs() > e { return None; }
-                    let rib = (1.0 - (a.abs() / 0.07).min(1.0)) * 0.22;
-                    let vein = ((s * 9.0 - a.abs() * 2.2).fract() - 0.5).abs() * 0.12;
-                    Some((scale(g, 0.86 + rib + vein + fold * a + 0.15 * s), z + 0.006 * (1.0 - a.abs())))
-                });
-            }
-        }
+        let g = scale(mix(rgb(greens[r.below(4)]), rgb(greens[r.below(4)]), r.f()), r.range(0.75, 1.25));
+        let l = r.range(0.035, 0.06);
+        let q = [p[0] + d.cos() * l, p[1] + d.sin() * l];
+        c.stroke(p, q, 0.0019, |s, a| Some((scale(g, 0.7 + 0.5 * s - 0.2 * a.abs()), z)));
     }
-    let mut solid: Vec<C3> = c.col.clone();
-    // outside the leaves: the same green, so the edges do not darken
-    let g = mix(rgb(greens[0]), rgb(greens[1]), 0.5);
-    for (i, z) in c.hgt.iter_mut().enumerate() {
-        if *z >= 0.0 {
-            c.alpha[i] = 1.0;
-        } else {
-            solid[i] = g;
-            c.alpha[i] = 0.0;
-            *z = 0.0;
-        }
-    }
-    c.col = solid;
+    cut_out(&mut c, mix(rgb(greens[0]), rgb(greens[1]), 0.5));
     c
 }
 
