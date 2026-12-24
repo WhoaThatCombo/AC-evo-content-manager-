@@ -653,7 +653,7 @@ const LIVE: &[u8] = include_bytes!("../live/live.bin");
 /// unwind entries. An ACECM with other code takes this one out by it. ⚠ The
 /// places of the jumps (JUMPS) must stay where they are for that.
 const LIVE_HEAD: &[u8] = b"ACECMcar";
-const LIVE_VERSION: u32 = 2; // ⚠ one more with every new live.bin
+const LIVE_VERSION: u32 = 3; // ⚠ one more with every new live.bin
 const LIVE_CODE: u64 = 0x120;
 /// "every frame", then the four readers; each: where, and its jump at the end.
 const JUMPS: [(u64, u64); 5] = [(0x20, 53), (0x60, 14), (0x80, 14), (0xa0, 14), (0xc0, 14)];
@@ -770,6 +770,22 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     if im.rel(d, o + 14) != tracks || im.rel(d, o + 46) != tracks + 8 || !makes(new_tracks, 0x98, 0) || !makes(new_containers, 0x28, 1) {
         return Err("the tables of tracks: laid out otherwise".into());
     }
+    // ---- the page for a session of one's own keeps lists of the tracks: made
+    // in a loop over 14 modes, when the page's object is
+    let o = find("49 83 c0 28 49 8b 46 10 48 8b 48 30 8b d3 48 8b 09 e8 ?4 ff c3 83 fb 0d 0f 8e ?4", "the page's lists of tracks")?;
+    let track_list = im.call(d, o + 18);
+    find("41 8b 46 50 89 44 24 60 49 8d 8e c0 01 00 00 48 8d 54 24 60 e8 ?4 48 8b 70 08 48 8b 18", "the page's answer with its tracks")?;
+    let class = find("48 8d 05 ?4 49 89 06 41 c6 46 20 00 49 8d 4e 28 e8 ?4 90 49 8d 4e 60 e8", "the page's object")?;
+    let page_class = im.rel(d, class + 3);
+    let p = find("e8 ?4 90 49 8b 9e ?4 49 89 86 ?4 48 85 db 74 15 48 8b cb e8 ?4 ba e0 01 00 00 48 8b cb e8 ?4", "the page's place")?;
+    let made = im.call(d, p + 1);
+    let u = every(d, im, "e8 ?4 eb 03 49 8b c7 49 8b 9e ?4 49 89 86 ?4 48 85 db 74 15 48 8b cb e8 ?4 ba ?4 48 8b cb e8 ?4").into_iter()
+        .find(|u| near(im.at(p), im.call(d, u + 1), 0x3000)).ok_or("the UI's place: not found")?;
+    let k = find("4c 89 be ?4 4c 8b c3 48 8b d7 48 8d 8e b0 00 00 00 e8 ?4 90", "the UI's owner")?;
+    let (page, ui, core) = (num(d, p + 9), num(d, u + 13), num(d, k + 3));
+    if num(d, p + 16) != page || num(d, u + 20) != ui || !near(im.at(class), made, 0x100) || !near(im.at(o), made, 0x1000) || [page, ui, core].iter().any(|v| *v >= 0x2000) {
+        return Err("the page's lists of tracks: laid out otherwise".into());
+    }
     // ---- the packages: who reads one, and the object with the lists
     let tail = find("48 8b 0f 4c 8b c2 4c 2b c1 49 c1 f8 06 45 33 c9 e8 ?4 49 8b 97 78 07 00 00 49 8b 8f 70 07 00 00 4c 8b c2 4c 2b c1 49 c1 f8 06 45 33 c9 e8 ?4 90", "the package sort")?;
     let sort = im.call(d, tail + 17);
@@ -861,7 +877,7 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     }
     let imports = [im.import(d, "_beginthreadex")?, im.import(d, "GetModuleHandleW")?, im.import(d, "GetProcAddress")?];
     let block = [at + home as u64, state, reader, sort, brands, cars, registry, ids, digests, im.at(get), bank, n_cars, n_presets].into_iter()
-        .chain(imports).chain([alloc, new_tracks, new_containers, tracks, containers]).chain([content, audio, starting, world, coming, boost, scene].map(u64::from));
+        .chain(imports).chain([alloc, new_tracks, new_containers, tracks, containers, track_list, page_class, core as u64, ui as u64, page as u64]).chain([content, audio, starting, world, coming, boost, scene].map(u64::from));
     for (i, v) in block.enumerate() {
         let o = LIVE_CODE as usize + home + 8 * i;
         k.b[o..o + 8].copy_from_slice(&v.to_le_bytes());
