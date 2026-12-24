@@ -316,6 +316,12 @@ pub fn home_ready(s: &str) -> bool {
     !paintshop_up(s) && matches!(boot_page(s).as_str(), "home" | "sp")
 }
 
+/// On the loading page with a current car: as far as a start with the menu
+/// skipped goes by itself.
+pub fn loading_ready(s: &str) -> bool {
+    boot_page(s) == "intro" && s.contains("|car|")
+}
+
 pub fn session_loading(s: &str) -> bool {
     let s = s.to_lowercase();
     s.contains("ingame") || s.contains("|session")
@@ -380,6 +386,14 @@ pub fn server_list_page() -> bool {
 pub fn join_public(ip: &str, tcp: u32, password: &str, server_id: &str) -> Result<Value, String> {
     let want = json!({"ip": ip, "tcp": tcp, "password": password, "id": server_id});
     run(&format!("({})({})", js::JOIN_PUBLIC, want), &menu_page(), 8.0, 1, false)
+}
+
+/// Join by address from the page the game is on; "" until it answers with a
+/// JoinErrorMessage.
+pub fn join_direct(ip: &str, tcp: u32, udp: u32, password: &str) -> Result<String, String> {
+    let want = json!({"ip": ip, "tcp": tcp, "udp": udp, "password": password});
+    let r = run(&format!("({})({})", js::JOIN_DIRECT, want), &menu_page(), 5.0, 1, false)?;
+    Ok(ok_str(&r).unwrap_or_default())
 }
 
 pub fn refresh_server_list() -> Result<Value, String> {

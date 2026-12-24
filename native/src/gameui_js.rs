@@ -110,12 +110,15 @@ pub const BACK_TO_PIT: &str = r###"
 
 pub const START: &str = r###"
 (async function(){
-  if ((location.href||'').indexOf('singleplayer') < 0) return 'not-on-sp';
+  /* (the loading page: a start with the menu skipped) */
+  var early = (location.href||'').indexOf('intro.html') >= 0;
+  if (!early && (location.href||'').indexOf('singleplayer') < 0) return 'not-on-sp';
   if (document.body && document.body.classList
       && document.body.classList.contains('paintshop')) return 'paintshop';
   if (!window.GAMEMODESELECTION) return 'no-GAMEMODESELECTION';
   try {
-    if (window.ksUI && typeof ksUI.setOriginAsReturnPage === 'function')
+    /* leaving the session must not come back to the loading page */
+    if (!early && window.ksUI && typeof ksUI.setOriginAsReturnPage === 'function')
       ksUI.setOriginAsReturnPage();
   } catch (e) {}
   try {
@@ -234,6 +237,31 @@ pub const JOIN_PUBLIC: &str = r###"
     window.__acecmJoin = '';
     return 'connect-fail:' + String(e && e.message || e);
   }
+})
+"###;
+
+/// Join a server by its address from any page, as the game's own "direct
+/// connection" window does. Ask again until it answers: "" while waiting,
+/// "JoinErrorMessage_..." then. ⚠ Never before the lobby is connected and
+/// CurrentCar answers: that crashed the game.
+pub const JOIN_DIRECT: &str = r###"
+(function(want){
+  if (!window.ksUI || !ksUI.request) return '';
+  var S = window.__acecmDirect;
+  var key = want.ip + ':' + want.tcp;
+  if (S && S.key === key) return S.answer;
+  S = window.__acecmDirect = {key: key, answer: ''};
+  ksUI.request('CarSelectionClient', 'CurrentCar', window, function (d) {
+    if (!d || !d.model || !d.model.car_pguid) {
+      setTimeout(function () { if (window.__acecmDirect === S) window.__acecmDirect = null; }, 500);
+      return;
+    }
+    ksUI.request('MultiplayerServerList', 'DirectConnectToServer', window, function (r) {
+      S.answer = String((r && r.response) || 'none');
+    }, {server_ip: want.ip, tcp_port: want.tcp, udp_port: want.udp,
+        server_password: want.password, ar_pguid: d.model.car_pguid, as_spectator: false});
+  }, {mode: 'ClientCommandsMode_MULTIPLAYER'});
+  return '';
 })
 "###;
 

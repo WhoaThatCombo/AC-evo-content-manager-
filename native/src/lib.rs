@@ -53,6 +53,7 @@ pub mod mods;
 pub mod pack;
 pub mod penalties;
 pub mod patching;
+pub mod startpatch;
 pub mod installer;
 pub mod overview;
 pub mod updater;

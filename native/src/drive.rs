@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use prost_reflect::{DynamicMessage, ReflectMessage, Value as PV};
 use serde_json::{json, Map, Value};
 
-use crate::{backend, carsmap, config, content, gamesettings, gameui, launch, lobby, logs, paths, procs, profiles, protos, serverproc, servers};
+use crate::{backend, carsmap, config, content, gamesettings, gameui, launch, lobby, logs, paths, procs, profiles, protos, serverproc, servers, startpatch};
 
 pub const DRIVE_ID: &str = "acecm-drive";
 
@@ -492,7 +492,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::safefs::write_atomic(path, bytes)
 }
 
-/// Stamp GameModeSave + lastgamemode under `root` so startup_gamemode has
+/// Stamp GameModeSave + lastgamemode under `root` so the game has
 /// something to load. (`root` is the game's settings folder.)
 pub fn write_gamemode_into(root: &Path, pick: &Map<String, Value>, check_game: bool) -> Value {
     if check_game && game_running() {
@@ -861,14 +861,78 @@ fn server_log_says_unreachable() -> bool {
     tail.contains("can't be reached by UDP")
 }
 
-fn launch_for_join() -> Result<(), String> {
-    set(json!({"phase": "launching_game", "hint": "launching the game"}));
-    let launched = launch::launch_game(&["-no_intro".to_string()]);
+/// Start the game, without its menu when Settings says so (startpatch.rs):
+/// it then stays on its loading page, where a session can be started or a
+/// server joined just as well. `early()` tells which it was.
+fn launch_game() -> Result<(), String> {
+    let mut args = vec!["-no_intro".to_string()];
+    let skip = startpatch::skip_menu();
+    if skip {
+        args.push(startpatch::SKIP_FLAG.into());
+    }
+    job_put("early", json!(false));
+    let launched = launch::launch_game(&args);
     job_put("launch", launch_summary(&launched));
     if !truthy(launched.get("ok")) {
         return Err(err_of(&launched, "could not launch"));
     }
+    // (through Steam no option reaches the game: it opens its menu)
+    job_put("early", json!(skip && truthy(launched.get("flags_delivered"))));
     Ok(())
+}
+
+fn early() -> bool {
+    job_get("early") == json!(true)
+}
+
+/// The garage scene is loaded: the game has asked for the page the mod puts in
+/// the menu's place. (⚠ A menu opened before that is covered by it.)
+fn garage_loaded() -> bool {
+    this_boot_log().contains("goto_loadingpage\" parameters: \"paintshop\" parameters: \"main/main\"")
+}
+
+/// Never leave the player on the loading page: open the menu if nothing has
+/// been started from there. The game may still be on its way to that page
+/// (Drive cancelled early), so this waits for it, in the background.
+fn open_menu_if_waiting(why: &str) {
+    if !early() || !game_running() {
+        return;
+    }
+    job_put("early", json!(false));
+    let (why, drive) = (why.to_string(), job_get("started"));
+    let step = move |since: &mut Option<Instant>| -> bool {
+        if !game_running() || session_live() || job_get("started") != drive {
+            return true;
+        }
+        let boot = gameui::boot_state();
+        let page = gameui::boot_page(&boot);
+        if page.is_empty() || (page == "intro" && !gameui::loading_ready(&boot)) {
+            return false;
+        }
+        if page != "intro" {
+            return true;
+        }
+        if !garage_loaded() && since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(25) {
+            return false;
+        }
+        logs::info(format!("drive: opening the menu ({why}): {}", py_repr(&gameui::go_home())));
+        true
+    };
+    let mut since = None;
+    if step(&mut since) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(180);
+        while Instant::now() < until && !step(&mut since) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+fn launch_for_join() -> Result<(), String> {
+    set(json!({"phase": "launching_game", "hint": "launching the game"}));
+    launch_game()
 }
 
 fn run_local(pick: &Map<String, Value>) -> Result<(), Cancelled> {
@@ -1025,12 +1089,12 @@ fn py_repr(v: &Value) -> String {
 fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn() -> bool>) -> Result<Value, Cancelled> {
     // ⚠ the first boot after a game update took 98 s to reach the menu
     let deadline = Instant::now() + Duration::from_secs(180);
-    set(json!({"phase": "waiting_for_menu", "hint": "waiting for the menu"}));
-    let state = wait_ready(deadline)?;
+    set(json!({"phase": "waiting_for_menu", "hint": if early() { "waiting for the game" } else { "waiting for the menu" }}));
+    let state = wait_ready(deadline, true)?;
     match state.as_str() {
         "gone" => return Ok(json!({"ok": false, "error": "the game closed before join"})),
         "live" => return Ok(json!({"ok": true, "started": "already"})),
-        "ready" => {}
+        "ready" | "loading" => {}
         _ => return Ok(json!({"ok": false, "error": menu_not_ready_error("join")})),
     }
     let car = s_or(get(pick, "car"));
@@ -1051,6 +1115,25 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
     let sid = { let s = s_or(sv.get("server_id")); if s.is_empty() { s_or(get(pick, "server_id")) } else { s } };
     if host.is_empty() || tcp == 0 {
         return Ok(json!({"ok": false, "error": "that server has no address"}));
+    }
+    if state == "loading" {
+        let udp = match int0(sv.get("server_udp_port")) { 0 => tcp, u => u };
+        let who = if model.is_empty() { gameui::current_car_name() } else { model.clone() };
+        match join_from_loading(&host, tcp as u32, udp as u32, &pw, &who)? {
+            Ok(()) => return await_connected(json!({"ok": true, "value": "direct"}), joined),
+            Err(Some(e)) => {
+                open_menu_if_waiting(&e);
+                return Ok(json!({"ok": false, "error": e}));
+            }
+            Err(None) => {
+                // no clear answer: the usual way, over the menu's list
+                open_menu_if_waiting("no answer to the direct join");
+                let r = wait_ready(Instant::now() + Duration::from_secs(60), false)?;
+                if r != "ready" {
+                    return Ok(json!({"ok": false, "error": menu_not_ready_error("join")}));
+                }
+            }
+        }
     }
     ensure_backend();
     let sname = { let n = s_or(sv.get("server_name")); if n.is_empty() { host.clone() } else { n } };
@@ -1169,12 +1252,65 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
         let v = picked.get("value").map(|v| if v.is_string() { v.as_str().unwrap().to_string() } else if v.is_null() { "None".into() } else { v.to_string() }).unwrap_or_else(|| "None".into());
         return Ok(json!({"ok": false, "error": format!("the in-game list never selected that server ({v})")}));
     }
+    await_connected(picked, joined)
+}
+
+/// What the game says to a refused join (its JoinErrorMessage), for people;
+/// None: nothing definite, another way may work.
+fn join_refusal(answer: &str, car: &str) -> Option<String> {
+    let car = if car.is_empty() { "your current car" } else { car };
+    Some(match answer.strip_prefix("JoinErrorMessage_")? {
+        "WRONG_CAR" | "WRONG_CAR_CATEGORY" | "WRONG_CAR_PERFORMANCE_INDICATOR" =>
+            format!("this server does not allow {car} - pick a car it permits and try again"),
+        "SERVER_FULL" => "this server is full".into(),
+        "WRONG_PASSWORD" => "the password for this server is wrong or missing".into(),
+        "CLIENT_OUTDATED" => "this server runs a newer version of the game than yours".into(),
+        "SERVER_OUTDATED" => "this server runs an older version of the game than yours".into(),
+        "REQUIREMENTS_NOT_MET" => "you do not meet this server's requirements".into(),
+        "CONTENT_UNAVAILABLE" => "this server uses a car or track that you do not have".into(),
+        _ => return None,
+    })
+}
+
+/// Join by address from the loading page. Err(Some): refused, and why.
+#[allow(clippy::type_complexity)]
+fn join_from_loading(host: &str, tcp: u32, udp: u32, pw: &str, car: &str) -> Result<Result<(), Option<String>>, Cancelled> {
+    set(json!({"phase": "joining", "hint": "joining the server"}));
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut lost = String::new();
+    while Instant::now() < until && game_running() {
+        match gameui::join_direct(host, tcp, udp, pw) {
+            Ok(a) if a.is_empty() => {}
+            Ok(a) => {
+                logs::info(format!("drive direct join {host}:{tcp}: {a}"));
+                return Ok(if a == "JoinErrorMessage_OK" { Ok(()) } else { Err(join_refusal(&a, car)) });
+            }
+            Err(e) if e != lost => {
+                logs::warn(format!("drive direct join lost: {e}"));
+                lost = e;
+            }
+            Err(_) => {}
+        }
+        sleep(0.3)?;
+    }
+    Ok(Err(None))
+}
+
+/// Connected to a real server? (The garage behind the menu is one to the game
+/// too, "server :0", in every log.)
+fn log_says_connected(log: &str) -> bool {
+    log.lines().filter_map(|l| l.split_once("Established connection to server ")).any(|(_, to)| !to.starts_with(":0"))
+}
+
+/// The join was sent: wait until the game (or our own server) says it is in.
+fn await_connected(picked: Value, joined: Option<&dyn Fn() -> bool>) -> Result<Value, Cancelled> {
     set(json!({"phase": "joining", "hint": "Connect sent — waiting for the session"}));
     gameui::focus_game();
     // no more inspector traffic: a second Connect while physics loads
     // access-violates the physics thread. For our own server `joined` asks
     // the server itself (its client count) - a real answer.
-    let until = Instant::now() + Duration::from_secs(if joined.is_some() { 90 } else { 40 });
+    let direct = early();
+    let until = Instant::now() + Duration::from_secs(if joined.is_some() { 90 } else if direct { 30 } else { 40 });
     while Instant::now() < until {
         if !game_running() {
             return Ok(json!({"ok": false, "error": "the game closed while joining (likely a crash — try Join again)"}));
@@ -1185,10 +1321,16 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
             }
         }
         let txt = this_boot_log();
-        if (txt.contains("Established connection to server") && !txt.contains(":0")) || txt.contains("Game Started!") {
+        if log_says_connected(&txt) || txt.contains("Game Started!") {
             return Ok(json!({"ok": true, "join": picked, "connected": true}));
         }
         sleep(0.8)?;
+    }
+    // ⚠ the game answers a direct join with OK before it has tried, and says
+    // nothing when nobody is there
+    if direct {
+        open_menu_if_waiting("the server did not answer");
+        return Ok(json!({"ok": false, "error": "the server did not answer - it may be offline or restarting"}));
     }
     Ok(json!({"ok": true, "join": picked,
               "note": "Join was pressed once — if you are still on the list, the server refused (full, wrong car, password)"}))
@@ -1235,23 +1377,16 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         return Ok(());
     }
     let mode = s_of(wrote.get("mode"));
-    let mut extra = vec!["-no_intro".to_string(), format!("-startup_gamemode={mode}"), format!("--startup_gamemode={mode}")];
-    let cm = s_or(wrote.get("car_model"));
-    if !cm.is_empty() {
-        extra.push(format!("-load_single_car={cm}"));
-        extra.push(format!("--load_single_car={cm}"));
-    }
     std::thread::spawn(|| { ensure_backend(); });
     set(json!({"phase": "launching_game", "hint": format!("launching {mode} at {}", s_of(wrote.get("track")))}));
     job_put("t_launch", json!(now_f()));
-    let launched = launch::launch_game(&extra);
-    job_put("launch", launch_summary(&launched));
-    if !truthy(launched.get("ok")) {
-        set(json!({"phase": "failed", "fault": err_of(&launched, "could not launch")}));
+    if let Err(f) = launch_game() {
+        set(json!({"phase": "failed", "fault": f}));
         return Ok(());
     }
     let poked = enter_and_start(pick)?;
     if !truthy(poked.get("ok")) {
+        open_menu_if_waiting(&err_of(&poked, "Start failed"));
         if ui_failed(&poked, "single player") {
             return Ok(());
         }
@@ -1263,6 +1398,13 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
 }
 
 fn run(pick: Map<String, Value>) {
+    run_job(pick);
+    if phase() != "launched" {
+        open_menu_if_waiting(&phase());
+    }
+}
+
+fn run_job(pick: Map<String, Value>) {
     *JOB_THREAD.lock().unwrap() = Some(std::thread::current().id());
     let via = s_or(get(&pick, "via"));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match via.as_str() {
@@ -1301,12 +1443,14 @@ fn this_boot_log() -> String {
         cands.push((md.len(), e.path()));
     }
     cands.sort_by(|a, b| b.cmp(a));
-    for (size, path) in cands.into_iter().take(2) {
+    for (size, path) in cands.into_iter().take(4) {
         let Ok(bytes) = std::fs::read(&path) else { continue };
         let start = if size > 250_000 { (size - 250_000) as usize } else { 0 };
         let txt = String::from_utf8_lossy(&bytes[start.min(bytes.len())..]).into_owned();
-        if size <= 250_000 && since != 0 {
-            let head: String = txt.chars().take(4000).collect();
+        // ⚠ whatever its size: Drive closes a running game after `started`, so
+        // that game's log is recent too, and was taken for this one's
+        if since != 0 {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4000)]);
             if let Some(t0) = first_log_stamp(&head) {
                 if t0 + 3 < since {
                     continue;
@@ -1320,12 +1464,10 @@ fn this_boot_log() -> String {
 
 /// `[YYYY-MM-DD HH:MM:SS` as local epoch seconds
 fn first_log_stamp(txt: &str) -> Option<i64> {
-    let b = txt.as_bytes();
     let mut i = 0;
     while let Some(off) = txt[i..].find('[') {
         let s = i + off + 1;
-        if s + 19 <= b.len() {
-            let cand = &txt[s..s + 19];
+        if let Some(cand) = txt.get(s..s + 19) {
             if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(cand, "%Y-%m-%d %H:%M:%S") {
                 use chrono::TimeZone;
                 return chrono::Local.from_local_datetime(&dt).earliest().map(|d| d.timestamp());
@@ -1349,7 +1491,11 @@ fn menu_not_ready_error(action: &str) -> String {
 }
 
 /// Last live gate: menu.html + CurrentCar (or already on SP / pits).
-fn wait_ready(deadline: Instant) -> Result<String, Cancelled> {
+/// "loading": started without the menu, and the loading page is as far as it
+/// goes by itself. `lobby`: only once the game is connected to the lobby too
+/// (⚠ a join sent before that, or before there is a car, crashed the game).
+fn wait_ready(deadline: Instant, lobby: bool) -> Result<String, Cancelled> {
+    let mut on_loading: Option<Instant> = None;
     let mut saw_game = false;
     let mut last_beat: Option<Instant> = None;
     let mut last_boot = String::new();
@@ -1375,6 +1521,19 @@ fn wait_ready(deadline: Instant) -> Result<String, Cancelled> {
         }
         if gameui::home_ready(&boot) {
             return Ok("ready".into());
+        }
+        // (the garage scene is loaded once the game has asked for the page
+        // the mod puts in the menu's place)
+        if early() && gameui::loading_ready(&boot) {
+            let t = on_loading.get_or_insert_with(Instant::now).elapsed();
+            if t >= Duration::from_millis(500)
+                && garage_loaded()
+                && (!lobby || truthy(backend::join_state().get("client_connected"))) {
+                return Ok("loading".into());
+            }
+            if t >= Duration::from_secs(25) {
+                open_menu_if_waiting("the game or the lobby is not ready");
+            }
         }
         // ⚠ parked on Multiplayer: home never comes back on its own
         let page = gameui::boot_page(&boot);
@@ -1415,7 +1574,7 @@ fn boot_took(what: &str) {
         return;
     }
     let took = now_f() - t0;
-    let flags = if truthy(config::load().get("fast_boot")) { "fast_boot" } else { "default" };
+    let flags = if early() { "no menu" } else { "menu" };
     logs::info(format!("drive TIMING: {what} after {took:.1}s ({flags})"));
     with_job(|j| {
         if !j.get("timing").map(|t| t.is_object()).unwrap_or(false) {
@@ -1428,8 +1587,8 @@ fn boot_took(what: &str) {
 /// Set car / conditions once, open SP once, press Start once.
 fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
     let deadline = Instant::now() + Duration::from_secs(180);
-    set(json!({"phase": "waiting_for_menu", "hint": "waiting for the menu"}));
-    let state = wait_ready(deadline)?;
+    set(json!({"phase": "waiting_for_menu", "hint": if early() { "waiting for the game" } else { "waiting for the menu" }}));
+    let state = wait_ready(deadline, false)?;
     match state.as_str() {
         "gone" => return Ok(json!({"ok": false, "error": "the game closed before Start"})),
         "live" => {
@@ -1437,7 +1596,7 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
             gameui::focus_game();
             return Ok(json!({"ok": true, "started": "already"}));
         }
-        "ready" => {}
+        "ready" | "loading" => {}
         _ => return Ok(json!({"ok": false, "error": menu_not_ready_error("Start")})),
     }
     boot_took("menu ready");
@@ -1466,17 +1625,22 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         Ok(c) => logs::info(format!("drive conditions: {}", py_repr(&c))),
         Err(e) => return Ok(json!({"ok": false, "error": format!("could not set conditions: {e}")})),
     }
-    set(json!({"phase": "opening_sp", "hint": "opening Single Player"}));
-    match gameui::enter_singleplayer() {
-        Ok(w) => logs::info(format!("drive ui goto: {}", py_repr(&w))),
-        Err(e) => return Ok(json!({"ok": false, "error": format!("could not open Single Player: {e}")})),
-    }
-    let on = wait_page("sp", 20.0)?;
-    if gameui::boot_page(&on) != "sp" {
-        return Ok(json!({"ok": false, "error": format!("Single Player never stayed open — the game kept returning to the home menu (last {})", if on.is_empty() { "-" } else { &on })}));
-    }
-    // ⚠ set the track HERE, like the car, instead of trusting
-    // -startup_gamemode to have carried it in
+    // (the loading page starts a session as it is)
+    let on = if state == "loading" {
+        gameui::boot_state()
+    } else {
+        set(json!({"phase": "opening_sp", "hint": "opening Single Player"}));
+        match gameui::enter_singleplayer() {
+            Ok(w) => logs::info(format!("drive ui goto: {}", py_repr(&w))),
+            Err(e) => return Ok(json!({"ok": false, "error": format!("could not open Single Player: {e}")})),
+        }
+        let on = wait_page("sp", 20.0)?;
+        if gameui::boot_page(&on) != "sp" {
+            return Ok(json!({"ok": false, "error": format!("Single Player never stayed open — the game kept returning to the home menu (last {})", if on.is_empty() { "-" } else { &on })}));
+        }
+        on
+    };
+    // ⚠ set the track HERE, like the car: the game takes no option for it
     if let Some(ev) = event(pick) {
         let mode = mode_name(pick);
         if let Err(e) = check_session(&ev, &mode) {
@@ -1720,6 +1884,7 @@ fn run_capture_inner(launched_us: &mut bool) -> Result<(), Cancelled> {
     }
     if !game_running() {
         set(json!({"phase": "launching_game", "hint": "launching the game to pull the public list"}));
+        job_put("early", json!(false));
         let launched = launch::launch_game(&["-no_intro".to_string()]);
         job_put("launch", launch_summary(&launched));
         if !truthy(launched.get("ok")) {
@@ -1729,7 +1894,7 @@ fn run_capture_inner(launched_us: &mut bool) -> Result<(), Cancelled> {
         *launched_us = true;
     }
     set(json!({"phase": "waiting_for_menu", "hint": "waiting for the home screen"}));
-    let state = wait_ready(Instant::now() + Duration::from_secs(180))?;
+    let state = wait_ready(Instant::now() + Duration::from_secs(180), false)?;
     if state == "gone" {
         set(json!({"phase": "failed", "fault": "the game closed before the list arrived"}));
         return Ok(());
@@ -2068,4 +2233,35 @@ pub fn public_servers() -> Value {
            "servers_meta": {"count": count, "captured_at": lst.get("captured_at").cloned().unwrap_or(Value::Null),
                             "cached": truthy(lst.get("cached")), "error": lst.get("error").cloned().unwrap_or(Value::Null),
                             "hint": lst.get("hint").cloned().unwrap_or(Value::Null)}})
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_is_told_from_the_garage() {
+        let garage = "[2026-12-23 23:48:16.599] [server] [error] Established connection to server :0 (yay, this is good)\n";
+        let real = "[2026-12-23 23:48:24.015] [server] [error] Established connection to server 192.168.1.2:9700 (yay, this is good)\n";
+        assert!(!log_says_connected(garage));
+        assert!(log_says_connected(&format!("{garage}{real}{garage}")));
+        assert!(!log_says_connected(""));
+    }
+
+    #[test]
+    fn refusals_have_reasons() {
+        assert!(join_refusal("JoinErrorMessage_SERVER_FULL", "").unwrap().contains("full"));
+        assert!(join_refusal("JoinErrorMessage_WRONG_CAR", "ks_x").unwrap().contains("ks_x"));
+        assert!(join_refusal("JoinErrorMessage_WRONG_PASSWORD", "").unwrap().contains("password"));
+        // nothing definite: Drive tries the menu's list
+        assert_eq!(join_refusal("JoinErrorMessage_SERVER_CLOSED", ""), None);
+        assert_eq!(join_refusal("none", ""), None);
+    }
+
+    #[test]
+    fn the_first_stamp_of_a_log() {
+        assert!(first_log_stamp("[x] [2026-12-23 23:48:16.599] [server]").is_some());
+        // (cut in the middle of a character)
+        assert_eq!(first_log_stamp("[abcdefghijklmnopq\u{fffd}\u{fffd}"), None);
+        assert_eq!(first_log_stamp("[short"), None);
+    }
 }

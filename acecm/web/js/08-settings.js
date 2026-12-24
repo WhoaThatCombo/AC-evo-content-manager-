@@ -165,33 +165,56 @@ async function settingsPage() {
   // Game settings is a tab beside this page, the other two are Diagnostics.)
 
 
-  // ---- faster loading ----------------------------------------------------
+  // ---- faster start ------------------------------------------------------
   const boot = el('div', 'card');
-  boot.innerHTML = '<h2>Faster loading</h2>'
-    + '<div class="tiny dim" style="margin-bottom:10px">Three switches the '
-    + 'game already has and ships turned off, named in its own flag list: it '
-    + 'stops preloading every car at boot and loads them when needed, takes '
-    + 'the fast path when swapping mode on the same track, and skips the idle '
-    + 'camera sequence. The intro is always skipped and is separate from '
-    + 'this.<br><br><b>This moves work rather than deleting it</b> — boot is '
-    + 'shorter and the first use of a car pays for it, so it is worth timing '
-    + 'both ways for how you actually play. Only applies when ACECM launches '
-    + 'the game; starting from Steam is unaffected.</div>';
-  const brow = el('div', 'row wrap');
-  const blab = el('label', 'ctl');
-  const bbox = el('input');
-  bbox.type = 'checkbox';
-  bbox.checked = !!cfg.fast_boot;
-  bbox.onchange = async () => {
-    const r = await api('config', { fast_boot: bbox.checked });
-    if (r && r.error) { toast(r.error, true); bbox.checked = !bbox.checked; return; }
-    toast(bbox.checked
-      ? 'Faster loading on — applies next time ACECM launches the game'
-      : 'Back to the game default');
-  };
-  blab.append(bbox, document.createTextNode(' Skip car preloading and the idle camera'));
-  brow.append(blab);
-  boot.append(brow);
+  boot.innerHTML = '<h2>Faster start</h2>'
+    + '<div class="tiny dim" style="margin-bottom:10px">Two small changes to '
+    + 'the game\'s program file. ACECM keeps a copy of it and puts them back '
+    + 'after a game update. Close the game first.</div>';
+  const mods = [
+    ['fast', 'Read mods once at start',
+      'The game sorts its whole file list again for every installed mod. '
+      + 'Sorting it once saves about 35 seconds with 47 car mods.'],
+    ['skip', 'Drive goes straight to the track',
+      'Drive starts or joins from the loading screen. The menu opens when '
+      + 'you leave the session, or when a server turns you away.'],
+  ];
+  const mboxes = {};
+  for (const [id, name, about] of mods) {
+    const lab = el('label', 'ctl');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.disabled = true;
+    const note = el('div', 'tiny dim', about);
+    note.style.margin = '2px 0 10px';
+    mboxes[id] = { box, note };
+    box.onchange = async () => {
+      const on = box.checked;
+      box.disabled = true;
+      const r = await apiLong('startmods', { mod: id, on }, 60000);
+      box.disabled = false;
+      if (!r || !r.ok) {
+        box.checked = !on;
+        toast((r && r.error) || 'could not change the game', true);
+        return;
+      }
+      toast(on ? name + ': on' : name + ': off');
+    };
+    lab.append(box, document.createTextNode(' ' + name));
+    boot.append(lab, note);
+  }
+  api('startmods').then(r => {
+    for (const id in mboxes) {
+      const m = mboxes[id];
+      const st = (r && r[id]) || { error: (r && r.error) || 'no answer' };
+      m.box.checked = !!st.applied;
+      m.box.disabled = !st.available;
+      if (!st.available) {
+        m.note.textContent = 'Not possible with this version of the game: '
+          + (st.error || 'unknown') + '.';
+      }
+    }
+  });
 
   // ---- in-game HUD -------------------------------------------------------
   const hud = el('div', 'card');

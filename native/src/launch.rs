@@ -35,25 +35,6 @@ pub fn backend_ws_url(port: i64) -> String {
     format!("wss://127.0.0.1:{port}/communicationNode/dev")
 }
 
-/// Flags that cut boot time - the game's own, off unless Settings says so.
-pub fn fast_boot_flags(already: &[String]) -> Vec<String> {
-    let cfg = config::load();
-    let mut want = Vec::new();
-    if !truthy(cfg.get("fast_boot")) {
-        return want;
-    }
-    for name in ["skip_cars_preload", "quick_gamemode_swap", "no_idle_camera_sequence"] {
-        if !already.iter().any(|a| a.contains(name)) {
-            want.push(format!("-{name}"));
-        }
-    }
-    let scene = cfg_str(&cfg, "startup_scene").trim().to_string();
-    if !scene.is_empty() && !already.iter().any(|a| a.contains("startup_scene")) {
-        want.push(format!("-startup_scene={scene}"));
-    }
-    want
-}
-
 #[cfg(windows)]
 fn is_elevated() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
@@ -238,6 +219,7 @@ pub fn launch_game(extra_args: &[String]) -> Value {
         } else if let Some(e) = redec.get("error").and_then(|v| v.as_str()).filter(|_| redec.get("ok") == Some(&json!(false))) {
             logs::warn(format!("auto-redeclare client tracks before launch: {e}"));
         }
+        crate::startpatch::ensure();
     }
     let port = cfg.get("backend_port").and_then(|v| v.as_i64()).unwrap_or(448);
     let url = backend_ws_url(port);
@@ -251,8 +233,6 @@ pub fn launch_game(extra_args: &[String]) -> Value {
     if !extra.iter().any(|a| a.contains("no_intro")) {
         extra.push("-no_intro".into());
     }
-    let fb = fast_boot_flags(&extra);
-    extra.extend(fb);
     if extra.iter().any(|a| a.contains("ai_player_car")) {
         setenv(&mut env, "FLAGS_ai_player_car", "true");
     }
@@ -289,7 +269,7 @@ pub fn launch_game(extra_args: &[String]) -> Value {
             let ff = flagfile.to_string_lossy();
             extra.push(format!("--flagfile={ff}"));
             extra.push(format!("-flagfile={ff}"));
-            let mut names: Vec<String> = ["startup_gamemode", "load_single_car", "backend"].iter().map(|s| s.to_string()).chain(flag_names).collect();
+            let mut names: Vec<String> = std::iter::once("backend".to_string()).chain(flag_names).collect();
             names.sort();
             names.dedup();
             let names = names.join(",");

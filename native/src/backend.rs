@@ -173,7 +173,7 @@ fn find_url_slot(data: &[u8]) -> Option<(usize, &'static str)> {
 /// Keep a backup only while it belongs to the CURRENT game build (a patch
 /// flips a few bytes, so the same build is the same size).
 /// ⚠ The caller stops on Err: patching after a failed backup leaves no way back.
-fn refresh_backup(exe: &Path, bak: &Path, len: u64) -> Result<Value, String> {
+pub(crate) fn refresh_backup(exe: &Path, bak: &Path, len: u64) -> Result<Value, String> {
     if let Ok(m) = std::fs::metadata(bak) {
         if m.len() == len {
             return Ok(json!({"kept": true}));
@@ -190,7 +190,7 @@ fn refresh_backup(exe: &Path, bak: &Path, len: u64) -> Result<Value, String> {
 static PROBE: Mutex<Option<(String, Value)>> = Mutex::new(None);
 static INSP: Mutex<Option<(String, Value)>> = Mutex::new(None);
 
-fn exe_key(exe: &str) -> Option<String> {
+pub(crate) fn exe_key(exe: &str) -> Option<String> {
     let m = std::fs::metadata(exe).ok()?;
     let ns = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     Some(format!("{exe}|{ns}|{}", m.len()))

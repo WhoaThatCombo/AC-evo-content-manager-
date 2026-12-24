@@ -414,7 +414,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/trackdeploy" | "/api/tracks/missing" | "/api/splines"
             | "/api/share/auto" | "/api/browser/local" | "/api/lobby"
             | "/api/profiles" | "/api/server/status" | "/api/server/log"
-            | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
+            | "/api/startmods" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
             | "/api/browser" | "/api/drive/status"
             | "/api/registry/list" | "/api/registry/manifest" | "/api/registry/file" | "/api/registry/pack" | "/api/registry/acemod"
             | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" | "/api/browser/needs"
@@ -435,7 +435,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/trackdeploy/deploy" | "/api/trackdeploy/restore"
             | "/api/trackdeploy/redeclare" | "/api/trackdeploy/redeclare_client"
             | "/api/profiles/save" | "/api/profiles/delete" | "/api/server/start" | "/api/server/stop"
-            | "/api/backend/start" | "/api/backend/stop" | "/api/backend/redirect" | "/api/join"
+            | "/api/backend/start" | "/api/backend/stop" | "/api/backend/redirect" | "/api/startmods" | "/api/join"
             | "/api/app/quit" | "/api/drive" | "/api/drive/cancel" | "/api/drive/capture"
             | "/api/drive/list" | "/api/backend/ensure" | "/api/game/launch"
             | "/api/browser/install" | "/api/browser/scan" | "/api/tracks/restore" | "/api/push/send"
@@ -1219,6 +1219,12 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (true, "/api/backend/redirect") => {
             let restore = bs("action").to_lowercase() == "restore";
             json_resp(200, &blocking(move || if restore { crate::backend::restore_redirect() } else { crate::backend::apply_redirect() }).await)
+        }
+        // the two mods of the game's exe that make it start faster
+        (false, "/api/startmods") => json_resp(200, &blocking(crate::startpatch::state).await),
+        (true, "/api/startmods") => {
+            let (which, on) = (bs("mod"), bb("on"));
+            json_resp(200, &blocking(move || crate::startpatch::choose(&which, on)).await)
         }
         (true, "/api/join") => {
             let id = body.get("id").cloned().unwrap_or(Value::Null);
