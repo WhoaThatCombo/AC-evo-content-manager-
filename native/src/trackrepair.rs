@@ -26,6 +26,7 @@ fn in_words(line: &str) -> Option<&'static str> {
         return None;
     }
     Some(match line.split(':').next()? {
+        "pit lane" => "the pit lane runs on round the whole track",
         "pit zones" => "the game's AI drives into the pits after a lap",
         "pit limiter" => "the pit limiter counts on the whole pit lane",
         _ => "an old fault of the conversion",
@@ -86,7 +87,9 @@ fn may_change(dir: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(dir.join(sub)).into_iter().flatten().flatten().map(|e| e.path())
             .filter(|p| p.file_name().is_some_and(|n| ok(&n.to_string_lossy().to_lowercase()))).collect()
     };
-    let mut v = list("containers", &|n| n.starts_with("pitlane_zones") && n.ends_with(".scene"));
+    // (the pit zones and the layouts themselves; what a layout is called is up
+    // to the track)
+    let mut v = list("containers", &|n| n.ends_with(".scene"));
     v.extend(list("layouts", &|n| n.ends_with(".pitlane.aisplinedata")));
     v
 }
@@ -135,18 +138,19 @@ mod tests {
     #[test]
     fn faults_are_told_in_words() {
         assert!(in_words("pit zones: layout GP: nothing to do").is_none());
+        assert!(in_words("pit lane: layout Full: is wrong, can be mended (the pit lane was 5186 m long and ran on)").unwrap().contains("round the whole"));
         assert!(in_words("pit zones: layout Indy: is wrong, can be mended (the racing line ...)").unwrap().contains("AI"));
         assert!(in_words("something new: layout X: is wrong, can be mended").is_some());
     }
 
     #[test]
-    fn only_pit_lane_files_are_kept() {
+    fn what_may_change_is_kept() {
         let d = std::env::temp_dir().join(format!("acecm_rep_{}", std::process::id()));
         for f in ["containers/pitlane_zones_gp.scene", "containers/layout_gp.scene", "layouts/layout_gp.pitlane.aisplinedata", "layouts/layout_gp.ideal_line.aisplinedata"] {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), "x").unwrap();
         }
-        assert_eq!(may_change(&d).len(), 2);
+        assert_eq!(may_change(&d).len(), 3);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

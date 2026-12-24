@@ -175,7 +175,7 @@ async function settingsPage() {
   const mods = [
     ['fast', 'Start the game faster',
       'The game reads your mods once and no longer waits for its shaders. '
-      + 'With 47 car mods it starts in about 30 seconds instead of 80.'],
+      + 'With 47 car mods it starts in about 25 seconds instead of 80.'],
     ['skip', 'Drive goes straight to the track',
       'Drive starts or joins from the loading screen; the menu opens when you '
       + 'leave. It also no longer goes away after 40 seconds without input.'],
