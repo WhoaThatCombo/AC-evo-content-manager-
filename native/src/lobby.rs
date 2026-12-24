@@ -56,6 +56,15 @@ pub fn event(profile: &Value) -> Map<String, Value> {
         return m;
     }
     if !custom.is_empty() {
+        let folder = trackimport::track_map(false).get(&custom).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(s) = crate::converttrack::decl_sessions(&folder).and_then(|l| l.into_iter().next()) {
+            let ev = crate::converttrack::event_for_mode(&s["event_names"], &sv(profile, "game_mode")).unwrap_or_default();
+            m.insert("track".into(), json!(custom));
+            m.insert("event_name".into(), json!(ev));
+            m.insert("layout".into(), s["layout"].clone());
+            m.insert("track_index".into(), json!(int_or(profile, "track_index", 0)));
+            return m;
+        }
         let mut layout = String::new();
         if let Some(folder) = trackimport::track_map(false).get(&custom).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
             if let Ok(t) = trackdeploy::read_track_folder(&Path::new(&trackimport::tracks_dir()).join(folder), None) {

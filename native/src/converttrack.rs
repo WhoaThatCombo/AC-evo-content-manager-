@@ -312,7 +312,7 @@ pub fn open(body: &Value) -> Value {
     }
 }
 
-fn unhex(st: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(st: &str) -> Option<Vec<u8>> {
     if st.len() % 2 != 0 {
         return None;
     }
@@ -356,7 +356,7 @@ fn write_tables(drop_track: &dyn Fn(&[u8]) -> bool, drop_cont: &dyn Fn(&[u8]) ->
 }
 
 /// Rows of the track ids `ids` (by folder) or named `name`.
-fn matchers(ids: &[String], name: &str) -> (impl Fn(&[u8]) -> bool, impl Fn(&[u8]) -> bool) {
+pub(crate) fn matchers(ids: &[String], name: &str) -> (impl Fn(&[u8]) -> bool, impl Fn(&[u8]) -> bool) {
     let folders: Vec<String> = ids.iter().map(|id| format!("content\\tracks\\{id}").to_lowercase()).collect();
     let needles: Vec<String> = folders.iter().map(|f| format!("{f}\\")).collect();
     let low = name.to_lowercase();

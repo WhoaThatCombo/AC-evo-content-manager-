@@ -395,6 +395,13 @@ fn custom_event(profile: &Value) -> Option<Value> {
         return None;
     }
     let folder = trackimport::track_map(false).get(&name).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // a converted or built track names its own sessions
+    if let Some(s) = crate::converttrack::decl_sessions(&folder).and_then(|l| l.into_iter().next()) {
+        let mode = sv(profile, "game_mode");
+        if let Some(ev) = crate::converttrack::event_for_mode(&s["event_names"], if mode.is_empty() { "PRACTICE" } else { &mode }) {
+            return Some(json!({"track": name, "layout": s["layout"], "event_name": ev}));
+        }
+    }
     let layout = if folder.is_empty() { String::new() } else {
         trackdeploy::read_track_folder(&Path::new(&trackimport::tracks_dir()).join(&folder), None)
             .map(|t| t.layout).unwrap_or_default()
@@ -628,6 +635,14 @@ fn start_inner(profile: Value) -> Value {
         }
     }
     let map = sv(&profile, "custom_track");
+    let folder = trackimport::track_map(false).get(&map).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if !map.is_empty() && trackdeploy::stale_on_server(&folder) {
+        let r = trackdeploy::deploy_native(&Path::new(&trackimport::tracks_dir()).join(&folder), false, None, Some(&map));
+        if r["ok"] != true {
+            return json!({"ok": false, "error": format!("'{map}' has to be put on the server again: {}", sv(&r, "error"))});
+        }
+        logs::info(format!("'{map}' put on the server again, with its own session rows"));
+    }
     if is_freeroam(&profile) && !map.is_empty() {
         let r = crate::freeroam::ensure(&map);
         if r["ok"] != true {

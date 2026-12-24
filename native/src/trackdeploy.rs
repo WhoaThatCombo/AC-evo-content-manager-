@@ -125,6 +125,55 @@ impl TrackFolder {
     }
 }
 
+/// The rows a converted or built track brings along for the game's two tables
+/// (ui\track_decl.json). ⚠ Always these when there are any: such a track names
+/// its container files by layout, which the rows made after Road Atlanta's
+/// cannot find - they come out empty, and a session on them has no starting
+/// position and ends the server.
+pub struct Declared {
+    pub display: String,
+    row: Vec<u8>,
+    containers: Vec<Vec<u8>>,
+}
+
+pub fn declared(src: &Path, folder: &str) -> Option<Declared> {
+    let v: Value = serde_json::from_slice(&std::fs::read(src.join("ui").join("track_decl.json")).ok()?).ok()?;
+    if v["track_id"].as_str() != Some(folder) {
+        return None;
+    }
+    let hex = |v: &Value| v.as_str().and_then(crate::converttrack::unhex);
+    let containers: Vec<Vec<u8>> = v["container_rows"].as_array()?.iter().map(hex).collect::<Option<_>>()?;
+    let d = Declared { display: v["display_name"].as_str()?.to_string(), row: hex(&v["tracks_table_row"])?, containers };
+    (!d.display.is_empty() && !d.containers.is_empty()).then_some(d)
+}
+
+impl Declared {
+    /// Both tables with these rows in place of any earlier ones of the track.
+    fn into_tables(&self, tk: &[u8], tc: &[u8], folder: &str) -> Result<(Vec<u8>, Vec<u8>, usize), String> {
+        let base = format!("content\\tracks\\{folder}");
+        if let Some((_, b)) = tracktables::track_rows(tk)?.into_iter().find(|(n, b)| *n == self.display && !b.eq_ignore_ascii_case(&base)) {
+            return Err(format!("\"{}\" is already the name of another track ({b})", self.display));
+        }
+        let (t, c) = crate::converttrack::matchers(&[folder.to_string()], &self.display);
+        Ok((tracktables::replace_rows_exact(tk, &t, std::slice::from_ref(&self.row))?,
+            tracktables::replace_rows_exact(tc, &c, &self.containers)?, self.containers.len()))
+    }
+}
+
+/// Is a track the server has registered with other rows than it brings along?
+/// (Those of an ACECM that did not know them: empty.)
+pub fn stale_on_server(folder: &str) -> bool {
+    let Some(d) = declared(&Path::new(&trackimport::tracks_dir()).join(folder), folder) else { return false };
+    let Some(tc) = read_entry(&server_kspkg(), r"system\track_containers.table") else { return false };
+    let have = tracktables::container_rows(&tc, &d.display).unwrap_or_default();
+    // (free roam's own row aside)
+    !d.containers.iter().all(|r| pb_body(r).is_some_and(|b| have.iter().any(|(_, h)| *h == b)))
+}
+
+fn pb_body(row: &[u8]) -> Option<Vec<u8>> {
+    crate::pb::walk(row).ok()?.iter().find(|f| f.num == 8 && f.wire == 2).map(|f| f.val.bytes().to_vec())
+}
+
 /// An imported track folder as an installable source (root .scene, .track
 /// and containers\, exactly what track importers write).
 pub fn read_track_folder(src: &Path, folder: Option<&str>) -> Result<TrackFolder, String> {
@@ -165,6 +214,11 @@ pub fn read_track_folder(src: &Path, folder: Option<&str>) -> Result<TrackFolder
         } else if let Some((_, role)) = ROLE_BY_NAME.iter().find(|(n, _)| *n == stem) {
             set(role, stem, &mut containers);
         }
+    }
+    // the roads for free roam's traffic: without them the server has no cars
+    let roads = src.join("traffic.roadcache");
+    if roads.is_file() {
+        files.push((arc(&format!("content\\tracks\\{folder}\\traffic.roadcache")), load(&roads)?));
     }
     let layout = layout.ok_or_else(|| format!("{} has no layout_*.scene container", src.display()))?;
     Ok(TrackFolder { folder, own_folder: own, layout, files, containers })
@@ -275,6 +329,8 @@ pub fn deploy_native_into(kspkg: &Path, pkg_dir: &Path, dry_run: bool, folder: O
         .or_else(|| Some(client_name(&src.own_folder)).filter(|n| !n.is_empty()))
         .unwrap_or_else(|| strip_name(&src.own_folder));
     let folder = src.folder.clone();
+    let decl = declared(pkg_dir, &folder);
+    let display = decl.as_ref().map(|d| d.display.clone()).unwrap_or(display);
     let installed = client_track_folders();
     let mismatch = !installed.is_empty() && !installed.contains(&folder);
     if !kspkg.is_file() {
@@ -284,10 +340,12 @@ pub fn deploy_native_into(kspkg: &Path, pkg_dir: &Path, dry_run: bool, folder: O
         (Some(a), Some(b)) => (a, b),
         _ => return json!({"ok": false, "error": "archive has no system tables"}),
     };
-    let edit = tracktables::upsert_track_row(&tk, &display, &folder, Some(TEMPLATE_TRACK)).and_then(|new_tk| {
-        tracktables::upsert_container_rows(&tc, &display, &folder, &src.layout, &src.container_map(), TEMPLATE_TRACK)
-            .map(|(new_tc, modes)| (new_tk, new_tc, modes))
-    });
+    let edit = if let Some(d) = &decl { d.into_tables(&tk, &tc, &folder) } else {
+        tracktables::upsert_track_row(&tk, &display, &folder, Some(TEMPLATE_TRACK)).and_then(|new_tk| {
+            tracktables::upsert_container_rows(&tc, &display, &folder, &src.layout, &src.container_map(), TEMPLATE_TRACK)
+                .map(|(new_tc, modes)| (new_tk, new_tc, modes))
+        })
+    };
     let (new_tk, new_tc, modes) = match edit {
         Ok(x) => x,
         Err(e) => return json!({"ok": false, "error": format!("table edit failed: {e}")}),
@@ -439,6 +497,10 @@ pub fn register_track_into(pkg: &Path, folder: &str, meta: &Value, check_game: b
     if display.is_empty() {
         display = display_name_for(folder);
     }
+    let decl = declared(&Path::new(&trackimport::tracks_dir()).join(folder), folder);
+    if let Some(d) = &decl {
+        display = d.display.clone();
+    }
     if check_game && procs::game_running() {
         return json!({"ok": false, "needs_close": true, "error": "close the game, then fetch again — content.kspkg is locked while it is running"});
     }
@@ -446,10 +508,12 @@ pub fn register_track_into(pkg: &Path, folder: &str, meta: &Value, check_game: b
         (Some(a), Some(b)) => (a, b),
         _ => return json!({"ok": false, "error": "client archive has no system tables"}),
     };
-    let edit = tracktables::upsert_track_row(&tk, &display, folder, Some(TEMPLATE_TRACK)).and_then(|new_tk| {
-        tracktables::upsert_container_rows(&tc, &display, folder, &layout, &containers, TEMPLATE_TRACK)
-            .map(|(new_tc, modes)| (new_tk, new_tc, modes))
-    });
+    let edit = if let Some(d) = &decl { d.into_tables(&tk, &tc, folder) } else {
+        tracktables::upsert_track_row(&tk, &display, folder, Some(TEMPLATE_TRACK)).and_then(|new_tk| {
+            tracktables::upsert_container_rows(&tc, &display, folder, &layout, &containers, TEMPLATE_TRACK)
+                .map(|(new_tc, modes)| (new_tk, new_tc, modes))
+        })
+    };
     let (new_tk, new_tc, modes) = match edit {
         Ok(x) => x,
         Err(e) => return json!({"ok": false, "error": format!("table edit failed: {e}")}),
@@ -561,7 +625,7 @@ pub fn redeclare_tracks_into(kspkg: &Path, dry_run: bool, check_running: bool) -
         if folder == "common_assets" {
             continue;
         }
-        let display = display_name_for(folder);
+        let display = declared(&import_root().join(folder), folder).map(|d| d.display).unwrap_or_else(|| display_name_for(folder));
         if registered.contains(&display) {
             continue;
         }
@@ -721,7 +785,7 @@ pub fn redeclare_client_tracks(dry_run: bool) -> Value {
     };
     let folders = client_track_folders();
     let missing: Vec<String> = folders.iter().filter(|f| *f != "common_assets").filter(|f| {
-        let n = client_name(f);
+        let n = declared(&Path::new(&trackimport::tracks_dir()).join(f), f).map(|d| d.display).unwrap_or_else(|| client_name(f));
         !registered.contains(if n.is_empty() { f.as_str() } else { n.as_str() })
     }).cloned().collect();
     if dry_run {

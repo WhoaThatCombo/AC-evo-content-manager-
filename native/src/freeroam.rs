@@ -36,6 +36,46 @@ fn int(field: u64, n: u64) -> Vec<u8> {
 pub struct Group {
     pub name: String,
     pub places: Vec<Vec<u8>>,
+    /// a ready row of the map's maker (its id is the one the map's scene
+    /// uses), and whether one can start there: not at a petrol station
+    row: Option<Vec<u8>>,
+    pub start: bool,
+}
+
+impl Group {
+    fn new(name: String, places: Vec<Vec<u8>>) -> Group {
+        Group { name, places, row: None, start: true }
+    }
+}
+
+/// A place the map builder wrote: {"name", "row": hex of a row of the spawn
+/// table}. Taken as it is but for the name, which gets the map's in front.
+fn from_row(display: &str, name: &str, hex: &str) -> Option<Group> {
+    if hex.len() % 2 != 0 || hex.len() > 200_000 || !hex.is_ascii() {
+        return None;
+    }
+    let row: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect::<Option<_>>()?;
+    let top = crate::pb::walk(&row).ok()?;
+    let body = top.iter().find(|f| f.num == 29 && f.wire == 2)?.val.bytes();
+    let name = format!("{display} - {name}");
+    let (mut out, mut places, mut start) = (vec![], vec![], false);
+    for f in crate::pb::walk(body).ok()? {
+        match (f.num, f.wire, &f.val) {
+            (2, 2, _) => out.extend(emit_bytes(2, name.as_bytes())),
+            (n, 2, Val::Bytes(b)) => {
+                if n == 6 {
+                    places.push(b.to_vec());
+                }
+                out.extend(emit_bytes(n, b));
+            }
+            (n, 0, Val::Int(v)) => {
+                start |= n == 4 && *v == 1;
+                out.extend(int(n, *v));
+            }
+            _ => return None,
+        }
+    }
+    (!places.is_empty()).then(|| Group { name, places, row: Some(emit_bytes(29, &out)), start })
 }
 
 /// The transforms (f4) of the start places in a spawnpoints scene.
@@ -73,16 +113,21 @@ fn transform(p: &[f64]) -> Vec<u8> {
 /// The places the map's maker named (ui\freeroam.json, written by the map
 /// builder): {"places": [{"name", "spots": [[x, y, z, yaw], ...]}]}
 fn named(display: &str, dir: &Path) -> Vec<Group> {
-    let Some(v) = std::fs::read(dir.join("ui").join("freeroam.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return vec![] };
+    let read = |n: &str| std::fs::read(dir.join("ui").join(n)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let Some(v) = read("free_roam.json").or_else(|| read("freeroam.json")) else { return vec![] };
     let mut out: Vec<Group> = vec![];
     for p in v["places"].as_array().into_iter().flatten().take(100) {
         let name: String = p["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
         let places: Vec<Vec<u8>> = p["spots"].as_array().into_iter().flatten().take(500)
             .filter_map(|s| s.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()))
             .filter(|s| s.len() == 4 && s.iter().all(|x| x.is_finite() && x.abs() < 1e6)).map(|s| transform(&s)).collect();
-        let name = format!("{display} - {name}");
-        if !places.is_empty() && !name.ends_with("- ") && !out.iter().any(|g| g.name == name) {
-            out.push(Group { name, places });
+        if name.is_empty() || out.iter().any(|g| g.name == format!("{display} - {name}")) {
+            continue;
+        }
+        if let Some(r) = p["row"].as_str() {
+            out.extend(from_row(display, &name, r));
+        } else if !places.is_empty() {
+            out.push(Group::new(format!("{display} - {name}"), places));
         }
     }
     out
@@ -96,13 +141,16 @@ pub fn groups(display: &str, t: &trackdeploy::TrackFolder) -> Vec<Group> {
         let found: Vec<_> = t.files.iter().filter(|(k, _)| k.to_lowercase().contains(prefix)).map(|(_, b)| places(b)).collect();
         // (several layouts: the one with the most places)
         if let Some(p) = found.into_iter().max_by_key(|p| p.len()).filter(|p| !p.is_empty()) {
-            out.push(Group { name: format!("{display} - {what}"), places: p });
+            out.push(Group::new(format!("{display} - {what}"), p));
         }
     }
     out
 }
 
 fn group_row(g: &Group) -> Vec<u8> {
+    if let Some(r) = &g.row {
+        return r.clone();
+    }
     let id = md5::Md5::digest(format!("acecm-freeroam:{}", g.name).as_bytes());
     let mut b = int(1, u64::from_le_bytes(id[..8].try_into().unwrap()));
     b.extend(emit_bytes(2, g.name.as_bytes()));
@@ -141,8 +189,29 @@ fn left_out(path: &str) -> bool {
         || ["spawnpoints_", "timelines", "camera", "tv", "drs_", "pitlane_zones"].iter().any(|p| n.starts_with(p))
 }
 
+/// The start places' scenes that the track's own scene does not bring along:
+/// the server wants some ("No starting position!") and quits without.
+fn start_scenes(t: &trackdeploy::TrackFolder) -> Vec<String> {
+    let main = format!("\\{}.scene", t.folder).to_lowercase();
+    let scene = t.files.iter().find(|(k, _)| k.to_lowercase().ends_with(&main) && !k.to_lowercase().contains(r"\containers\")).map(|(_, b)| &b[..]).unwrap_or(b"");
+    let mut out: Vec<String> = vec![];
+    for what in ["spawnpoints_pitlane", "spawnpoints_grid"] {
+        // (one layout's: the one with the most places)
+        let best = t.files.iter().filter(|(k, _)| k.to_lowercase().contains(&format!(r"\containers\{what}"))).max_by_key(|(_, b)| places(b).len());
+        if let Some((k, _)) = best {
+            // named there with "f3 = 1" behind the path: only for sessions that list it
+            let file = k.rsplit('\\').next().unwrap_or("");
+            let always = memchr::memmem::find(scene, file.as_bytes()).is_some_and(|i| !scene[i + file.len()..].starts_with(&[0x18, 0x01]));
+            if !file.is_empty() && !always {
+                out.push(k.clone());
+            }
+        }
+    }
+    out
+}
+
 /// The containers table with a Freeroam row for a track that has other rows.
-fn with_row(table: &[u8], display: &str, folder: &str, layout_scene: &str, n: usize) -> Result<Vec<u8>, String> {
+fn with_row(table: &[u8], display: &str, folder: &str, layout_scene: &str, starts: &[String], n: usize) -> Result<Vec<u8>, String> {
     let text = |b: &[u8], num: u64| crate::pb::walk(b).unwrap_or_default().into_iter()
         .filter(|f| f.num == num && f.wire == 2).map(|f| String::from_utf8_lossy(f.val.bytes()).into_owned()).collect::<Vec<_>>();
     let have = tracktables::container_rows(table, display)?;
@@ -154,6 +223,7 @@ fn with_row(table: &[u8], display: &str, folder: &str, layout_scene: &str, n: us
             }
         }
     }
+    scenes.extend(starts.iter().cloned());
     let mut b = emit_bytes(1, LAYOUT.as_bytes());
     b.extend(int(3, 1));
     b.extend(int(9, n as u64));
@@ -174,6 +244,7 @@ fn with_row(table: &[u8], display: &str, folder: &str, layout_scene: &str, n: us
 }
 
 fn event(display: &str, gs: &[Group]) -> Value {
+    let gs: Vec<&Group> = gs.iter().filter(|g| g.start).collect();
     json!({"track": display, "layout": LAYOUT, "event_name": LAYOUT, "track_length": 0,
            "max_pit_slot": gs.iter().map(|g| g.places.len()).max().unwrap_or(1),
            "spawns": gs.iter().map(|g| json!({"name": g.name, "max_pit_slot": g.places.len()})).collect::<Vec<_>>(),
@@ -212,7 +283,7 @@ pub fn map_info(display: &str) -> Value {
         Ok(t) => {
             let gs = groups(display, &t);
             let ok = !gs.is_empty();
-            json!({"ok": ok, "spawns": gs.iter().map(|g| g.name.rsplit(" - ").next().unwrap_or("").to_string()).collect::<Vec<_>>(),
+            json!({"ok": ok, "spawns": gs.iter().filter(|g| g.start).map(|g| g.name.rsplit(" - ").next().unwrap_or("").to_string()).collect::<Vec<_>>(),
                    "traffic": has_traffic(display),
                    "error": if ok { Value::Null } else { json!("this map has no pit or grid places to start from") }})
         }
@@ -251,7 +322,7 @@ pub fn ensure_in(server: &Path, pkg: &Path, display: &str, t: &trackdeploy::Trac
         return fail("this server has no free roam (its spawn table is missing) - update the dedicated server".into());
     };
     let most = gs.iter().map(|g| g.places.len()).max().unwrap_or(1);
-    let (new_tc, new_ts) = match (with_row(&tc, display, &t.folder, &layout, most), with_groups(&ts, display, &gs)) {
+    let (new_tc, new_ts) = match (with_row(&tc, display, &t.folder, &layout, &start_scenes(t), most), with_groups(&ts, display, &gs)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => return fail(format!("table edit failed: {e}")),
     };
@@ -268,6 +339,12 @@ pub fn ensure_in(server: &Path, pkg: &Path, display: &str, t: &trackdeploy::Trac
     }
     if new_ts != ts {
         changes.push((SPAWNS.into(), new_ts));
+    }
+    // a map deployed before it had roads for the traffic, or with older ones
+    if let Some((k, b)) = t.files.iter().find(|(k, _)| k.to_lowercase().ends_with(".roadcache")) {
+        if trackdeploy::read_entry(pkg, k).as_ref() != Some(b) {
+            changes.push((k.clone(), b.clone()));
+        }
     }
     let changed = !changes.is_empty() || new_list != list;
     if !changes.is_empty() {
@@ -385,10 +462,13 @@ mod tests {
         let d = std::env::temp_dir().join(format!("acecm_fr_{}", std::process::id()));
         std::fs::create_dir_all(d.join("ui")).unwrap();
         std::fs::write(d.join("ui").join("freeroam.json"),
-            r#"{"places": [{"name": "Harbour", "spots": [[1, 2, 3, 90], [4, 5, 6]]}, {"name": "", "spots": [[1, 2, 3, 4]]}, {"name": "Empty", "spots": []}]}"#).unwrap();
+            r#"{"places": [{"name": "Harbour", "spots": [[1, 2, 3, 90], [4, 5, 6]]}, {"name": "", "spots": [[1, 2, 3, 4]]}, {"name": "Empty", "spots": []},
+                {"name": "Petrol", "row": "ea010d08071203506574320212003a00"}, {"name": "Broken", "row": "ea01zz"}]}"#).unwrap();
         let g = named("My Map", &d);
         std::fs::remove_dir_all(&d).unwrap();
-        assert_eq!(g.iter().map(|g| (g.name.as_str(), g.places.len())).collect::<Vec<_>>(), [("My Map - Harbour", 1)]);
+        assert_eq!(g.iter().map(|g| (g.name.as_str(), g.places.len(), g.start)).collect::<Vec<_>>(),
+                   [("My Map - Harbour", 1, true), ("My Map - Petrol", 1, false)]);
+        assert_eq!(group_name(&group_row(&g[1])), "My Map - Petrol");
         // the same bytes a scene holds: position, then rotation about y
         let t = crate::pb::walk(&g[0].places[0]).unwrap();
         assert_eq!(t.iter().map(|f| f.num).collect::<Vec<_>>(), [1, 2, 3]);
@@ -403,12 +483,19 @@ mod tests {
             b.extend(emit_bytes(11, format!("content\\tracks\\my_map\\containers\\{s}.scene").as_bytes()));
         }
         let table = emit_bytes(2, &emit_bytes(3, &emit_bytes(8, &b)));
-        let once = with_row(&table, "My Map", "my_map", "layout_x", 3).unwrap();
-        assert_eq!(once, with_row(&once, "My Map", "my_map", "layout_x", 3).unwrap());
+        let once = with_row(&table, "My Map", "my_map", "layout_x", &[], 3).unwrap();
+        assert_eq!(once, with_row(&once, "My Map", "my_map", "layout_x", &[], 3).unwrap());
         let rows = tracktables::container_rows(&once, "My Map").unwrap();
         assert_eq!(rows.len(), 2);
         let t = String::from_utf8_lossy(&rows[1].1).into_owned();
         assert!(t.contains("layout_x.scene") && t.contains("race_scenery") && !t.contains("timelines") && !t.contains("spawnpoints"));
+        // start places the main scene does not load are listed; those it does, not
+        let mut t = track();
+        assert_eq!(start_scenes(&t).len(), 2);
+        t.files.push((r"content\tracks\my_map\my_map.scene".into(), b"..\\containers\\spawnpoints_grid.scene..".to_vec()));
+        assert_eq!(start_scenes(&t), [r"content\tracks\my_map\containers\spawnpoints_pitlane.scene"]);
+        t.files.last_mut().unwrap().1 = b"..\\containers\\spawnpoints_grid.scene\x18\x01.".to_vec();
+        assert_eq!(start_scenes(&t).len(), 2);
     }
 
     #[test]
