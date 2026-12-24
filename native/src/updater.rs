@@ -354,6 +354,18 @@ pub fn last_rollback() -> Option<Value> {
     ROLLBACK.lock().unwrap().clone()
 }
 
+/// Downloads that were cut off. (Not a new one: the swap script may be about to
+/// take it, when ACECM was opened again right after it was closed.)
+pub fn drop_leftovers() {
+    for e in std::fs::read_dir(crate::paths::data()).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 3600);
+        if old && n.starts_with("ACECM-update") && n.ends_with(".new") && std::fs::remove_file(e.path()).is_ok() {
+            crate::logs::info(format!("update: removed {n}, a download that was not finished"));
+        }
+    }
+}
+
 /// If the last update was rolled back, remember it for the dashboard.
 pub fn consume_rollback() {
     let p = rollback_flag_path();
@@ -735,6 +747,68 @@ mod tests {
                   "https://user@api.github.com/x", "https://api.github.com:8443/x", "https://example.com/update.json"] {
             assert!(!github_url(u), "{u}");
         }
+    }
+
+    /// ACECM_TEST_SWAP=<a folder for tests; ACECM_DATA lies in it>, with
+    /// good.exe (writes the --okflag file, stays 5 s) and bad.exe (ends at
+    /// once) in it: the script itself, in a folder with a name that hurts.
+    #[test]
+    #[cfg(windows)]
+    fn the_swap_script() {
+        let Ok(root) = std::env::var("ACECM_TEST_SWAP").map(PathBuf::from) else { return };
+        assert!(crate::paths::data().starts_with(&root), "not the test's folder");
+        std::fs::create_dir_all(crate::paths::data()).unwrap();
+        let inst = root.join("Jos\u{e9} & (co) 100%!");
+        let exe = inst.join("ACECM.exe");
+        let read = |p: &Path| std::fs::read(p).unwrap_or_default();
+        let (good, bad) = (read(&root.join("good.exe")), read(&root.join("bad.exe")));
+        assert!(good.len() > 1000 && bad.len() > 1000 && good != bad);
+        let mut before = good.clone();
+        before.extend(b"the old one");
+        let old = PathBuf::from(format!("{}.old", exe.display()));
+        for (what, new) in [("good", Some(&good)), ("does not start", Some(&bad)), ("gone", None), ("in use", Some(&good))] {
+            let _ = std::fs::remove_dir_all(&inst);
+            std::fs::create_dir_all(&inst).unwrap();
+            std::fs::write(&exe, &before).unwrap();
+            std::fs::write(inst.join("version.txt"), "1.11.0").unwrap();
+            let dl = crate::paths::data().join("ACECM-update.new");
+            let _ = std::fs::remove_file(&dl);
+            if let Some(n) = new {
+                std::fs::write(&dl, n).unwrap();
+            }
+            let held = (what == "in use").then(|| {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap()
+            });
+            // (the process it waits for: one that ends in a moment)
+            let mut p = std::process::Command::new("ping");
+            p.args(["-n", "3", "127.0.0.1"]).stdout(std::process::Stdio::null());
+            crate::procs::hide(&mut p);
+            let mut p = p.spawn().unwrap();
+            let s = write_swap_script(&exe, &dl, p.id(), None, None, true, Some("9.9.9"), None).unwrap();
+            run_batch(&s).unwrap();
+            std::fs::write(pending_path(), "9.9.9").unwrap();
+            let _ = p.wait();
+            let t = Instant::now();
+            // (its last act)
+            while s.bat.exists() && t.elapsed().as_secs() < 150 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            drop(held);
+            let log = String::from_utf8_lossy(&read(&s.log)).into_owned();
+            println!("{what}: {:.0} s\n  {}", t.elapsed().as_secs_f64(), log.trim().replace("\r\n", "\n  "));
+            let ver = String::from_utf8_lossy(&read(&inst.join("version.txt"))).trim().to_string();
+            assert!(!s.bat.exists() && !swap_pending(), "{what}: still at it");
+            if what == "good" {
+                assert!(read(&exe) == good && read(&old) == before && ver == "9.9.9" && !dl.exists());
+            } else {
+                assert!(read(&exe) == before && ver == "1.11.0", "{what}: {ver}");
+            }
+            assert!(rollback_flag_path().is_file() == (what == "does not start"));
+            let _ = std::fs::remove_file(rollback_flag_path());
+            std::thread::sleep(Duration::from_secs(6));
+        }
+        let _ = std::fs::remove_dir_all(&inst);
     }
 
     #[test]

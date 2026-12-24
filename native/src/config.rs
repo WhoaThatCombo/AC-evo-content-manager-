@@ -189,6 +189,56 @@ fn write(p: &std::path::Path, cfg: &Map<String, Value>) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// ACECM_TEST_OLD_DATA=<a COPY of the ACECM folder of an earlier version>,
+    /// with ACECM_ROOT the same and ACECM_DATA its data folder: what it holds
+    /// is all there after this version has read it and saved to it.
+    #[test]
+    fn the_data_of_an_earlier_version() {
+        let Ok(root) = std::env::var("ACECM_TEST_OLD_DATA").map(PathBuf::from) else { return };
+        assert!(paths::root() == root && paths::data() == root.join("data"), "not the copy");
+        // (an installed ACECM has it beside the data folder)
+        std::env::remove_var("ACECM_DATA");
+        assert!(path() == root.join("config.json") && paths::data() == root.join("data"));
+        let obj = |p: &std::path::Path| parse(&std::fs::read(p).unwrap()).unwrap();
+        let old = obj(&path());
+        let now = load();
+        for (k, v) in &old {
+            assert!(now.get(k) == Some(v), "{k} is another one");
+        }
+        let new: Vec<_> = defaults().into_iter().filter(|(k, _)| !old.contains_key(k)).collect();
+        println!("new settings: {new:?}");
+        assert!(new.iter().all(|(k, v)| now.get(k) == Some(v)));
+        for (k, v) in [("fast_start", false), ("skip_menu", false), ("live_cars", false), ("keep_game", true)] {
+            assert!(old.contains_key(k) || now[k] == v, "{k}");
+        }
+        save(&json!({"hud_mph": !(old.get("hud_mph") == Some(&json!(true)))})).unwrap();
+        let after = obj(&path());
+        for (k, v) in old.iter().filter(|(k, _)| *k != "hud_mph") {
+            assert!(after.get(k) == Some(v), "{k} was lost by saving");
+        }
+        // the lists: read, saved, the same (a list may be tidied: never shorter)
+        let list = |n: &str| -> Vec<Value> { std::fs::read(paths::data().join(n)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
+        let (profs, reg) = (list("profiles.json"), list("registry.json"));
+        let p = crate::profiles::load();
+        println!("{} servers, {} shared things", profs.len(), reg.len());
+        assert!(p.len() == profs.len() && p.iter().zip(&profs).all(|(a, b)| b.as_object().unwrap().iter().all(|(k, v)| a.get(k) == Some(v))));
+        crate::profiles::save_all(&p).unwrap();
+        assert!(list("profiles.json") == p);
+        assert!(crate::registry::load().len() == reg.len());
+        let pick: Map<String, Value> = std::fs::read(paths::data().join("drive.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let have = crate::drive::load_pick();
+        for (k, v) in &pick {
+            assert!(have.get(k) == Some(v), "Drive's {k}");
+        }
+        // what the first pages ask for
+        let o = crate::drive::options();
+        assert!(o["ok"] == true, "{}", o["error"]);
+        println!("Drive: {} tracks, {} cars, own maps {}, {}", o["tracks"].as_array().map_or(0, Vec::len), o["cars"].as_array().map_or(0, Vec::len), o["fr_maps"].as_array().map_or(0, Vec::len), o["fr_maps_need"]);
+        println!("overview: {} letters, convert used {}", crate::overview::overview().to_string().len(), crate::convert::used());
+        println!("the game: {}", crate::startpatch::state());
+        println!("repair: {}", crate::trackrepair::state());
+    }
+
     #[test]
     fn a_broken_file_is_kept_not_overwritten() {
         let dir = crate::safefs::test_dir().join(format!("cfg_test_{}", std::process::id()));

@@ -545,7 +545,7 @@ fn place_ui_files(decl: &Value, track_dir: &Path) -> Result<Vec<String>, String>
 
 /// One track install or removal at a time (the Convert page, a dropped
 /// .acemod and Remove may overlap).
-static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Install a converted track folder `built` as `id`: name check, files into
 /// the mods, its UI images, then the declaration rows (and those of the

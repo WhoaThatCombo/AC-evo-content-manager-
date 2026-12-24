@@ -34,6 +34,18 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     r
 }
 
+/// Take away what a power cut left of an earlier write to `target`.
+pub fn drop_parts(target: &Path) {
+    let Some(name) = target.file_name().map(|n| format!("{}.", n.to_string_lossy())) else { return };
+    for e in target.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 3600);
+        if old && n.starts_with(&name) && n.contains(".acecm-") && n.ends_with(".part") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Copy `src` over `dst` atomically, keeping the source's mtime.
 pub fn copy_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
     let tmp = temp_beside(dst);

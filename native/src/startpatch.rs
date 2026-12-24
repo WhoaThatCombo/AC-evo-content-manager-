@@ -1263,16 +1263,17 @@ pub fn set(m: Mod, on: bool) -> Value {
         Ok(Some(n)) => n,
         Err(e) => return json!({"ok": false, "error": format!("this version of the game can't take it ({e}) — nothing was changed")}),
     };
+    crate::safefs::drop_parts(Path::new(&exe));
     if on {
         let bak = PathBuf::from(format!("{exe}.bak_prestart"));
-        if let Err(e) = backend::refresh_backup(Path::new(&exe), &bak, d.len() as u64) {
+        if let Err(e) = backend::refresh_backup(Path::new(&exe), &bak) {
             return json!({"ok": false, "error": e});
         }
     }
-    match crate::safefs::write_atomic(Path::new(&exe), &new) {
+    match backend::write_exe(Path::new(&exe), &new) {
         Ok(_) => json!({"ok": true}),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied =>
-            json!({"ok": false, "needs_admin": true, "error": format!("no permission to modify {exe}. Run ACECM as administrator once")}),
+            json!({"ok": false, "needs_admin": true, "error": format!("could not change {exe}: a program still has it open, or ACECM has no permission. Close the game and try again; if that does not help, run ACECM as administrator once")}),
         Err(e) => json!({"ok": false, "error": format!("could not write the game exe: {e}")}),
     }
 }
@@ -1305,8 +1306,15 @@ pub fn choose(which: &str, on: bool) -> Value {
 /// before each launch. Never stops a launch.
 pub fn ensure() {
     let c = crate::config::load();
-    for (m, _, key) in MODS {
+    for (m, id, key) in MODS {
         if c.get(key).and_then(|v| v.as_bool()).unwrap_or(false) && !has(m) {
+            // (a new version of the game that cannot take it: known, no need to
+            // read the exe again at every start)
+            let now = state();
+            if now[id]["available"] == false {
+                crate::logs::warn(format!("{key}: not possible with this version of the game: {}", now[id]["error"].as_str().unwrap_or("?")));
+                continue;
+            }
             let r = set(m, true);
             if r["ok"] != true {
                 crate::logs::warn(format!("{key}: {}", r["error"].as_str().unwrap_or("?")));
@@ -1395,6 +1403,103 @@ mod tests {
             assert!(now == std::fs::read(std::env::var("ACECM_TEST_EXE").unwrap()).unwrap(), "not the original again");
         }
         assert!(change(b"MZ not an exe", Mod::Fast, true).is_err());
+    }
+
+    /// The switches as a user has them, on COPIES. ACECM_TEST_UPD=<a folder
+    /// for tests; ACECM_DATA lies in it, its config.json names
+    /// game\AssettoCorsaEVO.exe there>, ACECM_TEST_STATES=name=exe;name=exe..
+    /// (the first one: unmodified), ACECM_TEST_OTHER=<some other program>.
+    #[test]
+    fn the_exe_of_a_user() {
+        let Ok(root) = std::env::var("ACECM_TEST_UPD").map(PathBuf::from) else { return };
+        let exe = root.join("game").join("AssettoCorsaEVO.exe");
+        assert!(Path::new(&backend::game_exe()) == exe && crate::paths::data().starts_with(&root), "not the test's files");
+        assert!(!procs::game_running(), "the game runs");
+        let states = std::env::var("ACECM_TEST_STATES").unwrap();
+        let states: Vec<(String, Vec<u8>)> = states.split(';').map(|s| s.split_once('=').unwrap()).map(|(n, p)| (n.to_string(), std::fs::read(p).unwrap())).collect();
+        let stock = &states[0].1;
+        let (now, bak) = (|| std::fs::read(&exe).unwrap(), PathBuf::from(format!("{}.bak_prestart", exe.display())));
+        let files = || { let mut v: Vec<String> = std::fs::read_dir(exe.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); v.sort(); v };
+        let put = |b: &[u8]| {
+            for f in files() {
+                std::fs::remove_file(exe.with_file_name(f)).unwrap();
+            }
+            std::fs::write(&exe, b).unwrap();
+        };
+        let wish = |on: bool| { crate::config::save(&json!({"fast_start": on, "skip_menu": on, "live_cars": on})).unwrap(); };
+        let all = |v: bool| MODS.iter().all(|m| state()[m.1]["applied"] == v);
+        for (n, b) in &states {
+            put(b);
+            println!("{n}: at first {}", state());
+            // what other mods of ACECM have changed stays; ours go
+            let mut bare = b.clone();
+            for m in MODS {
+                if let Ok(Some(x)) = change(&bare, m.0, false) { bare = x }
+            }
+            for m in MODS {
+                let r = choose(m.1, true);
+                assert!(r["ok"] == true, "{n}: {}: {r}", m.1);
+            }
+            assert!(all(true), "{n}: {}", state());
+            assert!(crate::config::load()["fast_start"] == true && crate::config::load()["live_cars"] == true);
+            assert!(files() == ["AssettoCorsaEVO.exe", "AssettoCorsaEVO.exe.bak_prestart"], "{n}: {:?}", files());
+            assert!(std::fs::read(&bak).unwrap() == *b, "{n}: the backup is something else");
+            for m in MODS {
+                assert!(choose(m.1, false)["ok"] == true);
+            }
+            assert!(all(false) && now() == bare, "{n}: not as before");
+            println!("  in and out: as before {}, the bytes of {:?}", bare == *b, states.iter().find(|s| s.1 == bare).map(|s| &s.0));
+        }
+        // Steam puts the original back, the wishes stay: all in again at the
+        // next launch; and the old backup is of this build
+        wish(true);
+        put(stock);
+        ensure();
+        assert!(all(true) && std::fs::read(&bak).unwrap() == *stock);
+        // another build of the same size: a new backup, the old one aside
+        let mut other = stock.clone();
+        let pe = u32::from_le_bytes(other[0x3c..0x40].try_into().unwrap()) as usize;
+        other[pe + 8] ^= 1;
+        std::fs::write(&exe, &other).unwrap();
+        ensure();
+        assert!(all(true) && std::fs::read(&bak).unwrap() == other, "the backup is of another build");
+        // read only
+        put(stock);
+        let ro = |on: bool| { let mut p = std::fs::metadata(&exe).unwrap().permissions(); p.set_readonly(on); std::fs::set_permissions(&exe, p).unwrap(); };
+        ro(true);
+        let r = choose("fast", true);
+        assert!(r["ok"] == true && now() != *stock && std::fs::metadata(&exe).unwrap().permissions().readonly(), "{r}");
+        assert!(choose("fast", false)["ok"] == true && now() == *stock);
+        ro(false);
+        // held open as a running program holds it (no writing, no deleting)
+        put(stock);
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&exe).unwrap();
+            let r = choose("fast", true);
+            println!("held open: {r}");
+            assert!(r["ok"] == false);
+            drop(held);
+        }
+        assert!(now() == *stock && files().len() == 2, "{:?}", files());
+        // a version nobody knows: refused, not a byte changed, no wish lost
+        for (n, b) in [("another program", std::fs::read(std::env::var("ACECM_TEST_OTHER").unwrap()).unwrap()), ("zeroes", vec![0; 5 << 20]), ("cut off", stock[..stock.len() / 3].to_vec()), ("empty", vec![])] {
+            put(&b);
+            let t = std::time::Instant::now();
+            let s = state();
+            println!("{n}: {:.1} s: {s}", t.elapsed().as_secs_f64());
+            assert!(MODS.iter().all(|m| s[m.1]["applied"] == false));
+            let t = std::time::Instant::now();
+            wish(true);
+            ensure();
+            println!("  at a launch: {:.2} s", t.elapsed().as_secs_f64());
+            for m in MODS {
+                let r = choose(m.1, true);
+                assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("nothing was changed"), "{r}");
+            }
+            assert!(now() == b && files() == ["AssettoCorsaEVO.exe"], "{n}: {:?}", files());
+        }
+        wish(false);
     }
 
     /// Every part alone, in many orders, from the exes that are out there.

@@ -222,6 +222,7 @@ pub fn launch_game(extra_args: &[String]) -> Value {
         if !truthy(inspector.get("ok")) {
             let extra = if truthy(inspector.get("needs_admin")) { " Run ACECM as administrator once to allow the write." } else { "" };
             let e = inspector.get("error").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("could not enable the menu inspector");
+            let e = if e.contains("not found (or") { "The game was updated and this ACECM does not know the new version yet. Until ACECM has an update, start the game from Steam" } else { e };
             return json!({"ok": false, "error": format!("{e}{extra}"), "needs_admin": inspector.get("needs_admin"), "inspector": inspector});
         }
     }

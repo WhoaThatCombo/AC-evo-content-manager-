@@ -230,6 +230,7 @@ fn main() {
     // a swap that was scheduled has run (or given up) by the time anything
     // binds this port again: a flag left behind made Restart quit for good
     let _ = std::fs::remove_file(updater::pending_path());
+    updater::drop_leftovers();
     updater::consume_rollback();
     // the UI, catalogs and viewer this exe carries (release builds)
     acecm::bundle::ensure();

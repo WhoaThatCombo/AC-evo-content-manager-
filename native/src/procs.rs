@@ -361,6 +361,10 @@ static GAME_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// Is the game itself running? (backend._game_running)
 pub fn game_running() -> bool {
+    // (tests on copies, on a PC where the real game may run)
+    if cfg!(test) && std::env::var_os("ACECM_TEST_NO_GAME").is_some() {
+        return false;
+    }
     let up = !pids_named(&["AssettoCorsaEVO"]).is_empty();
     GAME_SEEN.store(up, std::sync::atomic::Ordering::Relaxed);
     up
