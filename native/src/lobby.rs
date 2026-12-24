@@ -48,7 +48,8 @@ pub fn event(profile: &Value) -> Map<String, Value> {
     let custom = sv(profile, "custom_track").trim().to_string();
     let mut m = Map::new();
     if sv(profile, "game_mode").to_uppercase().ends_with("FREEROAM") {
-        m.insert("track".into(), json!("Eifel"));
+        let map = sv(profile, "fr_map").trim().to_string();
+        m.insert("track".into(), json!(if map.is_empty() { "Eifel".to_string() } else { map }));
         m.insert("layout".into(), json!("Freeroam"));
         m.insert("event_name".into(), json!("Freeroam"));
         m.insert("track_index".into(), json!(0));

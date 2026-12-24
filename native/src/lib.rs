@@ -24,6 +24,7 @@ pub mod damage;
 pub mod detect;
 pub mod drive;
 pub mod events;
+pub mod freeroam;
 pub mod freeroamwalls;
 pub mod evodrive;
 pub mod evonethost;

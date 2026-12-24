@@ -414,7 +414,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/trackdeploy" | "/api/tracks/missing" | "/api/splines"
             | "/api/share/auto" | "/api/browser/local" | "/api/lobby"
             | "/api/profiles" | "/api/server/status" | "/api/server/log"
-            | "/api/startmods" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
+            | "/api/startmods" | "/api/freeroam/map" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
             | "/api/browser" | "/api/drive/status"
             | "/api/registry/list" | "/api/registry/manifest" | "/api/registry/file" | "/api/registry/pack" | "/api/registry/acemod"
             | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" | "/api/browser/needs"
@@ -1220,6 +1220,8 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             let restore = bs("action").to_lowercase() == "restore";
             json_resp(200, &blocking(move || if restore { crate::backend::restore_redirect() } else { crate::backend::apply_redirect() }).await)
         }
+        // what a map offers for free roam ("" is Eifel)
+        (false, "/api/freeroam/map") => { let t = q_get(&query, "track").unwrap_or_default(); json_resp(200, &blocking(move || crate::freeroam::map_info(&t)).await) }
         // the two mods of the game's exe that make it start faster
         (false, "/api/startmods") => json_resp(200, &blocking(crate::startpatch::state).await),
         (true, "/api/startmods") => {

@@ -24,7 +24,7 @@ use crate::{autoshare, content, damage, detect, lobby, logs, paths, procs, profi
             splines, trackdeploy, trackimport, tracktables};
 
 pub fn template() -> Map<String, Value> {
-    match serde_json::from_str::<Value>(r#"{"name": "New server", "track_index": 18, "game_mode": "PRACTICE", "session_type": "UNRANKED", "ai": 0, "skill_min": 70, "skill_max": 95, "max_players": 90, "tcp_port": 9700, "http_port": 8080, "tod_hour": 13, "tod_minute": 0, "time_mult": 0, "weather": "CLEAR", "weather_behaviour": "STATIC", "grip": "OPTIMUM", "tuning": "TuningAllowed", "pi_min": 0.0, "pi_max": 0.0, "practice_duration": 9999, "cycle": false, "driver_password": "", "spectator_password": "", "admin_password": "", "cars": [], "allow_kunos": true, "mods": "", "entry_list_path": "", "results_path": "", "entry_list_url": "", "results_post_url": "", "tcp_internal_port": 0, "udp_internal_port": 0, "overtime_wait": 10, "max_wait_to_box": 10, "track_label": "", "custom_track": "", "penalties": false, "damage_pct": 100, "car_cut_tyres_out": 4, "warning_trigger_countdown": 3, "time_penalty_ms": 5000, "tod_year": 2024, "tod_month": 8, "tod_day": 15, "tod_second": 0, "no_lobby": false, "write_results": false, "export_json": false, "car_handicaps": "", "telemetry": true, "log": "vai_server.log"}"#) {
+    match serde_json::from_str::<Value>(r#"{"name": "New server", "track_index": 18, "game_mode": "PRACTICE", "session_type": "UNRANKED", "ai": 0, "skill_min": 70, "skill_max": 95, "max_players": 90, "tcp_port": 9700, "http_port": 8080, "tod_hour": 13, "tod_minute": 0, "time_mult": 0, "weather": "CLEAR", "weather_behaviour": "STATIC", "grip": "OPTIMUM", "tuning": "TuningAllowed", "pi_min": 0.0, "pi_max": 0.0, "practice_duration": 9999, "cycle": false, "driver_password": "", "spectator_password": "", "admin_password": "", "cars": [], "allow_kunos": true, "mods": "", "entry_list_path": "", "results_path": "", "entry_list_url": "", "results_post_url": "", "tcp_internal_port": 0, "udp_internal_port": 0, "overtime_wait": 10, "max_wait_to_box": 10, "track_label": "", "custom_track": "", "fr_map": "", "penalties": false, "damage_pct": 100, "car_cut_tyres_out": 4, "warning_trigger_countdown": 3, "time_penalty_ms": 5000, "tod_year": 2024, "tod_month": 8, "tod_day": 15, "tod_second": 0, "no_lobby": false, "write_results": false, "export_json": false, "car_handicaps": "", "telemetry": true, "log": "vai_server.log"}"#) {
         Ok(Value::Object(m)) => m,
         _ => Map::new(),
     }
@@ -355,12 +355,26 @@ fn server_track_names() -> Vec<String> {
     tracktables::registered_names(&blob).map(|s| s.into_iter().collect()).unwrap_or_default()
 }
 
+fn is_freeroam(profile: &Value) -> bool {
+    sv(profile, "game_mode").to_uppercase().ends_with("FREEROAM")
+}
+
+/// The profile with the track it really runs: free roam has its own map choice
+/// ("" is Eifel) and leaves the race track alone.
+fn with_real_track(mut profile: Value) -> Value {
+    if is_freeroam(&profile) {
+        let map = sv(&profile, "fr_map").trim().to_string();
+        profile["custom_track"] = json!(map);
+    }
+    profile
+}
+
 /// Why this profile's custom track would fail, or "" if fine. ⚠ A name the
 /// server cannot resolve is a crash ("Trying to load a message with an
 /// empty path"), not an error - check first and say what is wrong.
 fn custom_track_problem(profile: &Value) -> String {
     let name = sv(profile, "custom_track").trim().to_string();
-    if name.is_empty() || sv(profile, "game_mode").to_uppercase().ends_with("FREEROAM") {
+    if name.is_empty() {
         return String::new();
     }
     let known = server_track_names();
@@ -410,6 +424,7 @@ pub fn encode_blob(v: &Value) -> String {
 
 /// The two blobs the exe is launched with (start_vai_server.main).
 pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
+    let profile = &with_real_track(profile.clone());
     let game_mode = { let g = sv(profile, "game_mode"); if g.is_empty() { "PRACTICE".into() } else { g } };
     let freeroam = game_mode.to_uppercase().trim_start_matches("GAMEMODETYPE_") == "FREEROAM";
     let events_file = if freeroam { "events_freeroam.json" }
@@ -426,7 +441,10 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
     if evs.is_empty() {
         return Err(format!("{events_file} lists no events"));
     }
-    let mut ev = evs[idx as usize].clone();
+    let map = if freeroam { sv(profile, "custom_track") } else { String::new() };
+    let mut ev = if map.is_empty() { evs[idx as usize].clone() } else {
+        crate::freeroam::find_event(&evs, &map).ok_or_else(|| format!("'{map}' is not set up for free roam on this server"))?
+    };
     if let Some(c) = (!freeroam).then(|| custom_event(profile)).flatten() {
         if let (Some(e), Value::Object(w)) = (ev.as_object_mut(), c) {
             e.extend(w);
@@ -516,7 +534,8 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
             gc.insert("freeroam_experience".into(),
                 json!(format!("FreeRoamExperience_{}", pick("fr_experience", &["Easy", "Realistic"], "Realistic"))));
             gc.insert("freeroam_traffic_quantity".into(),
-                json!(format!("FreeRoamTrafficQuantity_{}", pick("fr_traffic", &["Off", "Low", "Medium", "High"], "Medium"))));
+                json!(format!("FreeRoamTrafficQuantity_{}", if !map.is_empty() && !crate::freeroam::has_traffic(&map) { "Off".into() }
+                    else { pick("fr_traffic", &["Off", "Low", "Medium", "High"], "Medium") })));
             gc.insert("freeroam_traffic_mode".into(),
                 json!(format!("FreeRoamTrafficMode_{}", pick("fr_traffic_mode", &["Standard", "Realistic"], "Standard"))));
             gc.insert("freeroam_enable_traffic_collisions".into(),
@@ -581,7 +600,8 @@ fn release(ports: &[i64]) {
     }
 }
 
-fn start_inner(mut profile: Value) -> Value {
+fn start_inner(profile: Value) -> Value {
+    let mut profile = with_real_track(profile);
     let id = sv(&profile, "id");
     let mut bad = custom_track_problem(&profile);
     if !bad.is_empty() {
@@ -601,6 +621,16 @@ fn start_inner(mut profile: Value) -> Value {
         }
         if !bad.is_empty() {
             return json!({"ok": false, "error": bad});
+        }
+    }
+    let map = sv(&profile, "custom_track");
+    if is_freeroam(&profile) && !map.is_empty() {
+        let r = crate::freeroam::ensure(&map);
+        if r["ok"] != true {
+            return json!({"ok": false, "error": sv(&r, "error")});
+        }
+        if r["changed"] == true {
+            logs::info(format!("'{map}' set up for free roam on the server: {}", r["spawns"]));
         }
     }
     let _ = autoshare::sync(&profile, true);
