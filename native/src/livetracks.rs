@@ -53,6 +53,22 @@ pub fn give(tables: (&[u8], &[u8]), name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The next free roam alone goes to the map `name` (empty: to Eifel, as the
+/// game has it), with `places`, its table of places to start from; until the
+/// player is back in the garage. Waits for the game's answer.
+pub fn roam(name: &str, places: &[u8]) -> Result<(), String> {
+    if name.is_empty() {
+        return crate::liveadd::roam("");
+    }
+    let f = loose()[0].with_file_name("freeroam_spawns.table");
+    std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| safefs::write_atomic(&f, places)).map_err(|e| format!("{}: {e}", f.display()))?;
+    let r = crate::liveadd::roam(name);
+    // (read; and the next start takes the one of content.kspkg anyway)
+    let _ = std::fs::remove_file(&f);
+    let _ = std::fs::remove_dir(f.parent().unwrap());
+    r
+}
+
 /// content.kspkg has everything now.
 pub fn clear() {
     for f in loose() {
@@ -105,6 +121,18 @@ mod tests {
         let first = tables().unwrap();
         assert!(row(&first.0) && !row(&packed()));
         assert!(crate::trackimport::track_map(true).values().any(|v| v == &Value::from(id.clone())));
+        // free roam alone there: the row is in, and the game takes the map
+        let name = crate::converttrack::decl_of(&id).unwrap()["display_name"].as_str().unwrap().to_string();
+        let roam_rows = |b: &[u8]| crate::tracktables::container_rows(b, &name).unwrap().iter().filter(|r| crate::freeroam::is_roam_row(&crate::tracktables::emit_bytes(8, &r.1))).count();
+        let own = crate::freeroam::own_maps().to_string().contains(&id);
+        assert!(own && roam_rows(&first.1) == 1, "{own} {}", roam_rows(&first.1));
+        assert!(crate::converttrack::roam_ready(&id) == Ok(true));
+        let (place, places) = crate::freeroam::start_place(&name, "").unwrap();
+        println!("starts at {place}");
+        roam(&name, &places).unwrap();
+        roam("", &[]).unwrap();
+        assert!(roam(&name, b"broken").is_err());
+        assert!(!loose()[0].with_file_name("freeroam_spawns.table").exists());
         // built again: only the files, the game knows it
         std::fs::write(built.join("again.txt"), "2").unwrap();
         install();
@@ -116,6 +144,14 @@ mod tests {
         std::env::set_var("ACECM_TEST_GAME", "0");
         crate::converttrack::write_due_rows();
         assert!(row(&packed()) && tables().is_none() && loose().iter().all(|f| !f.exists()));
+        // as an earlier ACECM installed it: then the row comes with the game closed
+        assert!(crate::converttrack::roam_ready(&id) == Ok(true));
+        let tc = entry(r"system\track_containers.table");
+        let old = crate::tracktables::replace_rows_exact(&tc, &|r| crate::freeroam::is_roam_row(r) && memchr::memmem::find(r, id.as_bytes()).is_some(), &[]).unwrap();
+        crate::kspkg_write::write_inplace(&PathBuf::from(crate::trackdeploy::client_kspkg().unwrap()), &[(r"system\track_containers.table".into(), old)]).unwrap();
+        assert!(roam_rows(&entry(r"system\track_containers.table")) == 0 && crate::converttrack::roam_ready(&id) == Ok(false));
+        crate::converttrack::roam_rows_now(&id).unwrap();
+        assert!(entry(r"system\track_containers.table") == tc && crate::converttrack::roam_ready(&id) == Ok(true));
         // taken out again: no row of it is left
         let r = crate::converttrack::uninstall(&serde_json::json!({"id": id}));
         assert!(r["ok"] == true, "{r}");

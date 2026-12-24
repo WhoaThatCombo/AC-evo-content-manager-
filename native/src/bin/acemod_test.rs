@@ -37,7 +37,7 @@ fn main() {
     println!("{:.1} s: {r}", t.elapsed().as_secs_f64());
 }
 
-/// An encrypted archive with nothing but the client's two track tables
+/// An encrypted archive with nothing but the client's tables of tracks
 /// (read from the real game, which is not written).
 fn fake_archive(out: &std::path::Path) -> serde_json::Value {
     use acecm::kspkg::{decrypt, BUCKET, TABLE};
@@ -45,6 +45,7 @@ fn fake_archive(out: &std::path::Path) -> serde_json::Value {
     let g = std::path::Path::new(&game);
     let tk = acecm::trackdeploy::read_entry(g, r"system\tracks.table").expect("tracks.table");
     let tc = acecm::trackdeploy::read_entry(g, r"system\track_containers.table").expect("track_containers.table");
+    let fr = acecm::trackdeploy::read_entry(g, r"system\freeroam_spawns.table").expect("freeroam_spawns.table");
     let seed = out.with_extension("seed.kspkg");
     let mut table = vec![0u8; TABLE as usize];
     let first = acecm::kspkg_write::bucket("system", 0, 0, Some(acecm::kspkg_write::KIND_DIR)).unwrap();
@@ -55,7 +56,7 @@ fn fake_archive(out: &std::path::Path) -> serde_json::Value {
         decrypt(c, 0);
     }
     std::fs::write(&seed, &table).unwrap();
-    let r = acecm::kspkg_write::write_archive(&seed, out, &[(r"system\tracks.table".into(), tk), (r"system\track_containers.table".into(), tc)]);
+    let r = acecm::kspkg_write::write_archive(&seed, out, &[(r"system\tracks.table".into(), tk), (r"system\track_containers.table".into(), tc), (r"system\freeroam_spawns.table".into(), fr)]);
     let _ = std::fs::remove_file(&seed);
     r.unwrap_or_else(|e| json!({"error": e}))
 }

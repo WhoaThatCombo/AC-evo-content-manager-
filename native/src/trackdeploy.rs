@@ -497,7 +497,8 @@ pub fn register_track_into(pkg: &Path, folder: &str, meta: &Value, check_game: b
     if display.is_empty() {
         display = display_name_for(folder);
     }
-    let decl = declared(&Path::new(&trackimport::tracks_dir()).join(folder), folder);
+    let dir = Path::new(&trackimport::tracks_dir()).join(folder);
+    let decl = declared(&dir, folder).map(|d| Declared { containers: crate::freeroam::client_rows(&dir, &d.display, d.containers), ..d });
     if let Some(d) = &decl {
         display = d.display.clone();
     }

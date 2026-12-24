@@ -136,7 +136,11 @@ fn named(display: &str, dir: &Path) -> Vec<Group> {
 /// Where a map lets you start: the places its maker named, its pit places,
 /// then its grid.
 pub fn groups(display: &str, t: &trackdeploy::TrackFolder) -> Vec<Group> {
-    let mut out = named(display, &Path::new(&trackimport::tracks_dir()).join(&t.own_folder));
+    groups_in(&Path::new(&trackimport::tracks_dir()).join(&t.own_folder), display, t)
+}
+
+fn groups_in(dir: &Path, display: &str, t: &trackdeploy::TrackFolder) -> Vec<Group> {
+    let mut out = named(display, dir);
     for (what, prefix) in [("Pit lane", r"\containers\spawnpoints_pitlane"), ("Start grid", r"\containers\spawnpoints_grid")] {
         let found: Vec<_> = t.files.iter().filter(|(k, _)| k.to_lowercase().contains(prefix)).map(|(_, b)| places(b)).collect();
         // (several layouts: the one with the most places)
@@ -210,13 +214,15 @@ fn start_scenes(t: &trackdeploy::TrackFolder) -> Vec<String> {
     out
 }
 
-/// The containers table with a Freeroam row for a track that has other rows.
-fn with_row(table: &[u8], display: &str, folder: &str, layout_scene: &str, starts: &[String], n: usize) -> Result<Vec<u8>, String> {
-    let text = |b: &[u8], num: u64| crate::pb::walk(b).unwrap_or_default().into_iter()
-        .filter(|f| f.num == num && f.wire == 2).map(|f| String::from_utf8_lossy(f.val.bytes()).into_owned()).collect::<Vec<_>>();
-    let have = tracktables::container_rows(table, display)?;
+fn text(b: &[u8], num: u64) -> Vec<String> {
+    crate::pb::walk(b).unwrap_or_default().into_iter().filter(|f| f.num == num && f.wire == 2)
+        .map(|f| String::from_utf8_lossy(f.val.bytes()).into_owned()).collect()
+}
+
+/// A Freeroam row for a track that has other rows, `have` (their contents).
+fn new_row(have: &[Vec<u8>], display: &str, folder: &str, layout_scene: &str, starts: &[String], n: usize) -> Vec<u8> {
     let mut scenes: Vec<String> = vec![format!("content\\tracks\\{folder}\\containers\\{layout_scene}.scene")];
-    if let Some((_, b)) = have.iter().find(|(_, b)| text(b, 1).first().map(String::as_str) != Some(LAYOUT)) {
+    if let Some(b) = have.iter().find(|b| text(b, 1).first().map(String::as_str) != Some(LAYOUT)) {
         for s in text(b, 11) {
             if !left_out(&s) && !scenes.contains(&s) {
                 scenes.push(s);
@@ -234,13 +240,56 @@ fn with_row(table: &[u8], display: &str, folder: &str, layout_scene: &str, start
     b.extend(emit_bytes(14, LAYOUT.as_bytes()));
     b.extend(int(16, 1));
     b.extend(int(17, 1));
-    let row = emit_bytes(8, &b);
-    tracktables::replace_rows_exact(table, &|r| {
-        crate::pb::walk(r).unwrap_or_default().iter().filter(|f| f.num == 8 && f.wire == 2).any(|f| {
-            let b = f.val.bytes();
-            text(b, 10).first().map(String::as_str) == Some(display) && text(b, 1).first().map(String::as_str) == Some(LAYOUT)
-        })
-    }, &[row])
+    emit_bytes(8, &b)
+}
+
+/// What a row of the containers table says (its field 8).
+fn body(row: &[u8]) -> Vec<u8> {
+    crate::pb::walk(row).unwrap_or_default().iter().find(|f| f.num == 8 && f.wire == 2).map(|f| f.val.bytes().to_vec()).unwrap_or_default()
+}
+
+pub fn is_roam_row(row: &[u8]) -> bool {
+    text(&body(row), 1).first().map(String::as_str) == Some(LAYOUT)
+}
+
+/// The containers table with a Freeroam row for a track that has other rows.
+fn with_row(table: &[u8], display: &str, folder: &str, layout_scene: &str, starts: &[String], n: usize) -> Result<Vec<u8>, String> {
+    let have: Vec<Vec<u8>> = tracktables::container_rows(table, display)?.into_iter().map(|r| r.1).collect();
+    let row = new_row(&have, display, folder, layout_scene, starts, n);
+    tracktables::replace_rows_exact(table, &|r| is_roam_row(r) && text(&body(r), 10).first().map(String::as_str) == Some(display), &[row])
+}
+
+/// The rows a map brings along for the GAME's own list of scenes, and one for
+/// free roam when it has places to start from: with it one can drive there
+/// alone (`start_place`).
+pub fn client_rows(dir: &Path, display: &str, mut rows: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    if rows.is_empty() || rows.iter().any(|r| is_roam_row(r)) {
+        return rows;
+    }
+    let Ok(t) = trackdeploy::read_track_folder(dir, None) else { return rows };
+    let most = groups_in(dir, display, &t).iter().filter(|g| g.start).map(|g| g.places.len()).max();
+    if let (Some(n), Some((_, layout))) = (most, t.containers.iter().find(|(r, _)| r == "layout")) {
+        let have: Vec<Vec<u8>> = rows.iter().map(|r| body(r)).collect();
+        rows.push(new_row(&have, display, &t.folder, layout, &start_scenes(&t), n));
+    }
+    rows
+}
+
+/// Driving alone on a map of one's own: (the full name of the place `want`, or
+/// of the first, and the game's table of places with this map's in it).
+pub fn start_place(display: &str, want: &str) -> Result<(String, Vec<u8>), String> {
+    let gs = groups(display, &installed(display)?);
+    let starts = || gs.iter().filter(|g| g.start);
+    let at = starts().find(|g| short(&g.name) == want || g.name == want).or_else(|| starts().next())
+        .ok_or(format!("'{display}' has no place to start from"))?;
+    let pkg = trackdeploy::client_kspkg().ok_or("client content.kspkg not found")?;
+    let table = trackdeploy::read_entry(Path::new(&pkg), SPAWNS).ok_or("the game has no table of start places")?;
+    Ok((at.name.clone(), with_groups(&table, display, &gs)?))
+}
+
+/// A place's name without its map's.
+fn short(name: &str) -> &str {
+    name.rsplit(" - ").next().unwrap_or("")
 }
 
 fn event(display: &str, gs: &[Group]) -> Value {
@@ -283,12 +332,29 @@ pub fn map_info(display: &str) -> Value {
         Ok(t) => {
             let gs = groups(display, &t);
             let ok = !gs.is_empty();
-            json!({"ok": ok, "spawns": gs.iter().filter(|g| g.start).map(|g| g.name.rsplit(" - ").next().unwrap_or("").to_string()).collect::<Vec<_>>(),
+            json!({"ok": ok, "spawns": gs.iter().filter(|g| g.start).map(|g| short(&g.name).to_string()).collect::<Vec<_>>(),
                    "traffic": has_traffic(display),
                    "error": if ok { Value::Null } else { json!("this map has no pit or grid places to start from") }})
         }
         Err(e) => json!({"ok": false, "spawns": [], "traffic": false, "error": e}),
     }
+}
+
+/// The maps of one's own that one can drive alone on: [{name, folder}]. (Only
+/// a look whether they have pit or grid places: `map_info` reads them.)
+pub fn own_maps() -> Value {
+    let root = trackimport::tracks_dir();
+    let mut out: Vec<Value> = trackimport::track_map(false).iter().filter_map(|(name, f)| {
+        let folder = f.as_str().filter(|f| !f.is_empty())?;
+        let dir = Path::new(&root).join(folder);
+        let starts = || std::fs::read_dir(dir.join("containers")).into_iter().flatten().flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.starts_with("spawnpoints_pitlane") || n.starts_with("spawnpoints_grid")
+        });
+        (dir.join("ui").join("track_decl.json").is_file() && starts()).then(|| json!({"name": name, "folder": folder}))
+    }).collect();
+    out.sort_by_key(|m| m["name"].as_str().unwrap_or("").to_lowercase());
+    json!(out)
 }
 
 /// Does the map bring roads for the traffic? (Few do; without them it is off.)

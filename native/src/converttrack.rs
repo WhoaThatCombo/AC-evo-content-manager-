@@ -379,20 +379,25 @@ pub(crate) fn matchers(ids: &[String], name: &str) -> (impl Fn(&[u8]) -> bool, i
     (t, c)
 }
 
-/// Swap the declaration rows into the client content.kspkg; the rows of
-/// `also` (earlier conversions this one replaces) go too.
-fn declare(decl: &Value, id: &str, also: &[String]) -> Result<Value, String> {
-    let name = decl["display_name"].as_str().unwrap_or("");
+/// The rows of the track in `dir` for the game's two tables: those of its
+/// declaration, and one for free roam (freeroam.rs).
+fn rows_of(decl: &Value, dir: &Path) -> Result<(Vec<u8>, Vec<Vec<u8>>), String> {
     let row = decl["tracks_table_row"].as_str().and_then(unhex).ok_or("declaration without a tracks.table row")?;
     let crs: Vec<Vec<u8>> = decl["container_rows"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(unhex)).collect()).unwrap_or_default();
     if crs.is_empty() {
         return Err("declaration without container rows".into());
     }
+    Ok((row, crate::freeroam::client_rows(dir, decl["display_name"].as_str().unwrap_or(""), crs)))
+}
+
+/// Swap the declaration rows into the client content.kspkg; the rows of
+/// `also` (earlier conversions this one replaces) go too.
+fn declare(decl: &Value, id: &str, also: &[String]) -> Result<Value, String> {
+    let (row, crs) = rows_of(decl, &tracks_dir().join(id))?;
     let mut ids = vec![id.to_string()];
     ids.extend(also.iter().cloned());
     // rows go by folder only: a name match could be another track's
     // (install_built refuses a clashing name first)
-    let _ = name;
     let (t, c) = matchers(&ids, "");
     write_tables(&t, &c, &[row], &crs)
 }
@@ -425,8 +430,7 @@ fn tables_now() -> Result<(Vec<u8>, Vec<u8>), String> {
 
 /// The running game gets this track's rows, through tables of its own.
 fn give_rows(decl: &Value, id: &str) -> Result<(), String> {
-    let row = decl["tracks_table_row"].as_str().and_then(unhex).ok_or("declaration without a tracks.table row")?;
-    let crs: Vec<Vec<u8>> = decl["container_rows"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(unhex)).collect()).unwrap_or_default();
+    let (row, crs) = rows_of(decl, &tracks_dir().join(id))?;
     let (tk, tc) = tables_now()?;
     let (t, c) = matchers(&[id.to_string()], "");
     let new = (crate::tracktables::replace_rows_exact(&tk, &t, &[row])?, with_containers(&tc, &c, &crs)?);
@@ -453,8 +457,9 @@ pub fn write_due_rows() {
 }
 
 /// The running game's lists fit this map: the same containers are there. Its
-/// row in the track list may differ (length, pit boxes); true: it does.
-fn known_to_the_game(decl: &Value, id: &str) -> Result<bool, String> {
+/// row in the track list may differ (length, pit boxes), and the one for free
+/// roam (earlier ACECMs did not write it); true: it does.
+fn known_to_the_game(decl: &Value, id: &str, dir: &Path) -> Result<bool, String> {
     let (tk, tc) = tables_now()?;
     let (t, c) = matchers(&[id.to_string()], "");
     let pick = |blob: &[u8], m: &dyn Fn(&[u8]) -> bool| -> Result<Vec<Vec<u8>>, String> {
@@ -464,12 +469,33 @@ fn known_to_the_game(decl: &Value, id: &str) -> Result<bool, String> {
         v.sort();
         Ok(v)
     };
-    let mut want: Vec<Vec<u8>> = decl["container_rows"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(unhex)).collect()).unwrap_or_default();
+    let (row, mut want) = rows_of(decl, dir)?;
     want.sort();
-    if want.is_empty() || pick(&tc, &|r| c(r) || want.iter().any(|w| w == r))? != want {
+    let mut have = pick(&tc, &|r| c(r) || want.iter().any(|w| w == r))?;
+    let same = have == want;
+    for l in [&mut have, &mut want] {
+        l.retain(|r| !crate::freeroam::is_roam_row(r));
+    }
+    if have != want {
         return Err("Close the game first: it does not know this map yet (or not all of its parts), and reads its list of maps only when it starts.".into());
     }
-    Ok(pick(&tk, &t)? != [decl["tracks_table_row"].as_str().and_then(unhex).unwrap_or_default()])
+    Ok(!same || pick(&tk, &t)? != [row])
+}
+
+/// Free roam alone on the installed map `id`: can the game's lists do that?
+/// Ok(false): only with the game closed and `roam_rows_now`.
+pub fn roam_ready(id: &str) -> Result<bool, String> {
+    let d = decl_of(id).ok_or("this map was not made with ACECM, so you cannot drive there alone")?;
+    let dir = tracks_dir().join(id);
+    if !rows_of(&d, &dir)?.1.iter().any(|r| crate::freeroam::is_roam_row(r)) {
+        return Err("this map has no pit or grid places to start from".into());
+    }
+    Ok(matches!(known_to_the_game(&d, id, &dir), Ok(false)))
+}
+
+pub fn roam_rows_now(id: &str) -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    declare(&decl_of(id).ok_or("the map is gone")?, id, &[]).map(|_| ())
 }
 
 /// Another installed track (not one of `ours`) already called `name` in
@@ -551,7 +577,7 @@ pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Valu
     // the running game reads a map's files anew each time it loads it
     let mut later = false;
     if running {
-        later = match known_to_the_game(&decl, id) {
+        later = match known_to_the_game(&decl, id, built) {
             // (with the live mod a new track, or a changed entry, goes in too)
             Err(_) if livetracks::able() => true,
             r => r?,

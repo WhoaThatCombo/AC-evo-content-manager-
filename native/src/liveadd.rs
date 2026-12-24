@@ -191,8 +191,46 @@ fn path_of(car: &str, dir: &str) -> String {
     std::path::absolute(&p).unwrap_or(p).to_string_lossy().into_owned()
 }
 
+/// Who asks the game for something: one at a time.
+static ASK: Mutex<()> = Mutex::new(());
+
+/// The map of the next free roam (livetracks.rs), empty: Eifel.
+pub fn roam(name: &str) -> Result<(), String> {
+    const NO: &str = "Restart the game and try again";
+    let t = Instant::now();
+    let _one = loop {
+        match ASK.try_lock() {
+            Ok(g) => break g,
+            Err(std::sync::TryLockError::Poisoned(g)) => break g.into_inner(),
+            Err(_) if t.elapsed() > Duration::from_secs(20) => return Err("a new car or track is still on its way into the game. Try again in a minute".into()),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let m = Shared::open().ok_or("the game could not be asked: no shared memory")?;
+    if name.len() > 200 {
+        return Err("the map's name is too long for the game".into());
+    }
+    let id = m.ask(&"*f".encode_utf16().chain(name.bytes().map(u16::from)).chain([0]).collect::<Vec<_>>());
+    let t = Instant::now();
+    while m.get(DONE) != id {
+        if t.elapsed() > Duration::from_secs(60) || !crate::livetracks::game() {
+            m.drop(id);
+            return Err(format!("the game did not take the map. {NO}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let r = m.get(RESULT) as i32;
+    logs::info(format!("live cars: free roam on {name:?}: {r} after {:.1} s ({} us)", t.elapsed().as_secs_f64(), m.get(TOOK)));
+    match r {
+        1 => Ok(()),
+        -1 => Err(format!("the running game has the start parts of an earlier ACECM. {NO}")),
+        _ => Err(format!("the game could not read the map's start places. {NO}")),
+    }
+}
+
 /// Ask for `path`: a package, or "*t", the loose tables of tracks.
 fn give(name: &str, path: &str, game: fn() -> bool) -> (&'static str, String) {
+    let _one = ASK.lock().unwrap_or_else(|e| e.into_inner());
     let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
     let Some(m) = Shared::open() else { return ("failed", "could not be offered to the game: no shared memory".into()) };
     if path.len() > 1000 {

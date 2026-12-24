@@ -74,7 +74,7 @@ unsafe fn UNWIND() -> usize {
     (*w).k[13]
 }
 // what startpatch.rs fills in: the address of `home` and of the state, as the exe is on disk, and live::At
-global_asm!(".globl home", ".balign 8", "home:", ".quad 0x1122334455667788", ".fill 32, 8, 0x5a");
+global_asm!(".globl home", ".balign 8", "home:", ".quad 0x1122334455667788", ".fill 35, 8, 0x5a");
 extern "C" {
     fn home();
 }

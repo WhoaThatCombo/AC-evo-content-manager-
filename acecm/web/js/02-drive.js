@@ -85,6 +85,7 @@ async function drivePage() {
     // the Free roam tab: driving alone, its servers, your own ones
     roam: pick.via === 'roam',
     fr_start: pick.fr_place || '',
+    fr_map: pick.fr_map || '',      // '' = Eifel
     fr_traffic: pick.fr_traffic || 'Medium',
     fr_traffic_mode: pick.fr_traffic_mode || 'Standard',
     fr_experience: pick.fr_experience || 'Realistic',
@@ -134,6 +135,7 @@ async function drivePage() {
       if (_driveSel[k] !== undefined && _driveSel[k] !== '' &&
           _driveSel[k] !== null) sel[k] = _driveSel[k];
     }
+    if (_driveSel.fr_map !== undefined) sel.fr_map = _driveSel.fr_map;
   }
   _driveSel = sel;
   // ⚠ Must run again when the public list lands, not only here: the list is
@@ -887,7 +889,26 @@ async function drivePage() {
     cl.append(cb, el('span', null, 'Traffic can hit you'));
     roamOpts.append(cl);
   }
-  onlBody.append(roamOpts);
+  /* The map: Eifel, or one of your own. Shown only when there is one. */
+  const roamMaps = d.fr_maps || [];
+  if (sel.fr_map && !roamMaps.some(m => m.name === sel.fr_map)) sel.fr_map = '';
+  const roamMap = el('label', 'f roam-map');
+  const roamNote = el('div', 'tiny dim roam-note');
+  let roamInfo = { map: '', spawns: d.fr_places || [], traffic: true };
+  {
+    const s = el('select');
+    [['', 'Eifel']].concat(roamMaps.map(m => [m.name, m.name])).forEach(([v, lab]) => {
+      const o = el('option', null, esc(lab));
+      o.value = v;
+      if (v === sel.fr_map) o.selected = true;
+      s.append(o);
+    });
+    s.onchange = () => { sel.fr_map = s.value; sel.fr_start = ''; paintAlone(); paintSelected(); };
+    roamMap.append(el('span', null, 'Map'), s);
+    roamMap.hidden = !roamMaps.length;
+    roamOpts.prepend(roamMap);
+  }
+  onlBody.append(roamOpts, roamNote);
   const onlFoot = el('div', 'onl-foot');
   const footSel = el('div', 'onl-sel');
   const footCar = el('div', 'onl-car');
@@ -966,6 +987,7 @@ async function drivePage() {
     manageBtn.style.display = tab === 'mine' ? '' : 'none';
     ipWrap.style.display = tab === 'mine' || tab === 'alone' ? 'none' : '';
     roamOpts.style.display = tab === 'alone' ? '' : 'none';
+    if (tab !== 'alone') roamNote.style.display = 'none';
     paintFavBtn();
     if (!pub) {
       onl.classList.remove('filters-open');
@@ -1829,27 +1851,51 @@ async function drivePage() {
 
   const isRoamServer = s => String(s.game_mode || '').toUpperCase().endsWith('FREEROAM');
 
-  /* Free roam alone: pick where you start, the game's own places. */
+  /* The start places of the map picked: asked for once each time it changes. */
+  async function loadRoamMap() {
+    const map = sel.fr_map;
+    roamInfo = { map, loading: true, spawns: [], traffic: true };
+    let m;
+    try { m = await api('freeroam/map?track=' + encodeURIComponent(map)); } catch (e) { m = null; }
+    if (sel.fr_map !== map) return;
+    roamInfo = Object.assign({ spawns: [], traffic: true }, m || { error: 'Could not read this map' }, { map });
+    if (sel.via === 'roam') { paintAlone(); paintSelected(); }
+  }
+
+  /* Free roam alone: pick where you start, the map's own places. */
   function paintAlone() {
     srvFilters.style.display = 'none';
     delete trkList.dataset.built;
     const q = (trkSearch.value || '').toLowerCase();
-    const places = d.fr_places || [];
+    const own = sel.fr_map;
+    if (own && roamInfo.map !== own) loadRoamMap();
+    const places = own ? roamInfo.spawns : (d.fr_places || []);
+    const need = own ? d.fr_maps_need : '';
+    roamNote.textContent = need || (own && !roamInfo.loading && !roamInfo.traffic
+      ? 'This map has no roads for traffic, so there is none.' : '');
+    roamNote.classList.toggle('need', !!need);
+    roamNote.style.display = roamNote.textContent ? '' : 'none';
     trkList.innerHTML = '';
     if (!places.length) {
-      trkList.append(el('div', 'empty',
-        'No start places found. They come with the dedicated server (free, on Steam): install it, or set its folder in Settings.'));
+      trkList.append(el('div', 'empty', own
+        ? (roamInfo.loading ? 'Reading the map…' : (roamInfo.error || 'This map has no places to start from'))
+        : 'No start places found. They come with the dedicated server (free, on Steam): install it, or set its folder in Settings.'));
       return;
     }
     if (!places.includes(sel.fr_start)) sel.fr_start = places[0];
     places.filter(n => n.toLowerCase().includes(q)).forEach(n => {
       const r = el('div', 'drive-row' + (n === sel.fr_start ? ' on' : ''));
       const t = el('div', 'grow');
-      t.append(el('div', 'name', esc(n)), el('div', 'tiny dim', 'Eifel'));
-      r.append(trackThumb('Eifel'), t);
+      t.append(el('div', 'name', esc(n)), el('div', 'tiny dim', esc(own || 'Eifel')));
+      r.append(trackThumb(roamFolder()), t);
       r.onclick = () => { sel.fr_start = n; paintAlone(); paintSelected(); };
       trkList.append(r);
     });
+  }
+
+  function roamFolder() {
+    const m = roamMaps.find(x => x.name === sel.fr_map);
+    return m ? m.folder : 'Eifel';
   }
 
   function newRoamServer() {
@@ -2055,8 +2101,8 @@ async function drivePage() {
       return;
     }
     if (sel.via === 'roam') {
-      paintHead(trkHead, 'api/thumb/track?folder=Eifel',
-                sel.fr_start || 'Pick a start place', 'Eifel · free roam alone', null);
+      paintHead(trkHead, 'api/thumb/track?folder=' + encodeURIComponent(roamFolder()),
+                sel.fr_start || 'Pick a start place', (sel.fr_map || 'Eifel') + ' · free roam alone', null);
       showTrackList(true);
       return;
     }
@@ -2288,6 +2334,7 @@ async function drivePage() {
       time_mult: sel.time_mult,
       starting_position: sel.starting_position,
       fr_place: sel.fr_start,
+      fr_map: sel.fr_map,
       fr_traffic: sel.fr_traffic,
       fr_traffic_mode: sel.fr_traffic_mode,
       fr_experience: sel.fr_experience,

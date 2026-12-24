@@ -223,6 +223,9 @@ label.f span{color:var(--dim)}
 .roam-opts{display:flex;flex-wrap:wrap;align-items:end;gap:10px 12px;padding:12px 14px;
   border-bottom:1px solid var(--line)}
 .roam-opts label.f{margin:0;min-width:112px}
+.roam-opts label.roam-map{min-width:180px}
+.roam-note{padding:8px 14px 0}
+.roam-note.need{color:var(--red)}
 .roam-opts label.ctl{padding-bottom:8px}
 .onl-body .drive-srvbox{flex:1;min-height:0;display:flex;flex-direction:column;margin:0}
 .onl-body .drive-list{flex:1 1 0;min-height:0;overflow:auto;max-height:none;

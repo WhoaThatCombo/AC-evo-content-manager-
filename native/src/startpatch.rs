@@ -653,7 +653,7 @@ const LIVE: &[u8] = include_bytes!("../live/live.bin");
 /// unwind entries. An ACECM with other code takes this one out by it. ⚠ The
 /// places of the jumps (JUMPS) must stay where they are for that.
 const LIVE_HEAD: &[u8] = b"ACECMcar";
-const LIVE_VERSION: u32 = 3; // ⚠ one more with every new live.bin
+const LIVE_VERSION: u32 = 4; // ⚠ one more with every new live.bin
 const LIVE_CODE: u64 = 0x120;
 /// "every frame", then the four readers; each: where, and its jump at the end.
 const JUMPS: [(u64, u64); 5] = [(0x20, 53), (0x60, 14), (0x80, 14), (0xa0, 14), (0xc0, 14)];
@@ -756,7 +756,7 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     let bank = im.call(d, bank + 52);
     // ---- the tables of tracks: the content's start calls their loaders
     let alloc = im.call(d, a + 30);
-    let t = find("84 c0 75 38 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4", "the content's start")?;
+    let t = find("84 c0 75 38 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4", "the content's start")?;
     let (new_tracks, new_containers) = (im.rel(d, t + 8), im.rel(d, t + 24));
     let o = every(d, im, "48 8b 1d ?4 4c 8b 43 08 48 8d 05 ?4 48 8b d0 48 8b c8 e8 ?4 48 89 5b 08 48 89 1b 48 89 5b 10 45 33 f6 4c 89 35 ?4").into_iter()
         .find(|o| near(im.at(*o), new_tracks, 0x60)).ok_or("the loader of the tracks: other code")?;
@@ -769,6 +769,22 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     };
     if im.rel(d, o + 14) != tracks || im.rel(d, o + 46) != tracks + 8 || !makes(new_tracks, 0x98, 0) || !makes(new_containers, 0x28, 1) {
         return Err("the tables of tracks: laid out otherwise".into());
+    }
+    // ---- free roam: its places to start from (read by the content's start,
+    // tenth), and the name of its map, which the start of one writes into the
+    // season it loads
+    let new_places = im.rel(d, t + 80);
+    let o = every(d, im, "48 8b 3d ?4 48 8b 1d ?4 48 3b df 74 26").into_iter()
+        .find(|o| near(im.at(*o), new_places, 0x80)).ok_or("the places of free roam: other code")?;
+    let p = inside("48 8b 15 ?4 48 3b 15 ?4 74 36 48 8b 45 10 48 89 02", "all the places of free roam", new_places, 0x400)?;
+    let places = im.rel(d, o + 10);
+    let o1 = find("48 8d 15 ?4 48 8d 48 10 e8 ?4 eb 2b 48 8d 05 ?4 48 3b c8 74 1f 48 8b d0 48 83 3d ?4 0f 48 0f 47 15 ?4 4c 8b 05 ?4", "the map of free roam")?;
+    let roam_map = im.rel(d, o1 + 3);
+    let text = im.off(roam_map).ok_or("the map of free roam: elsewhere")?;
+    if [im.rel(d, o + 3), im.rel(d, p + 3), im.rel(d, p + 10)] != [places + 8, places + 32, places + 40]
+        || [im.rel(d, o1 + 21), im.rel(d, o1 + 36) + 1, im.rel(d, o1 + 45), im.rel(d, o1 + 52)] != [roam_map, roam_map + 24, roam_map, roam_map + 16]
+        || [num(d, text + 16), num(d, text + 24)] != ["Eifel".len() as u32, 15] {
+        return Err("free roam: laid out otherwise".into());
     }
     // ---- the page for a session of one's own keeps lists of the tracks: made
     // in a loop over 14 modes, when the page's object is
@@ -877,7 +893,7 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     }
     let imports = [im.import(d, "_beginthreadex")?, im.import(d, "GetModuleHandleW")?, im.import(d, "GetProcAddress")?];
     let block = [at + home as u64, state, reader, sort, brands, cars, registry, ids, digests, im.at(get), bank, n_cars, n_presets].into_iter()
-        .chain(imports).chain([alloc, new_tracks, new_containers, tracks, containers, track_list, page_class, core as u64, ui as u64, page as u64]).chain([content, audio, starting, world, coming, boost, scene].map(u64::from));
+        .chain(imports).chain([alloc, new_tracks, new_containers, tracks, containers, new_places, places, roam_map, track_list, page_class, core as u64, ui as u64, page as u64]).chain([content, audio, starting, world, coming, boost, scene].map(u64::from));
     for (i, v) in block.enumerate() {
         let o = LIVE_CODE as usize + home + 8 * i;
         k.b[o..o + 8].copy_from_slice(&v.to_le_bytes());

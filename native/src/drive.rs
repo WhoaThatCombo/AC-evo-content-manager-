@@ -1269,9 +1269,52 @@ fn py_repr(v: &Value) -> String {
 }
 
 /// Free roam alone on the game's own map.
+/// The game was told to go to a map of ours at the next free roam. (It forgets
+/// that by itself, back in the garage.)
+static OWN_MAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What driving alone on the user's own map `name` needs: its folder, the full
+/// name of the start place, the table of places for the game, are its lists of
+/// maps ready for it.
+fn own_map(name: &str, place: &str) -> Result<(String, String, Vec<u8>, bool), String> {
+    if !startpatch::has(startpatch::Mod::Live) {
+        return Err(OWN_MAP_NEEDS.into());
+    }
+    let id = crate::trackimport::track_map(false).get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if id.is_empty() {
+        return Err(format!("the map '{name}' is not installed any more. Pick another one"));
+    }
+    let (place, table) = crate::freeroam::start_place(name, place)?;
+    let ready = crate::converttrack::roam_ready(&id)?;
+    Ok((id, place, table, ready))
+}
+pub const OWN_MAP_NEEDS: &str = "Driving alone on your own maps needs \"Add new cars and tracks while the game runs\". Turn it on in Settings, with the game closed.";
+
 fn run_roam(pick: &Map<String, Value>) -> Result<(), Cancelled> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let map = s_or(get(pick, "fr_map"));
+    let own = match map.as_str() {
+        "" => None,
+        m => match own_map(m, &s_or(get(pick, "fr_place"))) {
+            Ok(o) => Some(o),
+            Err(e) => { set(json!({"phase": "failed", "fault": e})); return Ok(()) }
+        },
+    };
     stop_leftover_server();
-    let kept = keep_or_close()?;
+    let kept = match &own {
+        // (a map installed by an earlier ACECM: once, with the game closed)
+        Some((id, _, _, false)) => {
+            if game_running() {
+                close_running_game()?;
+            }
+            if let Err(e) = crate::converttrack::roam_rows_now(id) {
+                set(json!({"phase": "failed", "fault": format!("the map could not be put into the game's list of maps: {e}")}));
+                return Ok(());
+            }
+            false
+        }
+        _ => keep_or_close()?,
+    };
     std::thread::spawn(|| { ensure_backend(); });
     if !kept {
         set(json!({"phase": "launching_game", "hint": "launching free roam", "fault": ""}));
@@ -1304,17 +1347,35 @@ fn run_roam(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     let one_of = |k: &str, all: &[&str], d: &str| { let v = s_or(get(pick, k)); if all.contains(&v.as_str()) { v } else { d.to_string() } };
     let weather = { let w = s_or(get(pick, "weather")).to_uppercase(); if w.is_empty() { "CLEAR".into() } else { w } };
     set(json!({"phase": "starting_session", "hint": "starting free roam"}));
+    match &own {
+        Some((_, _, table, _)) => {
+            OWN_MAP.store(true, SeqCst);
+            if let Err(e) = crate::livetracks::roam(&map, table) { fail(e); return Ok(()) }
+        }
+        None if OWN_MAP.swap(false, SeqCst) => {
+            if let Err(e) = crate::livetracks::roam("", &[]) { logs::warn(format!("drive: free roam back to Eifel: {e}")); }
+        }
+        None => {}
+    }
+    // (a map without roads has no traffic)
+    let roads = own.is_none() || crate::freeroam::has_traffic(&map);
     let want = json!({
-        "place": s_or(get(pick, "fr_place")), "hour": pint(pick, "tod_hour", 0, 23, 13), "minute": pint(pick, "tod_minute", 0, 59, 0),
+        "own": own.is_some(), "place": own.as_ref().map_or_else(|| s_or(get(pick, "fr_place")), |o| o.1.clone()),
+        "hour": pint(pick, "tod_hour", 0, 23, 13), "minute": pint(pick, "tod_minute", 0, 59, 0),
         "time_mult": time_mult(pick), "weather": weather,
-        "traffic": one_of("fr_traffic", &["Off", "Low", "Medium", "High"], "Medium"),
+        "traffic": if roads { one_of("fr_traffic", &["Off", "Low", "Medium", "High"], "Medium") } else { "Off".into() },
         "traffic_mode": one_of("fr_traffic_mode", &["Standard", "Realistic"], "Standard"),
         "experience": one_of("fr_experience", &["Easy", "Realistic"], "Realistic"),
         "collisions": pick.get("fr_collisions").map_or(true, |v| truthy(Some(v))),
     });
-    let said = gameui::open_world(&want).map(|r| val_str(&r)).unwrap_or_else(|e| format!("fail:{e}"));
-    logs::info(format!("drive free roam: {said}"));
+    // (asked again only by a page that is not there yet: never two starts)
+    let ask = || Ok(json!(gameui::open_world(&want).map(|r| val_str(&r)).unwrap_or_else(|e| format!("fail:{e}"))));
+    let said = when_ready(ask)?.map(|r| val_str(&r)).unwrap_or_default();
+    logs::info(format!("drive free roam{}: {said}", if map.is_empty() { String::new() } else { format!(" on {map}") }));
     if !said.starts_with("started") {
+        if own.is_some() {
+            let _ = crate::livetracks::roam("", &[]);
+        }
         fail(format!("free roam did not start: {}", said.trim_start_matches("fail:")));
         return Ok(());
     }
@@ -2079,6 +2140,8 @@ pub fn start(body: &Value) -> Value {
         let v = strip_or(body, &prev, k);
         m.insert(k.into(), json!(if v.is_empty() { d.to_string() } else { v }));
     }
+    // ("" is a choice too: Eifel)
+    m.insert("fr_map".into(), json!((if body.contains_key("fr_map") { s_of(body.get("fr_map")) } else { s_or(prev.get("fr_map")) }).trim()));
     m.insert("fr_collisions".into(), json!(match body.get("fr_collisions").or_else(|| prev.get("fr_collisions")) { None => true, v => truthy(v) }));
     let sm = if body.contains_key("single_make") { truthy(body.get("single_make")) } else { match prev.get("single_make") { None => true, v => truthy(v) } };
     m.insert("single_make".into(), json!(sm));
@@ -2103,7 +2166,14 @@ pub fn start(body: &Value) -> Value {
                 return json!({"ok": false, "error": "that car is not allowed on this server"});
             }
         }
-        "roam" => {}
+        "roam" => {
+            let map = s_or(pick.get("fr_map"));
+            if !map.is_empty() {
+                if let Err(e) = own_map(&map, "") {
+                    return json!({"ok": false, "error": e});
+                }
+            }
+        }
         _ => {
             let gm = s_of(pick.get("game_mode"));
             if !SP_MODES.contains(&gm.as_str()) {
@@ -2505,6 +2575,9 @@ pub fn options() -> Value {
         "cars_error": cars.get("error").cloned().unwrap_or(Value::Null),
         "servers": [], "car_pool": [], "servers_pending": true, "servers_meta": {},
         "fr_places": serverproc::freeroam_spawns(),
+        // maps of one's own to drive alone on, and what that needs still
+        "fr_maps": crate::freeroam::own_maps(),
+        "fr_maps_need": if startpatch::has(startpatch::Mod::Live) { Value::Null } else { json!(OWN_MAP_NEEDS) },
         "local_servers": local_briefs(),
         "backend": {"listening": truthy(be.get("listening")), "client_patched": truthy(be.get("client_patched"))},
     })
