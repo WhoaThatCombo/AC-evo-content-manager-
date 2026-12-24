@@ -390,6 +390,53 @@ fn declare(decl: &Value, id: &str, also: &[String]) -> Result<Value, String> {
     write_tables(&t, &c, &[row], &crs)
 }
 
+/// Rows that could not be written because the game ran: track ids, written
+/// before its next start.
+fn due_file() -> PathBuf {
+    crate::paths::data().join("track_rows_due.json")
+}
+
+fn due() -> Vec<String> {
+    std::fs::read(due_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Before the game starts: the rows of maps that were built while it ran.
+pub fn write_due_rows() {
+    let ids = due();
+    if ids.is_empty() || procs::game_running() {
+        return;
+    }
+    let left: Vec<String> = ids.into_iter().filter(|id| match decl_of(id) {
+        None => false,
+        Some(d) => declare(&d, id, &[]).map_err(|e| logs::warn(format!("the list entry of {id} was not brought up to date: {e}"))).is_err(),
+    }).collect();
+    let _ = if left.is_empty() { std::fs::remove_file(due_file()) } else { crate::safefs::write_atomic(&due_file(), json!(left).to_string().as_bytes()) };
+}
+
+/// The running game's lists fit this map: the same containers are there. Its
+/// row in the track list may differ (length, pit boxes); true: it does.
+fn known_to_the_game(decl: &Value, id: &str) -> Result<bool, String> {
+    let pkg = PathBuf::from(crate::trackdeploy::client_kspkg().ok_or("client content.kspkg not found")?);
+    let (tk, tc) = match (crate::trackdeploy::read_entry(&pkg, r"system\tracks.table"), crate::trackdeploy::read_entry(&pkg, r"system\track_containers.table")) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err("client archive has no system tables".into()),
+    };
+    let (t, c) = matchers(&[id.to_string()], "");
+    let pick = |blob: &[u8], m: &dyn Fn(&[u8]) -> bool| -> Result<Vec<Vec<u8>>, String> {
+        let out = std::cell::RefCell::new(vec![]);
+        crate::tracktables::replace_rows_exact(blob, &|r| { if m(r) { out.borrow_mut().push(r.to_vec()); } false }, &[])?;
+        let mut v = out.into_inner();
+        v.sort();
+        Ok(v)
+    };
+    let mut want: Vec<Vec<u8>> = decl["container_rows"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(unhex)).collect()).unwrap_or_default();
+    want.sort();
+    if want.is_empty() || pick(&tc, &c)? != want {
+        return Err("Close the game first: it does not know this map yet (or not all of its parts), and reads its list of maps only when it starts.".into());
+    }
+    Ok(pick(&tk, &t)? != [decl["tracks_table_row"].as_str().and_then(unhex).unwrap_or_default()])
+}
+
 /// Another installed track (not one of `ours`) already called `name` in
 /// tracks.table: its folder. Two tracks of one name break the game's lists.
 fn name_clash(name: &str, ours: &[String]) -> Result<Option<String>, String> {
@@ -448,9 +495,7 @@ static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// tables, and a listed track without its files does not load.
 pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Value, Vec<String>), String> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    if procs::game_running() {
-        return Err("the game is running - close it first (installing changes content.kspkg)".into());
-    }
+    let running = procs::game_running();
     let decl: Value = serde_json::from_slice(&std::fs::read(built.join("ui").join("track_decl.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if decl["track_id"].as_str() != Some(id) {
         return Err(format!("{} declares track {:?}, not {id}", built.display(), decl["track_id"].as_str().unwrap_or("")));
@@ -469,11 +514,20 @@ pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Valu
     if let Some((from, _)) = ui_files(&decl, built).into_iter().find(|(f, _)| !f.is_file()) {
         return Err(format!("the declaration lists {} but it is not there", from.display()));
     }
+    // the running game reads a map's files anew each time it loads it
+    let mut later = false;
+    if running {
+        later = known_to_the_game(&decl, id)?;
+        crate::roammap::leave_track(id)?;
+    }
     // only earlier conversions (they carry a declaration) are replaced
     let old: Vec<String> = replace.iter().filter(|o| !o.eq_ignore_ascii_case(id) && converted_here(o).is_some()).cloned().collect();
     let name = decl["display_name"].as_str().unwrap_or("").to_string();
     let mut ours = vec![id.to_string()];
     ours.extend(old.iter().cloned());
+    if running && !old.is_empty() {
+        return Err("Close the game first: another version of this track is to be replaced.".into());
+    }
     if let Some(other) = name_clash(&name, &ours)? {
         return Err(format!("another installed track ({other}) is already called \"{name}\" - remove it (or tick Replace when it is an earlier conversion) and install again"));
     }
@@ -499,6 +553,15 @@ pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Valu
         std::fs::rename(&fresh, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
         swapped.set(true);
         let ui = place_ui_files(&decl, &dst)?;
+        if running {
+            if later {
+                let mut ids = due();
+                ids.retain(|i| i != id);
+                ids.push(id.to_string());
+                crate::safefs::write_atomic(&due_file(), json!(ids).to_string().as_bytes()).map_err(|e| e.to_string())?;
+            }
+            return Ok((json!({"while_running": true}), n, ui));
+        }
         Ok((declare(&decl, id, &old)?, n, ui))
     })();
     if r.is_err() && swapped.get() {

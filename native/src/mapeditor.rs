@@ -95,7 +95,7 @@ pub fn list() -> Value {
     let bases: Vec<Value> = trackimport::track_map(false).iter()
         .filter(|(_, f)| f.as_str().is_some_and(|f| Path::new(&trackimport::tracks_dir()).join(f).join(format!("{f}.scene")).is_file()))
         .map(|(n, f)| json!({"name": n, "folder": f})).collect();
-    json!({"ok": true, "root": root().to_string_lossy(), "maps": maps, "bases": bases, "editor": editor, "builder": builder,
+    json!({"ok": true, "game": procs::game_running(), "root": root().to_string_lossy(), "maps": maps, "bases": bases, "editor": editor, "builder": builder,
            "templates": [["empty", "Empty land"], ["small_circuit", "Small circuit"], ["touge", "Mountain road"], ["drift_lot", "Drift lot"],
                          ["city_block", "City block"], ["island", "Island to drive around"]]})
 }
@@ -203,8 +203,9 @@ pub fn build(body: &Value) -> Value {
         return fail(format!("the map's id \"{id}\" cannot be used: 3 to 16 characters of a-z, 0-9 and _, starting with a letter"));
     }
     let Some(conv) = converter().filter(|_| able().1) else { return fail("this version of ACECM cannot build maps yet".into()) };
-    if install && procs::game_running() {
-        return fail("Close the game first: installing a map changes files the game keeps open.".into());
+    // (a map the running game knows can be built again: install_built)
+    if install && procs::game_running() && converted_here(&id).is_none() {
+        return fail("Close the game first: this map is new to it, and it reads its list of maps only when it starts.".into());
     }
     if !game_content().is_file() {
         return fail("Assetto Corsa EVO's content.kspkg was not found - set the game folder in Settings".into());

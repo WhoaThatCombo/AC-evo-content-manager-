@@ -873,16 +873,22 @@ fn close_running_game() -> Result<(), Cancelled> {
 /// reads its packages once, as it starts.
 fn mods_changed_since(start: i64) -> bool {
     // (a copied file keeps the time of its original, but is made now)
-    let newer = |p: &Path| std::fs::metadata(p).map_or(false, |m| [m.modified(), m.created()].into_iter().flatten()
-        .any(|t| t.duration_since(UNIX_EPOCH).map_or(false, |d| d.as_secs() as i64 > start - 2)));
-    let mods = PathBuf::from(crate::mods::mods_dir());
-    let tracks = PathBuf::from(crate::trackimport::tracks_dir());
+    let since = |p: &Path, t0: i64| std::fs::metadata(p).map_or(false, |m| [m.modified(), m.created()].into_iter().flatten()
+        .any(|t| t.duration_since(UNIX_EPOCH).map_or(false, |d| d.as_secs() as i64 > t0)));
+    let mods = PathBuf::from(crate::mods::client_mods_dir());
+    // (tracks are read from the disk each time one is loaded; only the lists of
+    // them, in the game's own package, are read once)
+    let lists = crate::trackdeploy::client_kspkg().map(PathBuf::from);
     let has_new = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         // (cars given to the running game are no reason for a new start)
-        newer(&e.path()) && if dir == tracks { e.path().is_dir() } else { n.to_lowercase().ends_with(".kspkg") && !crate::liveadd::in_or_coming(&n) }
+        since(&e.path(), start - 2) && n.to_lowercase().ends_with(".kspkg") && !crate::liveadd::in_or_coming(&n)
     });
-    (newer(&mods) && !crate::liveadd::any()) || newer(&tracks) || has_new(&mods) || has_new(&tracks)
+    // (not the date of the folder: maps are swapped in through it. A package
+    // moved here with its old dates is missed: then the game does not find the
+    // car, and is started anew for that)
+    // (the lists cannot change while the game runs, but do right before it starts)
+    has_new(&mods) || lists.is_some_and(|l| since(&l, start))
 }
 
 /// The running game's log and when that game started.
@@ -918,7 +924,11 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
     let Some(t0) = gameui::page_clock() else { return no("its menu does not answer") };
     sleep(0.3)?;
     if gameui::page_clock().map_or(true, |t| t <= t0) {
-        return no("its menu is stuck");
+        gameui::wake();
+        sleep(0.7)?;
+        if gameui::page_clock().map_or(true, |t| t <= t0) {
+            return no("its menu is stuck");
+        }
     }
     set(json!({"phase": "leaving_session", "hint": "back to the garage"}));
     // (a session that is still loading takes the wish to leave only at its end)

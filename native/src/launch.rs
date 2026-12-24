@@ -239,6 +239,7 @@ pub fn launch_game(extra_args: &[String]) -> Value {
     // a content update wipes tracks.table rows we wrote: put them back
     // before the game commits to loading one and dies on an empty path
     if !procs::game_running() {
+        crate::converttrack::write_due_rows();
         let redec = trackdeploy::redeclare_client_tracks(false);
         if let Some(r) = redec.get("redeclared").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
             let names: Vec<&str> = r.iter().filter_map(|x| x.get("folder").and_then(|f| f.as_str())).collect();

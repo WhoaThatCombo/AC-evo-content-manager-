@@ -569,6 +569,17 @@ mod win {
         true
     }
 
+    /// The mouse a hair to the side and back, in the game's window.
+    pub fn nudge() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT};
+        for dx in [3, -3] {
+            let mi = MOUSEINPUT { dx, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: 0 };
+            let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } };
+            unsafe { SendInput(1, &i, std::mem::size_of::<INPUT>() as i32) };
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    }
+
     pub fn focus() -> bool {
         let h = find();
         if h.is_null() {
@@ -584,6 +595,8 @@ mod win {
 
 #[cfg(not(windows))]
 mod win {
+    pub fn nudge() {}
+
     const TITLE: &str = "Assetto Corsa EVO";
 
     fn try_cmds(cmds: &[&[&str]]) -> bool {
@@ -614,6 +627,17 @@ pub fn window_open() -> bool {
     { !win::find().is_null() }
     #[cfg(not(windows))]
     { !crate::procs::pids_named(&["AssettoCorsaEVO"]).is_empty() || !crate::procs::pids_named_prefix(&["assettocorsaevo"]).is_empty() }
+}
+
+/// After 40 s without input the garage hides its page and shows the car alone;
+/// any input brings the page back. ⚠ Only then: when another track is loaded
+/// meanwhile, the game forgets that it is hidden, and it stays away for good.
+pub fn wake() {
+    if win::focus() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        win::nudge();
+        logs::info("the game's menu was asleep: woken");
+    }
 }
 
 /// Put EVO in front (CDP steals focus; the game pauses occluded).

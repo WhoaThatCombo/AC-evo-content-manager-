@@ -74,10 +74,20 @@ async function mapsPage() {
       build.disabled = true;
       const x = await api('maps/build', { folder: m.folder, install: true });
       if (!x.ok) { toast(x.error || 'could not build', true); build.disabled = false; return; }
+      if (d.game) toast('The new version goes into the open game. If you are on this map, it goes back to the garage first.');
       mapsPage();
     };
     acts.append(edit, build);
     if (m.installed) {
+      const drive = el('button', 'sm', 'Drive');
+      drive.title = 'A practice session on it, with the car you drove last';
+      drive.disabled = running;
+      drive.onclick = async () => {
+        const x = await api('drive', { via: 'sp', custom_track: m.name, game_mode: 'PRACTICE' });
+        if (!x.ok) { toast(x.error || 'could not start', true); return; }
+        go('drive');
+      };
+      acts.append(drive);
       const host = el('button', 'sm', 'Host as free roam');
       host.onclick = () => {
         _newServer = { game_mode: 'FREEROAM', name: m.name + ' free roam', fr_map: m.name };

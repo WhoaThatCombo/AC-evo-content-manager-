@@ -58,9 +58,55 @@ fn track_now(state: &mut Option<Log>) -> Option<()> {
     Some(())
 }
 
+static STATE: Mutex<Option<Log>> = Mutex::new(None);
+
+/// Is the running game on this track (or loading it)?
+pub fn on_track(folder: &str) -> bool {
+    if !crate::procs::game_running() {
+        return false;
+    }
+    if gameui::listening() {
+        gameui::flush_log();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    track_now(&mut g);
+    g.as_ref().is_some_and(|l| l.folder.eq_ignore_ascii_case(folder))
+}
+
+/// Back to the garage if the game is on this track: its files are read while
+/// it is driven and must not change then.
+pub fn leave_track(folder: &str) -> Result<(), String> {
+    if !on_track(folder) {
+        return Ok(());
+    }
+    let stuck = || "the game is on this map and could not be brought back to its garage - leave the session, then try again".to_string();
+    if !gameui::listening() {
+        return Err(stuck());
+    }
+    let (t, mut asked) = (std::time::Instant::now(), None::<std::time::Instant>);
+    while t.elapsed().as_secs() < 90 {
+        let boot = gameui::boot_state();
+        // (a session that still loads takes no wish to leave)
+        if !boot.is_empty() && !boot.contains("|Session|") {
+            if gameui::home_ready(&boot) && boot.contains("|car|") && !on_track(folder) {
+                logs::info(format!("the game has left {folder} for its garage"));
+                return Ok(());
+            }
+            if asked.map_or(true, |a| a.elapsed().as_secs() > 15) && gameui::leave_session()["value"] == "exit" {
+                asked = Some(std::time::Instant::now());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !crate::procs::game_running() {
+            return Ok(());
+        }
+    }
+    Err(stuck())
+}
+
 /// Called every few seconds while the game's HUD is up.
 pub fn tick() {
-    static STATE: Mutex<Option<Log>> = Mutex::new(None);
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if track_now(&mut g).is_none() {
         return;
