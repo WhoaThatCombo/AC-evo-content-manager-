@@ -907,8 +907,7 @@ pub(crate) fn kn5_protected(p: &Path) -> bool {
 }
 
 /// Locked by its author (any kn5 carries CSP's marker), whether or not the
-/// converter can decrypt it: evoview can't read these, and they are not ours
-/// to hand out.
+/// converter can decrypt it: not ours to hand out.
 pub(crate) fn car_encrypted(dir: &Path) -> bool {
     car_kn5s(dir).iter().any(|k| kn5_marked(k))
 }
