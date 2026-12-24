@@ -605,8 +605,10 @@ async function drivePage() {
         + `<div class="tiny dim">${esc(f.ip)}:${f.tcp}</div>`;
       // ⚠ look it up again rather than trusting what was saved: the player
       // count and even the name will have moved on since it was pinned
+      r.title = 'Double click joins';
       r.onclick = () => {
-        lookupAndSelect(`${f.ip}:${f.tcp}`, true).then(() => paintServers());
+        const go = twice(f.ip + ':' + f.tcp);
+        lookupAndSelect(`${f.ip}:${f.tcp}`, true).then(() => { paintServers(); if (go) driveBtn.click(); });
       };
       /* Fetch what this server needs, without going to the browser page and
          finding it in a list. Content only comes from a host running ACECM,
@@ -742,6 +744,17 @@ async function drivePage() {
                   mkf('Time multiplier', tmult), extras);
   sessionPane.append(sessGrid);
   const driveBtn = el('button', 'primary go-btn', 'Drive');
+  // what the live feed said last: picking something else changes the button
+  let lastJob = null;
+  // a second click on the same server joins it. (Not ondblclick: the first
+  // click paints the list anew, and the second lands on another row)
+  let rowClick = { id: '', at: 0 };
+  const twice = id => {
+    const now = Date.now();
+    const yes = rowClick.id === id && now - rowClick.at < 450;
+    rowClick = { id, at: yes ? 0 : now };
+    return yes;
+  };
   /* Join the picked server in evoview instead of the game: the server's
      track loads by itself, the car is the one picked here (its exact
      mechanical preset), the evoview tab's settings and Driver name ride
@@ -1817,7 +1830,9 @@ async function drivePage() {
         });
       };
       r.append(trackThumb(s.track), t, ply, carsC, get);
+      r.title = 'Double click joins';
       r.onclick = () => {
+        const go = twice(s.id);
         sel.server_id = s.id;
         sel.server_ip = s.server_ip;
         sel.server_tcp_port = s.server_tcp_port;
@@ -1829,6 +1844,7 @@ async function drivePage() {
         paintSelected();
         paintVia();
   fitDrive();
+        if (go) driveBtn.click();
       };
       trkList.append(r);
     });
@@ -2184,6 +2200,7 @@ async function drivePage() {
     paintTracks();
     paintCars();
     paintSelected();
+    if (lastJob) paintGo(lastJob);
   }
 
   let carSearchT = 0, trkSearchT = 0;
@@ -2211,16 +2228,38 @@ async function drivePage() {
     if (!x.ok) toast(x.error || 'Could not stop', true);
     liveKick();
   }
+  /* Is something else picked than what the running Drive goes to? Then the
+     button takes you there instead: the one at work stops at its next step. */
+  function elsewhere(r) {
+    const p = r.to;
+    if (!p || r.kind === 'capture' || r.stopping) return false;
+    if (p.via !== sel.via || (sel.car && p.car !== sel.car)) return true;
+    if (sel.via === 'server') {
+      return p.server_id && sel.server_id ? p.server_id !== sel.server_id
+        : p.server_ip !== sel.server_ip || Number(p.server_tcp_port) !== Number(sel.server_tcp_port);
+    }
+    if (sel.via === 'local') return p.local_id !== sel.local_id;
+    if (sel.via === 'roam') return (p.fr_map || '') !== (sel.fr_map || '') || (p.fr_place || '') !== (sel.fr_start || '');
+    return Number(p.track_index) !== Number(sel.track_index) || (p.custom_track || '') !== (sel.custom_track || '')
+      || p.game_mode !== sel.game_mode;
+  }
+  function paintGo(r) {
+    const phase = r.phase || 'idle';
+    const busy = jobBusy(r);
+    const other = busy && elsewhere(r);
+    driveBtn.disabled = busy && !other;
+    driveBtn.textContent = other ? (sel.via === 'server' || sel.via === 'local' ? 'Join this instead' : 'Drive this instead')
+      : busy ? (JOB_STEP[phase] || r.hint || phase) + '…' : idleLabel();
+  }
   /* Everything the job reports arrives through the live feed now, so there
      is no Drive timer to arm, disarm or lose (see the live feed notes). */
   function onDrive(r) {
     if (!r) return;
     const phase = r.phase || 'idle';
     const busy = jobBusy(r);
-    driveBtn.disabled = busy;
+    lastJob = r;
+    paintGo(r);
     if (pullBtn) pullBtn.disabled = busy;
-    driveBtn.textContent = busy ? (JOB_STEP[phase] || r.hint || phase) + '…'
-                                : idleLabel();
     paintJobSteps(stepsBox, r, {
       onStop: stopJob,
       onRetry: async () => {
@@ -2235,8 +2274,8 @@ async function drivePage() {
     // carries everything about a job
     if (busy || !stepsBox.hidden) st.textContent = '';
     else if (r.game_running) st.textContent = sel.via === 'server' || sel.via === 'local'
-      ? 'Game is running — Join will set the car and push into the server.'
-      : 'Game is running. Close it, then Drive.';
+      ? 'The game is open: Join takes it there.'
+      : 'The game is open: Drive goes on with it.';
     else st.textContent = sel.via === 'local'
       ? 'Pick your ACECM server and an allowed car, then Join.'
       : (sel.via === 'server'

@@ -280,6 +280,12 @@ fn pv_json(v: &PV) -> Option<Value> {
 /// (which cars a server allows decides whether you can join at all).
 pub fn capture_list(msg: &DynamicMessage) -> Vec<Value> {
     let entries = match msg.get_field_by_name("entry").map(|v| v.into_owned()) { Some(PV::List(l)) => l, _ => vec![] };
+    // The game is sent the cars once, for all servers, and numbers into that
+    // list with each server.
+    let table: Vec<String> = match msg.get_field_by_name("car_table").map(|v| v.into_owned()) {
+        Some(PV::List(l)) => l.iter().map(|c| c.as_message().and_then(|m| m.get_field_by_name("car_name")?.as_str().map(String::from)).unwrap_or_default()).collect(),
+        _ => vec![],
+    };
     let mut out = vec![];
     for e in entries {
         let PV::Message(e) = e else { continue };
@@ -308,6 +314,12 @@ pub fn capture_list(msg: &DynamicMessage) -> Vec<Value> {
             }
             if let Some(j) = pv_json(&v) {
                 d.insert(f.name().into(), j);
+            }
+        }
+        if d.get("allowed_cars_list_full").and_then(|v| v.as_array()).is_some_and(|a| a.is_empty()) {
+            if let Some(PV::List(l)) = e.get_field_by_name("allowed_car_indices").map(|v| v.into_owned()) {
+                let names: Vec<&String> = l.iter().filter_map(|i| table.get(usize::try_from(i.as_i32()?).ok()?)).filter(|n| !n.is_empty()).collect();
+                d.insert("allowed_cars_list_full".into(), json!(names));
             }
         }
         out.push(Value::Object(d));

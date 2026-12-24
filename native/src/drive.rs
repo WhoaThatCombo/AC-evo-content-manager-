@@ -137,6 +137,8 @@ fn save_pick(pick: Map<String, Value>) -> Map<String, Value> {
 static JOB: Mutex<Option<Map<String, Value>>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 static JOB_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+/// A Drive's thread is there (it may tidy up after its phase says it is over).
+static AT_WORK: AtomicBool = AtomicBool::new(false);
 
 fn with_job<T>(f: impl FnOnce(&mut Map<String, Value>) -> T) -> T {
     let mut g = JOB.lock().unwrap();
@@ -937,6 +939,17 @@ fn running_log() -> Option<(PathBuf, i64)> {
     Some((path, t))
 }
 
+/// Is the game on its way into a session? It says where each loading page
+/// leads (the garage: "paintshop"), and when the loading is done. For seconds
+/// after a server took us in, its page still looks like the garage's.
+fn loading_session(log: &[u8]) -> bool {
+    let key = b"\"goto_loadingpage\" parameters: \"";
+    memchr::memmem::rfind(log, key).is_some_and(|i| {
+        let rest = &log[i + key.len()..];
+        !rest.starts_with(b"paintshop") && memchr::memmem::find(rest, b"===== Loading complete").is_none()
+    })
+}
+
 /// Take the running game back to its garage, to go on from there without a new
 /// start. Err(why not): it has to be started anew.
 fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
@@ -946,6 +959,13 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
     }
     if job_get("cold") == json!(true) {
         return no("it did not work with the running game");
+    }
+    // another Drive was at it a moment ago: it may have just started the game
+    let fresh = job_get("replaced") == json!(true);
+    let t = Instant::now();
+    while fresh && game_running() && gameui::page_clock().is_none() && t.elapsed() < Duration::from_secs(120) {
+        set(json!({"phase": "waiting_for_menu", "hint": "waiting for the game"}));
+        sleep(0.5)?;
     }
     if !gameui::listening() {
         return no("its menu cannot be reached");
@@ -965,8 +985,8 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
     }
     set(json!({"phase": "leaving_session", "hint": "back to the garage"}));
     // (a session that is still loading takes the wish to leave only at its end)
-    let mut until = Instant::now() + Duration::from_secs(75);
-    let (mut left, mut home) = (None::<Instant>, None::<Instant>);
+    let mut until = Instant::now() + Duration::from_secs(120);
+    let (mut left, mut home, mut flushed) = (None::<Instant>, None::<Instant>, None::<Instant>);
     let every = |t: &mut Option<Instant>, s: u64| {
         let go = t.map_or(true, |t| t.elapsed() >= Duration::from_secs(s));
         if go { *t = Some(Instant::now()); }
@@ -981,7 +1001,19 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
             sleep(0.4)?;
             continue;
         }
-        if gameui::home_ready(&boot) && boot.contains("|car|") {
+        // (on the loading page, where that Drive would have gone on from)
+        let there = gameui::home_ready(&boot) || fresh && page == "intro" && gameui::loading_ready(&boot);
+        if there && boot.contains("|car|") {
+            // (the end of the loading may wait in the log's memory)
+            if every(&mut flushed, 4) {
+                gameui::flush_log();
+                sleep(0.3)?;
+            }
+            if std::fs::read(&log).is_ok_and(|b| loading_session(&b)) {
+                set(json!({"phase": "leaving_session", "hint": "waiting for the last session to load"}));
+                sleep(0.5)?;
+                continue;
+            }
             // what the last session left in the log's memory belongs to it
             // new cars go in here, in the garage
             let t = Instant::now();
@@ -1683,6 +1715,13 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         set(json!({"phase": "failed", "fault": "that car is not on this server's allowed list"}));
         return Ok(());
     }
+    let here = game_running() && in_session();
+    set(json!({"hint": "asking the server"}));
+    if !answers(&sv) {
+        job_put("answered", json!(true));
+        set(json!({"phase": "failed", "fault": format!("the server does not answer - it may be offline or restarting{}", if here { ". You are still in your session" } else { "" })}));
+        return Ok(());
+    }
     ensure_backend();
     keep_or_close()?;
     if let Err(f) = launch_for_join() {
@@ -2062,11 +2101,27 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         }
     }
     set(json!({"phase": "starting_session", "hint": "starting the session"}));
-    let started = match gameui::press_start() {
-        Ok(s) => s,
-        Err(e) => return Ok(json!({"ok": false, "error": format!("Start failed: {e}")})),
+    let mut tries = 0;
+    let started = loop {
+        let s = match gameui::press_start() {
+            Ok(s) => s,
+            Err(e) => return Ok(json!({"ok": false, "error": format!("Start failed: {e}")})),
+        };
+        logs::info(format!("drive ui start: {}", py_repr(&s)));
+        tries += 1;
+        // out of a session just now, the game may turn its page back to the
+        // garage under us. (Nothing was pressed then: there and once more)
+        if val_str(&s) != "not-on-sp" || tries > 3 {
+            break s;
+        }
+        sleep(1.0)?;
+        let _ = gameui::enter_singleplayer();
+        wait_page("sp", 20.0)?;
+        let still = gameui::selected_track(10.0);
+        if still != track_now {
+            return Ok(json!({"ok": false, "error": format!("the game lost the track ({track_now}, now {still:?}), so Start was not pressed. Press Drive again.")}));
+        }
     };
-    logs::info(format!("drive ui start: {}", py_repr(&started)));
     boot_took("session started");
     gameui::focus_game();
     let val = val_str(&started);
@@ -2113,6 +2168,52 @@ fn prev_int(prev: &Map<String, Value>, k: &str, d: i64) -> i64 {
 fn strip_or(body: &Map<String, Value>, prev: &Map<String, Value>, k: &str) -> String {
     let b = s_or(body.get(k));
     if !b.is_empty() { b.trim().to_string() } else { s_or(prev.get(k)).trim().to_string() }
+}
+
+/// What a pick is told apart by (its password is not among them).
+const WHERE_TO: [&str; 11] = ["via", "server_id", "server_ip", "server_tcp_port", "local_id", "car", "track_index", "custom_track", "game_mode", "fr_map", "fr_place"];
+
+/// Do two picks go to the same place, in the same car?
+fn same_pick(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    WHERE_TO.iter().all(|k| s_of(a.get(*k)) == s_of(b.get(*k)))
+}
+
+/// Somebody wants to go elsewhere: the Drive at work stops at its next step.
+/// False: it did not within 25 s.
+fn make_way() -> bool {
+    logs::info(format!("drive: another one is wanted, stopping during {}", phase()));
+    let t = Instant::now();
+    while AT_WORK.load(Ordering::SeqCst) {
+        if !TERMINAL.contains(&phase().as_str()) {
+            CANCEL.store(true, Ordering::SeqCst);
+        }
+        if t.elapsed() > Duration::from_secs(25) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    CANCEL.store(false, Ordering::SeqCst);
+    true
+}
+
+/// Is the running game on a track? (The garage knows a car, the track does not.)
+fn in_session() -> bool {
+    let b = gameui::boot_state();
+    b.contains("|nocar|") || gameui::boot_page(&b).contains("ingame")
+}
+
+/// Does anybody answer at this server's address? Asked before a running
+/// session is left, or the game started, for nothing. (No address: yes.)
+fn answers(sv: &Value) -> bool {
+    use std::net::ToSocketAddrs;
+    let (host, tcp) = (s_or(sv.get("server_ip")).trim().to_string(), int0(sv.get("server_tcp_port")));
+    if host.is_empty() || !(1..65536).contains(&tcp) {
+        return true;
+    }
+    // (a name that cannot be looked up now is the game's to try)
+    let Ok(all) = (host.as_str(), tcp as u16).to_socket_addrs() else { return true };
+    let all: Vec<_> = all.collect();
+    all.is_empty() || all.iter().any(|a| std::net::TcpStream::connect_timeout(a, Duration::from_secs(4)).is_ok())
 }
 
 /// Write the SP save and launch. Returns once the job is queued.
@@ -2198,18 +2299,23 @@ pub fn start(body: &Value) -> Value {
     }
     // ⚠ "not finished", not a list of busy phases
     let ph = phase();
+    let mut replaced = false;
     if !TERMINAL.contains(&ph.as_str()) {
         if ph == "waiting_for_menu" && !game_running() {
             set(json!({"phase": "failed", "fault": "the game closed before Start"}));
-        } else {
+        } else if job_get("kind") == json!("capture") || same_pick(&prev, &pick) || !make_way() {
             return json!({"ok": false, "error": "Drive is already running — wait for it"});
+        } else {
+            replaced = true;
         }
     }
     if !truthy(content::tracks().get("tracks")) {
         return json!({"ok": false, "error": "no track list — set the dedicated server folder in Settings"});
     }
+    job_put("replaced", json!(replaced));
     let running = game_running();
-    if running && !gameui::listening() {
+    // (the one before may just have started the game: this one waits for it)
+    if running && !replaced && !gameui::listening() {
         return json!({"ok": false, "error": menu_not_ready_error("Start")});
     }
     let via = s_or(pick.get("via"));
@@ -2224,7 +2330,11 @@ pub fn start(body: &Value) -> Value {
                    "fault": "", "started": now_i(), "kind": "sp", "join": null, "launch": null, "wrote": null}));
     }
     let p2 = pick.clone();
-    std::thread::spawn(move || run(p2));
+    AT_WORK.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        run(p2);
+        AT_WORK.store(false, Ordering::SeqCst);
+    });
     json!({"ok": true, "phase": phase(), "pick": pick, "hint": "writing the session, launching, then pressing Start"})
 }
 
@@ -2283,6 +2393,25 @@ fn run_capture_inner(launched_us: &mut bool) -> Result<(), Cancelled> {
             return Ok(());
         }
         logs::info(format!("direct list fetch failed, launching the game: {}", s_of(r.get("error"))));
+    } else if gameui::listening() {
+        // the open game asks, from the track as well
+        set(json!({"phase": "capturing_list", "hint": "asking the lobby through the open game"}));
+        let asked = gameui::ask_server_list();
+        let t = Instant::now();
+        while asked.is_ok() && t.elapsed() < Duration::from_secs(10) {
+            sleep(0.3)?;
+            let (n, _, fresh) = fresh_list(since);
+            if fresh && n >= 10 {
+                job_put("captured", json!(n));
+                set(json!({"phase": "launched", "hint": format!("got {n} public servers")}));
+                return Ok(());
+            }
+        }
+        logs::info(format!("drive: no list from the open game: {asked:?}"));
+        if in_session() {
+            set(json!({"phase": "failed", "fault": "the open game brought no new list (it has to be started from ACECM for that). The one shown is the last one"}));
+            return Ok(());
+        }
     }
     ensure_backend();
     if !truthy(backend::state().get("listening")) {
@@ -2436,6 +2565,7 @@ pub fn status() -> Value {
     let ph = phase();
     json!({
         "ok": true,
+        "to": pick_keys(&Value::Object(pick.clone()), &WHERE_TO),
         "pick": pick,
         "phase": ph,
         "hint": s_or(job.get("hint")),
@@ -2657,6 +2787,18 @@ pub fn public_servers() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_that_loads_is_no_garage() {
+        let to = |p: &str| format!("[2026-12-24 14:57:41.197] [ui] [info] [UIGameModeEvent]: 'command: \"goto_loadingpage\" parameters: \"{p}\"'\n");
+        let done = |w: &str| format!("[2026-12-24 14:57:47.817] [dataUtils] [info] [LoadingProfiler] ===== Loading complete: {w} - total 6.79 s =====\n");
+        let is = |l: &[String]| loading_session(l.concat().as_bytes());
+        let (garage, inside) = ([to("paintshop"), to("paintshop"), done("track_garage.scene")], [to("cruise"), done("127.0.0.1")]);
+        assert!(!is(&[]) && !is(&garage) && !is(&inside) && !is(&[to("paintshop")]));
+        assert!(is(&[to("cruise")]) && is(&[garage.concat(), to("cruise")]));
+        // back in the garage from one that never finished
+        assert!(!is(&[to("cruise"), to("paintshop")]));
+    }
 
     #[test]
     fn a_connection_is_told_from_the_garage() {

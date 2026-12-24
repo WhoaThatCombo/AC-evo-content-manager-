@@ -326,6 +326,16 @@ pub const JOIN_DIRECT: &str = r###"
 })
 "###;
 
+/// Ask the lobby for the server list from whatever page is up, the HUD too.
+/// (The answer goes past our proxy, which keeps it.)
+pub const ASK_LIST: &str = r###"
+(function(){
+  if (!window.ksUI || !ksUI.request) return 'no-ksUI';
+  ksUI.request('MultiplayerServerList', 'ServerList', window, function () {}, {});
+  return 'asked';
+})()
+"###;
+
 pub const REFRESH_LIST: &str = r###"
 (function(){
   var el = document.querySelector('ks-page-serverlist');

@@ -161,6 +161,7 @@ label.ctl span{color:var(--fg)}
 .pill{
   display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:99px;
   font-size:11px;border:1px solid var(--line);color:var(--dim);
+  white-space:nowrap;flex:none;
 }
 .pill.on{color:var(--ok);border-color:#1d3d28;background:#0f1e14}
 .pill.off{color:var(--dim2)}

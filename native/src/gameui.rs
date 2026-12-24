@@ -426,6 +426,11 @@ pub fn forget_joins() {
     let _ = run("(function(){window.__acecmDirect=null;window.__acecmJoin='';window.__acecmElig={};return 1})()", &menu_page(), 2.0, 1, false);
 }
 
+/// A new server list, without leaving the page or the track.
+pub fn ask_server_list() -> Result<Value, String> {
+    run(js::ASK_LIST, &hud_page().unwrap_or_else(menu_page), 4.0, 1, false)
+}
+
 pub fn refresh_server_list() -> Result<Value, String> {
     run(js::REFRESH_LIST, &menu_page(), 4.0, 1, false)
 }
