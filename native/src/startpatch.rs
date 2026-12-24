@@ -653,7 +653,7 @@ const LIVE: &[u8] = include_bytes!("../live/live.bin");
 /// unwind entries. An ACECM with other code takes this one out by it. ⚠ The
 /// places of the jumps (JUMPS) must stay where they are for that.
 const LIVE_HEAD: &[u8] = b"ACECMcar";
-const LIVE_VERSION: u32 = 4; // ⚠ one more with every new live.bin
+const LIVE_VERSION: u32 = 5; // ⚠ one more with every new live.bin
 const LIVE_CODE: u64 = 0x120;
 /// "every frame", then the four readers; each: where, and its jump at the end.
 const JUMPS: [(u64, u64); 5] = [(0x20, 53), (0x60, 14), (0x80, 14), (0xa0, 14), (0xc0, 14)];
