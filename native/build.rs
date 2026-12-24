@@ -57,19 +57,33 @@ fn bundle() {
     println!("cargo:rerun-if-changed={}", rev.display());
     let rev = std::fs::read_to_string(&rev).map(|s| s.trim().to_string()).unwrap_or_default();
     println!("cargo:rustc-env=ACECM_CONVERTER_REV={rev}");
-    // deflated: the viewer alone shrinks 8.0 -> 3.0 MB, the UI ~4x
+    // xz with the x86 filter: the two programs are 46 MB, 12 packed (deflate: 18)
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let mut src = String::from("/// (path, deflated bytes, original size)\npub static FILES: &[(&str, &[u8], usize)] = &[\n");
+    // which files these are, worked out here once: at every start it cost
+    // hashing 19 MB before anything was on screen
+    let mut stamp = 0xcbf29ce484222325u64;
+    let mut src = String::from("/// (path, xz bytes, original size)\npub static FILES: &[(&str, &[u8], usize)] = &[\n");
     for (i, (rel, p)) in files.iter().enumerate() {
-        use std::io::Write;
+        use std::io::Read;
         let raw = std::fs::read(p).unwrap();
-        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
-        z.write_all(&raw).unwrap();
-        let blob = out_dir.join(format!("bundle_{i}.deflate"));
-        std::fs::write(&blob, z.finish().unwrap()).unwrap();
+        for b in rel.bytes().chain(raw.len().to_le_bytes()).chain(raw.iter().copied()) {
+            stamp = (stamp ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        let mut opts = liblzma::stream::LzmaOptions::new_preset(9).unwrap();
+        opts.dict_size((raw.len() as u32).clamp(1 << 16, 32 << 20));
+        let mut chain = liblzma::stream::Filters::new();
+        if rel.ends_with(".exe") {
+            chain.x86();
+        }
+        chain.lzma2(&opts);
+        let enc = liblzma::stream::Stream::new_stream_encoder(&chain, liblzma::stream::Check::Crc32).unwrap();
+        let mut z = Vec::new();
+        liblzma::read::XzEncoder::new_stream(&raw[..], enc).read_to_end(&mut z).unwrap();
+        let blob = out_dir.join(format!("bundle_{i}.xz"));
+        std::fs::write(&blob, z).unwrap();
         src += &format!("    ({rel:?}, include_bytes!({:?}), {}),\n", blob.to_string_lossy(), raw.len());
     }
-    src += "];\n";
+    src += &format!("];\npub static STAMP: &str = \"{stamp:016x}{:x}\";\n", files.len());
     std::fs::write(out_dir.join("bundle_files.rs"), src).unwrap();
 }
 
