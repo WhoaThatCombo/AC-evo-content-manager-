@@ -23,7 +23,8 @@
 //! # Ours
 //!
 //! - Trim: the AC1 pit lane is cut 30 m before it first leaves the ideal
-//!   line (more than 2.5 m away) and 30 m after it last rejoins it.
+//!   line (more than 2.5 m away) and 30 m after it last rejoins it; a lap
+//!   recorded behind or before that goes ([`stretch`]).
 //! - Main zone: the pit-lane points on AC1 IS_PITLANE surfaces (first to
 //!   last); without such surfaces, from 20 m after the lane is 6 m off the
 //!   ideal line to 20 m before it comes back. Entry = spline start to the
@@ -56,21 +57,46 @@ const LEAVE: f32 = 2.5;
 const KEEP: f32 = 30.0;
 const MAX_CORNERS: usize = 24;
 
+/// Where a lane that follows the racing line for this long has left the pits
+/// for good.
+const APART: f32 = 200.0;
+
+/// The points of a pit lane to keep: its part off the racing line + 30 m each
+/// end. `d` = metres off the line, `cum` = metres along the lane. None = it
+/// never leaves the line. A recording may go on round the track, up to the
+/// pit exit a second time (Zolder: 5,186 m) or begin with a wide line before
+/// the pits (mugello): split where it runs on the line for [`APART`], the
+/// stretch with the most room between counts. Of 63 AC1 layouts those two
+/// have more than one.
+pub fn stretch(d: &[f32], cum: &[f32]) -> Option<(usize, usize)> {
+    let mut l: Vec<(usize, usize, f32)> = Vec::new();
+    for i in (0..d.len()).filter(|&i| d[i] > LEAVE) {
+        let room = d[i] * (cum[(i + 1).min(d.len() - 1)] - cum[i]);
+        match l.last_mut() {
+            Some(g) if cum[i] - cum[g.1] < APART => *g = (g.0, i, g.2 + room),
+            _ => l.push((i, i, room)),
+        }
+    }
+    let &(first, last, _) = l.iter().max_by(|a, b| a.2.total_cmp(&b.2))?;
+    let s = (0..=first).rev().find(|&i| cum[first] - cum[i] >= KEEP).unwrap_or(0);
+    let e = (last..d.len()).find(|&i| cum[i] - cum[last] >= KEEP).unwrap_or(d.len() - 1);
+    Some((s, e))
+}
+
 /// Cut the AC1 pit lane to its part off the ideal line (+ 30 m each end).
 pub fn trim(pit: &[[f32; 3]], ideal: &Line) -> Vec<[f32; 3]> {
     if pit.len() < 4 || ideal.samples.is_empty() {
         return pit.to_vec();
     }
     let d: Vec<f32> = pit.iter().map(|p| ideal.nearest(*p).1).collect();
-    let Some(first) = d.iter().position(|x| *x > LEAVE) else { return pit.to_vec() };
-    let last = d.iter().rposition(|x| *x > LEAVE).unwrap();
     let mut cum = vec![0.0f32; pit.len()];
     for i in 1..pit.len() {
         cum[i] = cum[i - 1] + ai::dist3(pit[i - 1], pit[i]);
     }
-    let s = (0..=first).rev().find(|&i| cum[first] - cum[i] >= KEEP).unwrap_or(0);
-    let e = (last..pit.len()).find(|&i| cum[i] - cum[last] >= KEEP).unwrap_or(pit.len() - 1);
-    pit[s..=e].to_vec()
+    match stretch(&d, &cum) {
+        Some((s, e)) => pit[s..=e].to_vec(),
+        None => pit.to_vec(),
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -466,6 +492,10 @@ mod tests {
             [x, 0.0, z]
         }).collect();
         let t = trim(&pit, &ideal);
+        // the same lane, recorded on: back on the line, and off it once more
+        let mut on = pit.clone();
+        on.extend((0..400).map(|i| [i as f32 * 2.0, 0.0, if (200..230).contains(&i) { 4.0 } else { 0.0 }]));
+        assert_eq!(trim(&on, &ideal), t);
         assert!((160.0..200.0).contains(&t[0][0]) && (600.0..640.0).contains(&t[t.len() - 1][0]), "{:?} {:?}", t[0], t[t.len() - 1]);
         let mut pl = ai::build(&t, false, ai::PIT_STEP, &g, &[Kind::Road], true, None);
         // (one place beside the lane, where the zone would be)

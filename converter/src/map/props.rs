@@ -449,21 +449,26 @@ pub fn lights(p: &Project, b: &mut SceneBuilder) -> usize {
             }
         };
         let l = lamp(o.pos, dir, colour, o.f("radius").unwrap_or(20.0).clamp(1.0, 400.0), cone, o.f("lumens").unwrap_or(8000.0), o.b("shadows").unwrap_or(false));
-        let mut d = csplights::light_data(&l);
-        if o.b("night_only") == Some(false) {
-            // (LightData disable_auto_switch_off)
-            d.set_varint(17, 1);
-        }
-        b.container(csplights::CONTAINER, false);
-        b.declare(csplights::CONTAINER, "Light");
-        let mut e = Entity::new(&format!("light_{}", o.id), "Light", 101, d);
-        e.position = o.pos;
-        e.rotation = l.dir.map(csplights::rotation_for).unwrap_or([0.0; 3]);
-        e.bounds = Some(([o.pos[0] - l.range, o.pos[2] - l.range], [o.pos[0] + l.range, o.pos[2] + l.range]));
-        b.add(Some(csplights::CONTAINER), e);
+        light(b, &format!("light_{}", o.id), &l, o.b("night_only") != Some(false));
         n += 1;
     }
     n
+}
+
+/// One light by itself; `night_only`: the game puts it out by day.
+pub fn light(b: &mut SceneBuilder, name: &str, l: &csplights::Lamp, night_only: bool) {
+    let mut d = csplights::light_data(l);
+    if !night_only {
+        // (LightData disable_auto_switch_off)
+        d.set_varint(17, 1);
+    }
+    b.container(csplights::CONTAINER, false);
+    b.declare(csplights::CONTAINER, "Light");
+    let mut e = Entity::new(name, "Light", 101, d);
+    e.position = l.pos;
+    e.rotation = l.dir.map(csplights::rotation_for).unwrap_or([0.0; 3]);
+    e.bounds = Some(([l.pos[0] - l.range, l.pos[2] - l.range], [l.pos[0] + l.range, l.pos[2] + l.range]));
+    b.add(Some(csplights::CONTAINER), e);
 }
 
 /// How many triangles things hold in all, for the report.

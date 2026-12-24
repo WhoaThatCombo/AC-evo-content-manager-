@@ -322,17 +322,42 @@ pub fn build(roads: &Roads, land: &Land) -> Vec<Part> {
             for left in [true, false] {
                 let sg = if left { 1.0 } else { -1.0 };
                 let mut run: Vec<(V3, V3, f32)> = Vec::new();
-                for s in &st {
-                    let none = roads.open(ri, left, s.s) || raised(s);
-                    if none {
+                let at = |s: &Station| (surface(s, sg * s.half, r.race), v::mul(s.left, sg), KERB_W * kerb_at(&ks, left, s.s, r));
+                // (in a tunnel its walk lies there)
+                let off = |s: f32| roads.open(ri, left, s) || land.in_bore(ri, s).map_or(false, |d| d > 0.5);
+                // an opening ends between two stations: the strip has to
+                // begin right there, where the corner of the crossing ends
+                // (up to 2.5 m of sunk ground lay open)
+                let rim = |shut: f32, open: f32| -> Station {
+                    let (mut a, mut b) = (shut, open);
+                    for _ in 0..12 {
+                        let m = (a + b) * 0.5;
+                        if off(m) { b = m } else { a = m }
+                    }
+                    Station { s: a, ..r.at(a) }
+                };
+                for (k, s) in st.iter().enumerate() {
+                    let open = off(s.s);
+                    if open || raised(s) {
+                        if open && k > 0 && !run.is_empty() {
+                            let q = rim(st[k - 1].s, s.s);
+                            if (q.s - st[k - 1].s).abs() > 0.05 {
+                                run.push(at(&q));
+                            }
+                        }
                         if run.len() > 1 {
                             strip(&mut out, &format!("side_{safe}"), land, &run, left);
                         }
                         run.clear();
                         continue;
                     }
-                    let k = kerb_at(&ks, left, s.s, r);
-                    run.push((surface(s, sg * s.half, r.race), v::mul(s.left, sg), KERB_W * k));
+                    if run.is_empty() && k > 0 && off(st[k - 1].s) && !raised(&st[k - 1]) {
+                        let q = rim(s.s, st[k - 1].s);
+                        if (q.s - s.s).abs() > 0.05 {
+                            run.push(at(&q));
+                        }
+                    }
+                    run.push(at(s));
                 }
                 if run.len() > 1 {
                     strip(&mut out, &format!("side_{safe}"), land, &run, left);
@@ -709,7 +734,7 @@ pub fn rails(roads: &Roads, land: &Land) -> Vec<(bool, Vec<V3>)> {
                 };
                 for s in &p.st {
                     let e = r.edge(s, left);
-                    let on = matches!(e, Edge::Barrier | Edge::Wall) && !roads.open(ri, left, s.s);
+                    let on = matches!(e, Edge::Barrier | Edge::Wall) && !roads.open(ri, left, s.s) && land.in_bore(ri, s.s).is_none();
                     if !on || e != kind {
                         end(&mut run, kind);
                     }

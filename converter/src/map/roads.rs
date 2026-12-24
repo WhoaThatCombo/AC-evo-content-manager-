@@ -140,6 +140,8 @@ pub struct BuiltRoad {
     pub pit: bool,
     /// stretches on bridges (from, to): between two points marked `bridge`
     pub bridges: Vec<(f32, f32)>,
+    /// stretches in a tunnel: between two points marked `tunnel`
+    pub tunnels: Vec<(f32, f32)>,
 }
 
 /// A road end at a joint.
@@ -209,9 +211,9 @@ pub fn at(line: &[Station], closed: bool, length: f32, s: f32) -> Station {
     }
 }
 
-/// The stretches between points marked `bridge`.
-fn bridges(r: &Road, line: &[Station], length: f32) -> Vec<(f32, f32)> {
-    let on = |i: usize| r.nodes.get(i % r.nodes.len().max(1)).map_or(false, |n| n.extra.get("bridge").and_then(|b| b.as_bool()) == Some(true));
+/// The stretches between points marked `what` ("bridge", "tunnel").
+fn marked(r: &Road, what: &str, line: &[Station], length: f32) -> Vec<(f32, f32)> {
+    let on = |i: usize| r.nodes.get(i % r.nodes.len().max(1)).map_or(false, |n| n.extra.get(what).and_then(|b| b.as_bool()) == Some(true));
     let mut out: Vec<(f32, f32)> = Vec::new();
     for (k, s) in line.iter().enumerate() {
         let i = s.node.floor().max(0.0) as usize;
@@ -383,6 +385,127 @@ fn corner(a: V3, da: V3, b: V3, db: V3) -> Vec<(V3, V3)> {
 }
 
 /// Everything about the roads of a project.
+/// Roads that lie over each other's edge without being joined (a map's side
+/// street beside a motorway) at two heights: a step of a metre in the
+/// tarmac. The lesser road comes to the other's height there, and runs back
+/// to its own over 20 m or more; roads joined to it go along.
+fn level_beside(roads: &mut [BuiltRoad]) {
+    let n = roads.len();
+    let bx: Vec<[f32; 4]> = roads.iter().map(|r| r.line.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, s| {
+        let m = s.half + 14.0;
+        [b[0].min(s.pos[0] - m), b[1].min(s.pos[2] - m), b[2].max(s.pos[0] + m), b[3].max(s.pos[2] + m)]
+    })).collect();
+    let near = |k: usize, p: V3| p[0] >= bx[k][0] && p[2] >= bx[k][1] && p[0] <= bx[k][2] && p[2] <= bx[k][3];
+    // where an end of one road is on another at the same height: (road, its
+    // end's station, the other, distance along it)
+    let mut joined: Vec<(usize, usize, usize, f32)> = Vec::new();
+    for a in (0..n).filter(|&a| !roads[a].closed && !roads[a].pit) {
+        for i in [0, roads[a].line.len() - 1] {
+            let p = roads[a].line[i].pos;
+            for b in (0..n).filter(|&b| b != a && !roads[b].pit && near(b, p)) {
+                let (s, u) = roads[b].nearest(p);
+                let st = roads[b].at(s);
+                if v::flat(st.pos, p) < st.half + 1.0 && (surface(&st, u.clamp(-st.half, st.half), roads[b].race)[1] - p[1]).abs() < 0.6 {
+                    joined.push((a, i, b, s));
+                }
+            }
+        }
+    }
+    let over: Vec<Vec<(f32, f32)>> = roads.iter().map(|r| r.bridges.clone()).collect();
+    let bridged = |k: usize, s: f32| over[k].iter().any(|b| s > b.0 && s < b.1);
+    // the bigger road stays
+    let mut order: Vec<usize> = (0..n).filter(|&i| !roads[i].pit && roads[i].def.shape_terrain != Some(0.0)).collect();
+    let size = |r: &BuiltRoad| (r.race, r.line[0].half);
+    order.sort_by(|&a, &b| { let (x, y) = (size(&roads[a]), size(&roads[b])); y.0.cmp(&x.0).then(y.1.total_cmp(&x.1)).then(a.cmp(&b)) });
+    let mut moved: Vec<Vec<f32>> = roads.iter().map(|r| vec![0.0; r.line.len()]).collect();
+    // a change at some stations, run out along the road
+    fn spread(r: &BuiltRoad, at: &[(usize, f32)], to: &mut [f32]) {
+        for (k, m) in to.iter_mut().enumerate() {
+            let (mut best, mut sum, mut tot) = (0.0f32, 0.0, 0.0);
+            for &(i, dy) in at {
+                let mut d = (r.line[i].s - r.line[k].s).abs();
+                if r.closed {
+                    d = d.min(r.length - d);
+                }
+                let w = 1.0 - v::smooth(1.0, (dy.abs() * 16.0).max(20.0), d);
+                best = best.max(w);
+                // (the nearest one counts most)
+                let q = w / (1.0 + d * d);
+                sum += q * dy;
+                tot += q;
+            }
+            if tot > 0.0 {
+                *m += best * sum / tot;
+            }
+        }
+    }
+    let mut any = false;
+    for (k, &a) in order.iter().enumerate() {
+        let mut at: Vec<(usize, f32)> = Vec::new();
+        for &b in &order[..k] {
+            if bx[a][0] > bx[b][2] || bx[b][0] > bx[a][2] || bx[a][1] > bx[b][3] || bx[b][1] > bx[a][3] {
+                continue;
+            }
+            let met: Vec<V3> = joined.iter().filter(|j| (j.0, j.2) == (a, b) || (j.0, j.2) == (b, a)).map(|j| roads[j.0].line[j.1].pos).collect();
+            for (i, st) in roads[a].line.iter().enumerate().filter(|(_, st)| near(b, st.pos)) {
+                let (s, u) = roads[b].nearest(st.pos);
+                let o = roads[b].at(s);
+                if v::flat(o.pos, st.pos) - o.half - st.half > 1.5 || bridged(a, st.s) || bridged(b, s) || met.iter().any(|m| v::flat(*m, st.pos) < 30.0) {
+                    continue;
+                }
+                let dy = surface(&o, u.clamp(-o.half, o.half), roads[b].race)[1] - st.pos[1];
+                if dy.abs() > 0.25 && dy.abs() < OVER {
+                    at.push((i, dy));
+                }
+            }
+        }
+        if !at.is_empty() {
+            any = true;
+            let mut m = vec![0.0; roads[a].line.len()];
+            spread(&roads[a], &at, &mut m);
+            // (the next roads look at the new heights)
+            for (s, d) in roads[a].line.iter_mut().zip(&m) {
+                s.pos[1] += d;
+            }
+            moved[a] = m;
+        }
+    }
+    if !any {
+        return;
+    }
+    // the roads that were joined to those go along
+    for _ in 0..3 {
+        for &(a, i, b, s) in &joined {
+            let r = &roads[b];
+            let k = r.line.partition_point(|x| x.s < s).min(r.line.len() - 1);
+            let dy = moved[b][k] - moved[a][i];
+            if dy.abs() > 0.05 {
+                let mut m = vec![0.0; roads[a].line.len()];
+                spread(&roads[a], &[(i, dy)], &mut m);
+                for (k, d) in m.iter().enumerate() {
+                    roads[a].line[k].pos[1] += d;
+                    moved[a][k] += d;
+                }
+            }
+        }
+    }
+    // the slopes anew
+    for (r, m) in roads.iter_mut().zip(&moved).filter(|x| x.1.iter().any(|d| *d != 0.0)) {
+        let n = r.line.len();
+        let y: Vec<(V3, f32)> = r.line.iter().map(|s| (s.pos, s.s)).collect();
+        for k in 0..n {
+            if m[k] == 0.0 {
+                continue;
+            }
+            let (a, b) = if r.closed { ((k + n - 1) % n, (k + 1) % n) } else { (k.saturating_sub(1), (k + 1).min(n - 1)) };
+            let run = v::flat(y[a].0, y[b].0).max(0.1);
+            let f = r.line[k].fwd;
+            let h = (f[0] * f[0] + f[2] * f[2]).sqrt().max(1e-6);
+            r.line[k].fwd = v::norm([f[0] / h, (y[b].0[1] - y[a].0[1]) / run, f[2] / h]);
+        }
+    }
+}
+
 pub fn build(p: &Project) -> Roads {
     let mut out = Roads { left_hand: p.traffic.side == "left", ..Default::default() };
     for (index, r) in p.roads.iter().enumerate() {
@@ -397,9 +520,10 @@ pub fn build(p: &Project) -> Roads {
         let length = last.s + if closed { v::dist(last.pos, line[0].pos) } else { 0.0 };
         let race = r.markings == "race" || r.preset.contains("race") || r.preset.contains("circuit");
         out.roads.push(BuiltRoad {
-            bridges: bridges(r, &line, length), index, id: r.id.clone(), def: r.clone(), line, closed, length, pieces: Vec::new(), paving: Paving::of(&r.surface), race, pit: r.preset == "pit_lane",
+            bridges: marked(r, "bridge", &line, length), tunnels: marked(r, "tunnel", &line, length), index, id: r.id.clone(), def: r.clone(), line, closed, length, pieces: Vec::new(), paving: Paving::of(&r.surface), race, pit: r.preset == "pit_lane",
         });
     }
+    level_beside(&mut out.roads);
     let find = |id: &str| out.roads.iter().position(|r| r.id == id);
     // ---- the joints: named, then found
     struct Raw {
@@ -963,6 +1087,26 @@ mod tests {
 
     fn road(id: &str, pts: &[[f32; 3]], width: f32) -> Road {
         Road { id: id.into(), nodes: pts.iter().map(|p| Node { pos: *p, width, ..Default::default() }).collect(), ..Default::default() }
+    }
+
+    /// A side street that ends over a motorway's edge, a metre higher, and
+    /// the street that joins it there: both come down to it.
+    #[test]
+    fn roads_over_an_edge_meet_in_height() {
+        let p = Project { roads: vec![
+            road("side", &[[80.0, 1.0, 3.0], [30.0, 1.0, 1.0], [6.5, 1.0, 0.0]], 6.0),
+            road("other", &[[6.5, 1.0, 0.0], [12.0, 1.0, 40.0], [14.0, 1.0, 120.0]], 6.0),
+            road("main", &[[0.0, 0.0, -200.0], [0.0, 0.0, 0.0], [0.0, 0.0, 200.0]], 10.0),
+            road("far", &[[60.0, 1.0, 40.0], [60.0, 1.0, 200.0]], 6.0),
+        ], ..Default::default() };
+        let r = build(&p);
+        let y = |i: usize, s: f32| r.roads[i].at(s).pos[1];
+        assert!(y(0, r.roads[0].length).abs() < 0.1 && y(1, 0.0).abs() < 0.1, "{} {}", y(0, r.roads[0].length), y(1, 0.0));
+        assert!((y(0, 5.0) - 1.0).abs() < 0.02 && (y(1, r.roads[1].length) - 1.0).abs() < 0.02 && y(2, 200.0) == 0.0 && y(3, 10.0) == 1.0);
+        // no kink steeper than one in ten
+        for q in &r.roads {
+            assert!(q.line.windows(2).all(|w| (w[1].pos[1] - w[0].pos[1]).abs() <= 0.11 * (w[1].s - w[0].s) + 1e-3), "{}", q.id);
+        }
     }
 
     /// Past a road's end its ground begins at once, all across.

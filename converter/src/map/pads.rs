@@ -129,7 +129,7 @@ impl Pads {
 fn edge(land: &Land, x: f32, z: f32) -> Option<(f32, V3)> {
     // (a bridge overhead is no neighbour)
     let ix = land.roads;
-    let n = ix.near(x, z).into_iter().filter(|n| n.road.map_or(false, |r| land.on_deck(r, n.s).is_none() && ix.roads.roads[r].def.shape_terrain != Some(0.0))).min_by(|a, b| a.out.total_cmp(&b.out))?;
+    let n = ix.near(x, z).into_iter().filter(|n| n.road.map_or(false, |r| land.on_deck(r, n.s).is_none() && land.in_bore(r, n.s).is_none() && ix.roads.roads[r].def.shape_terrain != Some(0.0))).min_by(|a, b| a.out.total_cmp(&b.out))?;
     let r = &ix.roads.roads[n.road?];
     let st = r.at(n.s);
     let e = r.point(n.s, n.u.clamp(-st.half, st.half));
@@ -324,7 +324,7 @@ fn straight(pad: &Pad, land: &Land, u: f32, kind: u8) -> Option<Pad> {
     let mut long = 0.0;
     let e = loop {
         let q = [from[0] + f[0] * long, from[1] + f[1] * long];
-        if let Some(n) = land.roads.near(q[0], q[1]).into_iter().find(|n| n.out < 0.1 && n.road.map_or(true, |r| land.on_deck(r, n.s).is_none())) {
+        if let Some(n) = land.roads.near(q[0], q[1]).into_iter().find(|n| n.out < 0.1 && n.road.map_or(true, |r| land.on_deck(r, n.s).is_none() && land.in_bore(r, n.s).is_none())) {
             break n.y;
         }
         long += 0.5;

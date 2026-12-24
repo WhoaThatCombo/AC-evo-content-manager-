@@ -55,7 +55,7 @@ pub fn furnish(roads: &Roads, land: &Land) -> (Buf, Buf) {
                 // the kerb, broken where something crosses it
                 let at = |st: &Station| -> Option<[V3; 4]> {
                     let o = beside(st, r, left, d0 + 0.5);
-                    if !paved(r, st, left) || roads.open(ri, left, st.s) || land.on_deck(ri, st.s).is_some() || crossed(land, o[0], o[2]) {
+                    if !paved(r, st, left) || roads.open(ri, left, st.s) || land.on_deck(ri, st.s).is_some() || land.in_bore(ri, st.s).is_some() || crossed(land, o[0], o[2]) {
                         return None;
                     }
                     Some([(0.0f32, -0.05f32), (0.015, 0.075), (0.13, 0.085), (0.16, -0.05)].map(|(d, h)| { let q = beside(st, r, left, d0 + d); let y = if d0 < 0.5 { q[1] } else { land.height(q[0], q[2]) }; [q[0], y + h, q[2]] }))

@@ -8,6 +8,9 @@
 //!
 //! # Steps
 //!
+//! - `pit lane`: a pit lane whose file runs on round the track after the pits
+//!   (or begins long before them) is cut to its part at the pits
+//!   (pits.rs `stretch`), in its file and in the layout's scene.
 //! - `pit zones`: an entry, main or exit zone of the pit lane over the racing
 //!   line or a grid place (pits.rs): the AI drives into the pits after a lap
 //!   and stays. The outlines are laid anew from the layout's own racing line
@@ -196,84 +199,186 @@ fn relaid(scene: &[u8], pit: &Line, ideal: &Line, grid: &[[f32; 3]]) -> Result<V
     Ok(m.encode())
 }
 
+/// The scene of a layout with its pit lane spline cut to the points `a..=b`
+/// of `pit`; None = it has none.
+fn cut_spline(scene: &[u8], pit: &Line, a: usize, b: usize) -> Result<Option<Vec<u8>>> {
+    let mut m = Msg::parse(scene)?;
+    let at: Vec<usize> = m.idx(2).into_iter().filter(|&i| match &m.fields[i].val { Val::Bytes(b) => Msg::parse(b).map_or(false, |e| e.str(1).map_or(false, |n| n.ends_with("_pitlane_spline")) && e.str(3).as_deref() == Some("Spline")), _ => false }).collect();
+    let i = match at[..] {
+        [] => return Ok(None),
+        [i] => i,
+        _ => bail!("its scene has several pit lane splines"),
+    };
+    if m.encode() != scene {
+        bail!("its scene holds something unknown");
+    }
+    let e = m.open(i)?;
+    let sd = e.msg_mut(50)?.msg_mut(108)?.msg_mut(1)?;
+    let v = |m: Msg| [m.f32(1).unwrap_or(0.0), m.f32(2).unwrap_or(0.0), m.f32(3).unwrap_or(0.0)];
+    let nodes: Vec<[f32; 3]> = sd.subs(3).iter().map(|n| n.sub(1).and_then(|t| t.sub(1)).map(v).unwrap_or_default()).collect();
+    if nodes.len() != pit.samples.len() || nodes.iter().zip(&pit.samples).any(|(n, s)| ai::dist3(*n, s.pos) > 0.01) {
+        bail!("the pit lane in its scene is another one than in its file");
+    }
+    let mut k = 0;
+    sd.fields.retain(|f| f.num != 3 || { k += 1; (a + 1..=b + 1).contains(&k) });
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in &nodes[a..=b] {
+        lo = [lo[0].min(p[0]), lo[1].min(p[2])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[2])];
+    }
+    if e.get(13).is_some() {
+        let bx = e.msg_mut(13)?;
+        for (n, q) in [(1, lo), (2, hi)] {
+            let mut p = Msg::default();
+            for c in 0..2 {
+                if q[c] != 0.0 {
+                    p.set_f32(c as u32 + 1, q[c]);
+                }
+            }
+            bx.set(n, Val::Msg(p));
+        }
+    }
+    Ok(Some(m.encode()))
+}
+
+/// The files of a folder with what the steps so far made of them.
+struct Work<'a> {
+    dir: &'a Path,
+    new: Vec<(PathBuf, Vec<u8>)>,
+}
+
+impl Work<'_> {
+    fn scene(&self, stem: &str) -> PathBuf {
+        self.dir.join("containers").join(format!("{stem}.scene"))
+    }
+    fn line(&self, l: &Lay, kind: &str) -> PathBuf {
+        self.dir.join("layouts").join(format!("{}.{kind}.aisplinedata", l.layout))
+    }
+    fn read(&self, p: &Path) -> Option<Vec<u8>> {
+        self.new.iter().find(|w| w.0 == p).map(|w| w.1.clone()).or_else(|| std::fs::read(p).ok())
+    }
+    fn put(&mut self, p: PathBuf, b: Vec<u8>) {
+        match self.new.iter_mut().find(|w| w.0 == p) {
+            Some(w) => w.1 = b,
+            None => self.new.push((p, b)),
+        }
+    }
+}
+
+/// What a step found: None = nothing, Ok(why) = mended, Err = it cannot.
+type Step = Option<std::result::Result<String, String>>;
+
+/// `pit lane`: cut a lane that goes on round the track.
+fn lane(w: &mut Work, l: &Lay) -> Step {
+    let (Some(b), Some(i)) = (w.read(&w.line(l, "pitlane")), w.read(&w.line(l, "ideal_line"))) else { return None };
+    let (Ok(pit), Ok(ideal)) = (ai::read_line(&b), ai::read_line(&i)) else { return None };
+    if pit.samples.len() < 9 || ideal.samples.len() < 4 {
+        return None;
+    }
+    let cum: Vec<f32> = pit.samples.iter().map(|s| s.dist).collect();
+    let d: Vec<f32> = pit.samples.iter().map(|s| ideal.nearest(s.pos).1).collect();
+    let (s, e) = pits::stretch(&d, &cum)?;
+    let all = cum[cum.len() - 1];
+    if cum[s] + all - cum[e] < 200.0 {
+        return None;
+    }
+    let why = format!("the pit lane was {all:.0} m long and ran on round the track, at the pits it is {:.0} m", cum[e] - cum[s]);
+    let done = (|| -> Result<()> {
+        // all that the limiter's zone covers has to be in it
+        for z in &l.zones {
+            if let Some((a, b)) = w.read(&w.scene(z)).and_then(|z| main_of(&z, &pit)) {
+                if a <= s || b >= e {
+                    bail!("the limiter's zone is not at that part");
+                }
+            }
+        }
+        let new = ai::cut(&b, s, e)?;
+        let p = w.scene(&l.layout);
+        if let Some(sc) = w.read(&p) {
+            if let Some(n) = cut_spline(&sc, &pit, s, e)? {
+                w.put(p, n);
+            }
+        }
+        w.put(w.line(l, "pitlane"), new);
+        Ok(())
+    })();
+    Some(done.map(|_| why.clone()).map_err(|e| format!("{why}; {e:#}")))
+}
+
+/// `pit zones`: lay zones over the racing line or the grid anew.
+fn zones(w: &mut Work, l: &Lay, lays: &[Lay]) -> Step {
+    let files: Vec<(PathBuf, Vec<u8>)> = l.zones.iter().map(|z| w.scene(z)).filter_map(|p| w.read(&p).map(|b| (p, b))).collect();
+    let ideal = w.read(&w.line(l, "ideal_line")).filter(|_| !files.is_empty())?;
+    let ideal = match ai::read_line(&ideal) {
+        Ok(x) => x,
+        Err(e) => return Some(Err(format!("its racing line cannot be read: {e:#}"))),
+    };
+    let line: Vec<[f32; 3]> = ideal.samples.iter().map(|s| s.pos).collect();
+    let step = ideal.length / line.len().max(1) as f32;
+    let grid = l.grid.as_ref().and_then(|g| w.read(&w.scene(g))).map(|b| places(&b)).unwrap_or_default();
+    let faults: Vec<String> = files.iter().flat_map(|z| zone_faults(&z.1, &line, step, &grid)).collect();
+    if faults.is_empty() {
+        return None;
+    }
+    let why = faults.join("; ");
+    let done = (|| -> Result<()> {
+        let [(p, old)] = &files[..] else { bail!("several files with pit lane zones") };
+        if lays.iter().any(|o| o.layout != l.layout && o.zones.iter().any(|z| w.scene(z) == *p)) {
+            bail!("its zones are another layout's too");
+        }
+        let pit = ai::read_line(&w.read(&w.line(l, "pitlane")).context("no pit lane file")?)?;
+        let new = relaid(old, &pit, &ideal, &grid)?;
+        let left = zone_faults(&new, &line, step, &grid);
+        if !left.is_empty() {
+            bail!("laid anew, {}", left.join("; "));
+        }
+        w.put(p.clone(), new);
+        Ok(())
+    })();
+    Some(done.map(|_| why.clone()).map_err(|e| format!("{why}; {e:#}")))
+}
+
+/// `pit limiter`: the limiter's flags outside the main zone.
+fn limiter(w: &mut Work, l: &Lay) -> Step {
+    let p = w.line(l, "pitlane");
+    let ([z], Some(b)) = (&l.zones[..], w.read(&p)) else { return None };
+    let z = w.read(&w.scene(z))?;
+    let done = (|| -> Result<Option<String>> {
+        let pit = ai::read_line(&b)?;
+        let Some(main) = main_of(&z, &pit) else { return Ok(None) };
+        Ok(limited(&b, &pit, main)?.map(|(new, why)| {
+            w.put(p, new);
+            why
+        }))
+    })();
+    done.map_err(|e| format!("{e:#}")).transpose()
+}
+
 /// Look for the known faults of a track folder and mend them; `check` writes
 /// nothing. An error means that the folder was refused, or that a file could
 /// not be replaced (the ones before it may be: run it again).
 pub fn run(dir: &Path, check: bool) -> Result<Report> {
     let lays = layouts(dir)?;
     let mut r = Report::default();
-    let mut write: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    // ---- pit zones
-    let scene = |stem: &str| dir.join("containers").join(format!("{stem}.scene"));
-    for l in &lays {
-        let mut say = |state, why: String| r.found.push(Found { step: "pit zones", layout: l.name.clone(), state, why });
-        let file = |kind: &str| dir.join("layouts").join(format!("{}.{kind}.aisplinedata", l.layout));
-        let zones: Vec<(PathBuf, Vec<u8>)> = l.zones.iter().map(|z| scene(z)).filter_map(|p| std::fs::read(&p).ok().map(|b| (p, b))).collect();
-        let Some(ideal) = std::fs::read(file("ideal_line")).ok().filter(|_| !zones.is_empty()) else {
-            say(State::Fine, String::new());
-            continue;
-        };
-        let ideal = match ai::read_line(&ideal) {
-            Ok(x) => x,
-            Err(e) => {
-                say(State::Stuck, format!("its racing line cannot be read: {e:#}"));
-                continue;
-            }
-        };
-        let line: Vec<[f32; 3]> = ideal.samples.iter().map(|s| s.pos).collect();
-        let step = ideal.length / line.len().max(1) as f32;
-        let grid = l.grid.as_ref().and_then(|g| std::fs::read(scene(g)).ok()).map(|b| places(&b)).unwrap_or_default();
-        let faults: Vec<String> = zones.iter().flat_map(|z| zone_faults(&z.1, &line, step, &grid)).collect();
-        if faults.is_empty() {
-            say(State::Fine, String::new());
-            continue;
-        }
-        let new = (|| -> Result<(PathBuf, Vec<u8>)> {
-            let [(p, old)] = &zones[..] else { bail!("several files with pit lane zones") };
-            if write.iter().any(|w| w.0 == *p) || lays.iter().any(|o| o.layout != l.layout && o.zones.iter().any(|z| scene(z) == *p)) {
-                bail!("its zones are another layout's too");
-            }
-            let pit = ai::read_line(&std::fs::read(file("pitlane")).context("no pit lane file")?)?;
-            let new = relaid(old, &pit, &ideal, &grid)?;
-            let left = zone_faults(&new, &line, step, &grid);
-            if !left.is_empty() {
-                bail!("laid anew, {}", left.join("; "));
-            }
-            Ok((p.clone(), new))
-        })();
-        match new {
-            Ok(w) => {
-                write.push(w);
-                say(if check { State::Wrong } else { State::Mended }, faults.join("; "));
-            }
-            Err(e) => say(State::Stuck, format!("{}; {e:#}", faults.join("; "))),
+    let mut w = Work { dir, new: Vec::new() };
+    for step in ["pit lane", "pit zones", "pit limiter"] {
+        for l in &lays {
+            let done = match step {
+                "pit lane" => lane(&mut w, l),
+                "pit zones" => zones(&mut w, l, &lays),
+                _ => limiter(&mut w, l),
+            };
+            let (state, why) = match done {
+                None => (State::Fine, String::new()),
+                Some(Ok(why)) => (if check { State::Wrong } else { State::Mended }, why),
+                Some(Err(why)) => (State::Stuck, why),
+            };
+            r.found.push(Found { step, layout: l.name.clone(), state, why });
         }
     }
-    // ---- pit limiter
-    for l in &lays {
-        let mut say = |state, why: String| r.found.push(Found { step: "pit limiter", layout: l.name.clone(), state, why });
-        let p = dir.join("layouts").join(format!("{}.pitlane.aisplinedata", l.layout));
-        let done = (|| -> Result<Option<(Vec<u8>, String)>> {
-            let ([z], Ok(b)) = (&l.zones[..], std::fs::read(&p)) else { return Ok(None) };
-            let Ok(z) = std::fs::read(scene(z)) else { return Ok(None) };
-            let pit = ai::read_line(&b)?;
-            match main_of(&z, &pit) {
-                Some(main) => limited(&b, &pit, main),
-                None => Ok(None),
-            }
-        })();
-        match done {
-            Ok(None) => say(State::Fine, String::new()),
-            Ok(Some((b, why))) => {
-                write.push((p, b));
-                say(if check { State::Wrong } else { State::Mended }, why);
-            }
-            Err(e) => say(State::Stuck, format!("{e:#}")),
-        }
-    }
-    r.files = write.iter().map(|w| w.0.clone()).collect();
+    r.files = w.new.iter().map(|w| w.0.clone()).collect();
     if !check {
-        put(&write)?;
+        put(&w.new)?;
     }
     Ok(r)
 }
@@ -351,9 +456,9 @@ mod tests {
         let (old, new) = (track("old", true), track("new", false));
         let before = files(&old);
         let r = run(&old, true).unwrap();
-        assert_eq!((r.found.len(), r.found[0].state, r.found[1].state, r.files.len()), (2, State::Wrong, State::Wrong, 2), "{:?}", r.found);
+        assert_eq!((r.found.len(), r.found[1].state, r.found[2].state, r.files.len()), (3, State::Wrong, State::Wrong, 2), "{:?}", r.found);
         assert_eq!(files(&old), before, "a check writes nothing");
-        assert!(run(&old, false).unwrap().found.iter().all(|f| f.state == State::Mended));
+        assert!(run(&old, false).unwrap().found[1..].iter().all(|f| f.state == State::Mended));
         assert_ne!(files(&old), before);
         assert_eq!(files(&old), files(&new));
         for d in [&old, &new] {
@@ -369,7 +474,7 @@ mod tests {
         std::fs::write(&p, m.encode()).unwrap();
         let before = files(&odd);
         let r = run(&odd, false).unwrap();
-        assert_eq!(r.found[0].state, State::Stuck);
+        assert_eq!(r.found[1].state, State::Stuck);
         assert_eq!(files(&odd)["pitlane_zones_full.scene"], before["pitlane_zones_full.scene"]);
         for d in [old, new, odd] {
             let _ = std::fs::remove_dir_all(d.parent().unwrap());
@@ -388,5 +493,42 @@ mod tests {
         assert!(run(&d, false).is_err());
         assert_eq!(files(&d)["pitlane_zones_full.scene"], before);
         let _ = std::fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// A lane recorded on round the track: cut in its file and its scene.
+    #[test]
+    fn cuts_a_pit_lane_that_goes_on() {
+        let (long, short) = (track("lap", false), track("nolap", false));
+        let p = long.join("layouts/layout_full.pitlane.aisplinedata");
+        let mut l = ai::read_line(&std::fs::read(&p).unwrap()).unwrap();
+        let (n, end) = (l.samples.len(), l.length);
+        // back on the line for 300 m, then a little off it
+        let last = l.samples[n - 1];
+        for i in 1..160 {
+            let x = i as f32 * ai::PIT_STEP;
+            let off = if (138..150).contains(&i) { 4.0 } else { 0.0 };
+            l.samples.push(ai::Sample { pos: [last.pos[0] - x, 0.0, off], dist: end + x, fwd: [-1.0, 0.0, 0.0], pit: false, ..last });
+        }
+        l.length = l.samples[l.samples.len() - 1].dist;
+        std::fs::write(&p, ai::encode(&l, &ai::Extra { layout_path: None, control_points: None, track_info: None, is_pitlane: true })).unwrap();
+        for (d, l) in [(&long, &l), (&short, &ai::read_line(&std::fs::read(short.join("layouts/layout_full.pitlane.aisplinedata")).unwrap()).unwrap())] {
+            let mut b = SceneBuilder::new("some_track");
+            for e in crate::track::build::layout_splines("full", &[], false, None, Some(l)) {
+                b.add(Some("layout_full"), e);
+            }
+            std::fs::write(d.join("containers/layout_full.scene"), b.containers["layout_full"].scene.encode()).unwrap();
+        }
+        assert_eq!(run(&short, true).unwrap().found[0].state, State::Fine);
+        let r = run(&long, false).unwrap();
+        assert_eq!((r.found[0].state, r.files.len()), (State::Mended, 2), "{:?}", r.found);
+        let new = ai::read_line(&std::fs::read(&p).unwrap()).unwrap();
+        assert!(new.samples.len() < n + 20 && new.samples.len() + 20 > n && (new.length - new.samples[new.samples.len() - 1].dist).abs() < 0.01, "{} of {n}", new.samples.len());
+        assert!(ai::parse(&std::fs::read(&p).unwrap()).unwrap().grid.is_some());
+        let sc = Msg::parse(&std::fs::read(long.join("containers/layout_full.scene")).unwrap()).unwrap();
+        assert_eq!(sc.subs(2)[0].sub(50).unwrap().sub(108).unwrap().sub(1).unwrap().subs(3).len(), new.samples.len());
+        assert!(run(&long, false).unwrap().files.is_empty());
+        for d in [long, short] {
+            let _ = std::fs::remove_dir_all(d.parent().unwrap());
+        }
     }
 }

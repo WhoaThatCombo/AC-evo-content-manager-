@@ -57,6 +57,11 @@ pub struct Land<'a> {
     pub fields: Vec<Field>,
     /// per road: the stretches it runs over the land on a bridge
     decks: Vec<Vec<(f32, f32)>>,
+    /// per road: the stretches it runs through the land in a tunnel
+    pub bores: Vec<Vec<(f32, f32)>>,
+    /// the tunnels' ends: (road, distance, 1 = the tunnel begins, -1 = it
+    /// ends there, place)
+    pub mouths: Vec<(usize, f32, f32, V3)>,
     /// free of roads: nothing to bend to
     plain: bool,
 }
@@ -94,19 +99,72 @@ fn decks(r: &super::roads::BuiltRoad, g: &Ground) -> Vec<(f32, f32)> {
     out
 }
 
+/// Height of a tunnel's roof, outside, over the road.
+pub const ROOF: f32 = 6.5;
+
+/// Where a road marked as a tunnel really runs under the land: with less
+/// than the roof's height of it over the road it lies in a cutting.
+fn bores(r: &super::roads::BuiltRoad, g: &Ground) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for &(a, b) in &r.tunnels {
+        let n = ((b - a) / 1.0).ceil().max(1.0) as usize;
+        for k in 0..n {
+            let (s, e) = (a + (b - a) * k as f32 / n as f32, a + (b - a) * (k + 1) as f32 / n as f32);
+            let st = r.at((s + e) * 0.5);
+            let y = [-1.3f32, 0.0, 1.3].iter().map(|u| g.height(st.pos[0] + st.left[0] * u * st.half, st.pos[2] + st.left[2] * u * st.half)).fold(f32::INFINITY, f32::min);
+            if y - st.pos[1] > ROOF + 0.2 {
+                match out.last_mut() {
+                    // (a dip in the hill is filled over the roof)
+                    Some(l) if s - l.1 < 25.0 => l.1 = e,
+                    _ => out.push((s, e)),
+                }
+            }
+        }
+    }
+    // no closer to a road's end than its mouth needs
+    out.iter_mut().for_each(|d| if !r.closed { *d = (d.0.max(6.0), d.1.min(r.length - 6.0)) });
+    out.retain(|d| d.1 - d.0 > 12.0);
+    out
+}
+
 impl<'a> Land<'a> {
     pub fn new(ground: Ground, roads: &'a Index<'a>) -> Land<'a> {
         let decks = roads.roads.roads.iter().map(|r| decks(r, &ground)).collect();
-        Land { decks, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new() }
+        let bores: Vec<Vec<(f32, f32)>> = roads.roads.roads.iter().map(|r| bores(r, &ground)).collect();
+        let mouths = bores.iter().enumerate().flat_map(|(i, l)| l.iter().flat_map(move |b| [(i, b.0, 1.0f32), (i, b.1, -1.0)])).map(|(i, s, d)| (i, s, d, roads.roads.roads[i].at(s).pos)).collect();
+        Land { decks, bores, mouths, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new() }
     }
 
     /// On a bridge at `s`: metres to its nearer end, and where that is.
     pub fn on_deck(&self, road: usize, s: f32) -> Option<(f32, f32)> {
         self.decks[road].iter().find(|b| s > b.0 && s < b.1).map(|b| if s - b.0 < b.1 - s { (s - b.0, b.0) } else { (b.1 - s, b.1) })
     }
+    /// In a tunnel at `s`: metres to its nearer end.
+    pub fn in_bore(&self, road: usize, s: f32) -> Option<f32> {
+        self.bores[road].iter().find(|b| s > b.0 && s < b.1).map(|b| (s - b.0).min(b.1 - s))
+    }
+    /// Is the road under the land here (the first metre of a tunnel still
+    /// lies open, behind the wall round its mouth)?
+    fn buried(&self, n: &Near) -> bool {
+        n.road.and_then(|r| self.in_bore(r, n.s)).map_or(false, |d| d > 1.0)
+    }
+    /// Metres to the nearest tunnel's end, seen from above.
+    fn mouth(&self, x: f32, z: f32) -> f32 {
+        self.mouths.iter().map(|m| (m.3[0] - x).hypot(m.3[2] - z)).fold(f32::INFINITY, f32::min)
+    }
     fn deck(&self, n: &Near) -> Option<(f32, f32)> {
         let i = n.road?;
         self.on_deck(i, n.s).map(|(d, e)| (d, self.roads.roads.roads[i].at(e).pos[1]))
+    }
+
+    /// Does a place lie in a tunnel's opening?
+    fn across_mouth(&self, x: f32, z: f32) -> bool {
+        self.mouths.iter().any(|&(r, s, dir, p)| {
+            let st = self.roads.roads.roads[r].at(s);
+            let d = [x - p[0], z - p[2]];
+            let (a, u) = (d[0] * st.fwd[0] + d[1] * st.fwd[2], d[0] * st.left[0] + d[1] * st.left[2]);
+            (-1.5..4.0).contains(&(a * dir)) && u.abs() < st.half + super::tunnel::WALK + 0.9
+        })
     }
 
     /// How wide the ground is shaped beside a road; None = not at all.
@@ -126,6 +184,9 @@ impl<'a> Land<'a> {
         let mut cap = f32::INFINITY;
         let near = self.roads.near(x, z);
         for n in &near {
+            if self.buried(n) {
+                continue;
+            }
             if let Some((ds, end)) = self.deck(n) {
                 // under a bridge the land is left alone; only the banks its
                 // two ends stand on run out under it
@@ -174,6 +235,10 @@ impl<'a> Land<'a> {
                 y = y.min(n.y - 0.35);
             }
         }
+        // the hill stays over a tunnel's roof
+        for n in near.iter().filter(|n| n.out < 1.5 && self.buried(n)) {
+            y = y.max(n.y + ROOF + 0.3);
+        }
         Spot { y, out }
     }
 
@@ -219,7 +284,7 @@ impl<'a> Land<'a> {
         for n in self.roads.near(x, z) {
             let Some(ri) = n.road else { continue };
             let r = &self.roads.roads.roads[ri];
-            if n.out < 0.0 || n.out > 14.0 || self.deck(&n).is_some() {
+            if n.out < 0.0 || n.out > 14.0 || self.deck(&n).is_some() || self.buried(&n) {
                 continue;
             }
             // a lane to park in, the pavement behind it
@@ -307,6 +372,10 @@ pub fn mesh(land: &Land) -> Vec<Chunk> {
                 let want = if near < 3.6 { unit } else if near < 9.0 { unit * 2.0 } else if near < 26.0 { unit * 4.0 } else { f32::INFINITY };
                 split = size > want * 1.01;
             }
+            if !split && s > 1 && !land.mouths.is_empty() {
+                // the wall round a tunnel's mouth hides a cliff a metre thick
+                split = land.mouth(x + size / 2.0, z + size / 2.0) - size * 0.71 < 30.0 && size > unit * 1.01;
+            }
             if !split && s > 1 && !land.pads.list.is_empty() {
                 // fine round level ground, not inside it
                 let d = land.pads.out(x + size / 2.0, z + size / 2.0);
@@ -381,6 +450,15 @@ pub fn mesh(land: &Land) -> Vec<Chunk> {
                 continue;
             }
             let size = s as f32 * unit;
+            // the mouth of a tunnel is open: the cliff's faces across it go
+            if !land.mouths.is_empty() && size < 3.0 {
+                let y = ring.map(|c| corner[&c].y);
+                let (lo, hi) = (y.iter().fold(f32::INFINITY, |a, b| a.min(*b)), y.iter().fold(f32::NEG_INFINITY, |a, b| a.max(*b)));
+                let (x, z) = pos(i, j);
+                if hi - lo > 2.0 && land.across_mouth(x + size / 2.0, z + size / 2.0) {
+                    continue;
+                }
+            }
             // corners of smaller neighbours on the sides
             let mut rim: Vec<(i64, i64)> = Vec::with_capacity(8);
             for k in 0..4 {

@@ -948,6 +948,10 @@ pub fn track(dir: &Path, id: &str, game: &Game) -> Result<Report> {
                 if !hotstint.contains(d) {
                     r.err(format!("hotlap container {d} is in no Hotstint row - hotlap mode has no start"));
                 }
+            } else if !race.contains(d) && file.starts_with("spawnpoints_ontrack") {
+                // (written by another tool into tracks of ours; the game does
+                // without)
+                r.warn(format!("scene container {d} is in no Race row: not ours, and not loaded"));
             } else if !race.contains(d) {
                 r.err(format!("scene container {d} is in no Race row - the game won't load it in that mode"));
             }

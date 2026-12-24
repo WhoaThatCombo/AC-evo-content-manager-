@@ -20,7 +20,16 @@ use crate::track::spawns::{self, Gate, Spawns, Spot, CLEARANCE};
 pub fn spot(g: &Ground, p: V3, yaw: f32) -> Spot {
     let f = v::heading(yaw);
     // the surface nearest to where it was put (under a bridge, on a deck)
-    let q = settle(g, p, 2.0);
+    let mut q = settle(g, p, 2.0);
+    let hits = g.hits(p[0], p[2]);
+    if !hits.iter().any(|h| (h.y - p[1]).abs() <= 2.0) {
+        // put there before a road raised or cut the ground: a car under the
+        // ground never gets out of the loading screen
+        let near = |l: &mut dyn Iterator<Item = f32>| l.min_by(|a, b| (a - p[1]).abs().total_cmp(&(b - p[1]).abs()));
+        if let Some(y) = near(&mut hits.iter().filter(|h| h.drivable).map(|h| h.y)).or_else(|| near(&mut hits.iter().map(|h| h.y))) {
+            q[1] = y;
+        }
+    }
     let mut s = spawns::snap(g, [q[0], q[1] - 2.9, q[2]], f);
     if (s.pos[1] - q[1]).abs() > 1.0 {
         s = Spot { pos: [q[0], q[1] + CLEARANCE, q[2]], fwd: f, up: [0.0, 1.0, 0.0], snapped: false };
@@ -361,5 +370,23 @@ mod tests {
             }
         }
         assert!(lanes >= 1);
+    }
+
+    /// A place drawn before the ground there was raised stands on it.
+    #[test]
+    fn a_start_is_never_under_the_ground() {
+        use crate::track::ground::Tri;
+        let quad = |y: f32| [Tri { v: [[-50.0, y, -50.0], [-50.0, y, 50.0], [50.0, y, 50.0]], surface: 0 }, Tri { v: [[-50.0, y, -50.0], [50.0, y, 50.0], [50.0, y, -50.0]], surface: 0 }];
+        let mut t: Vec<Tri> = quad(5.0).into();
+        let g = Ground::from_triangles(t.clone(), vec![true]);
+        for y in [0.3f32, 4.0, 5.0, 6.5, 30.0] {
+            let s = spot(&g, [1.0, y, 2.0], 0.0);
+            assert!((s.pos[1] - 5.0 - CLEARANCE).abs() < 0.05, "{y}: {:?}", s.pos);
+        }
+        // under a bridge it stays there
+        t.extend(quad(11.0));
+        let g = Ground::from_triangles(t, vec![true]);
+        assert!((spot(&g, [1.0, 4.6, 2.0], 0.0).pos[1] - 5.0 - CLEARANCE).abs() < 0.05);
+        assert!((spot(&g, [1.0, 10.6, 2.0], 0.0).pos[1] - 11.0 - CLEARANCE).abs() < 0.05);
     }
 }

@@ -150,6 +150,16 @@ fn start(template: &str) -> Result<Make> {
                         }
                     }
                 }
+                // level, running out over 24 m round it
+                let y = q.g.height(-110.0, -204.0);
+                for j in 0..q.g.nz {
+                    for i in 0..q.g.nx {
+                        let (x, z) = (q.g.x0 + i as f32 * q.g.cell, q.g.z0 + j as f32 * q.g.cell);
+                        let d = ((-190.0 - x).max(x + 30.0).max(0.0)).hypot((-230.0 - z).max(z + 178.0).max(0.0));
+                        let k = j * q.g.nx + i;
+                        q.g.h[k] = v::lerp(y, q.g.h[k], v::smooth(0.0, 24.0, d));
+                    }
+                }
                 q.building("warehouse", -170.0, -205.0, 90.0, json!({"ground": "asphalt"}));
                 for k in 0..4 {
                     q.prop("tent", -110.0 + 9.0 * k as f32, -205.0, 0.0);
@@ -353,11 +363,45 @@ fn start(template: &str) -> Result<Make> {
             }
             m.wood(&[[-180.0, -180.0], [180.0, -180.0], [200.0, 180.0], [-200.0, 180.0]], 0.95, &["tree_pine", "tree_pine", "tree_small", "bush", "rock_big"]);
             m.p.extra.insert("sea_level".into(), json!(0.0));
-            m.put("freeroam_place", 0.0, 0.0, 0.0, json!({"name": "Beach", "type": "parking", "spots": (0..4).map(|k| { let r = roads::build(&m.p).roads[0].at(452.0 + 3.4 * k as f32); let sg = if r.left[0] * r.pos[0] + r.left[2] * r.pos[2] > 0.0 { 1.0 } else { -1.0 }; let (x, z) = (r.pos[0] + r.left[0] * sg * 12.0, r.pos[2] + r.left[2] * sg * 12.0); json!([x, m.g.height(x, z), z, v::yaw_of([r.left[0] * sg, 0.0, r.left[2] * sg])]) }).collect::<Vec<_>>()}));
+            beach(&mut m);
             m
         }
         t => bail!("there is no template {t:?}: use {}", LIST.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")),
     })
+}
+
+/// The island's first start: a car park on the sand, the sea before it, with
+/// a lane down from the coast road.
+fn beach(m: &mut Make) {
+    let r = roads::build(&m.p).roads[0].at(470.0);
+    let sg = if r.left[0] * r.pos[0] + r.left[2] * r.pos[2] > 0.0 { 1.0 } else { -1.0 };
+    let out = v::mul(r.left, sg);
+    let to = |d: f32, u: f32| { let p = v::mad(v::mad(r.pos, out, d), r.fwd, u); [p[0], m.g.height(p[0], p[2]), p[2]] };
+    // the water's edge, and a place 24 m before it
+    let shore = (10..400).map(|d| d as f32).find(|d| to(*d, 0.0)[1] < 0.15).unwrap_or(120.0);
+    let d = (shore - 24.0).max(26.0);
+    // looking along the shore a little, not straight out
+    let yaw = v::yaw_of(out) + 24.0;
+    let c = to(d, 0.0);
+    let side = v::left_of(v::heading(yaw));
+    let spots: Vec<serde_json::Value> = (0..4).map(|k| { let p = v::mad(c, side, -5.1 + 3.4 * k as f32); json!([p[0], c[1], p[2], yaw]) }).collect();
+    let l: Vec<[f32; 2]> = [r.half - 0.5, d * 0.35, d * 0.7, d - 5.0].iter().map(|k| { let p = to(*k, 6.0 * (k / d * 3.1).sin()); [p[0], p[2]] }).collect();
+    let people: Vec<(V3, f32)> = [(d + 14.0, -14.0, 20.0), (d + 15.0, -12.8, 200.0), (d + 17.0, 12.0, -10.0), (d + 16.0, 24.0, 90.0), (d + 16.6, 25.2, 250.0), (d + 9.0, 18.0, 10.0)].iter().map(|q: &(f32, f32, f32)| (to(q.0, q.1), v::yaw_of(out) + q.2)).collect();
+    let things: Vec<(&str, V3, f32)> = [("bench", d + 8.0, -9.0, 0.0), ("bench", d + 8.0, 13.0, 0.0), ("bin", d + 8.0, 15.0, 0.0), ("boulder", d + 21.0, -30.0, 40.0), ("rock_big", d + 26.0, 34.0, 10.0), ("rock_small", d + 23.0, 29.0, 70.0)].iter().map(|q: &(&str, f32, f32, f32)| (q.0, to(q.1, q.2), v::yaw_of(out) + q.3)).collect();
+    let cars: Vec<V3> = [(d - 8.0, -15.0), (d - 7.5, -19.0), (d - 7.0, 14.0)].iter().map(|q: &(f32, f32)| to(q.0, q.1)).collect();
+    // no stones on the lane and the car park
+    m.p.objects.retain(|o| !o.s("asset").map_or(false, |a| a.starts_with("rock") || a == "boulder") || (v::flat(o.pos, c) > 24.0 && l.iter().all(|q| (q[0] - o.pos[0]).hypot(q[1] - o.pos[2]) > 14.0)));
+    m.road("beach", "Beach lane", "lane", &l, 5.0, false, 1).traffic = false;
+    m.put("freeroam_place", c[0], c[2], yaw, json!({"name": "Beach", "type": "parking", "ground": "gravel", "spots": spots}));
+    for (p, a) in people {
+        m.put("person", p[0], p[2], a, json!({"pose": "stand"}));
+    }
+    for (id, p, a) in things {
+        m.prop(id, p[0], p[2], a);
+    }
+    for (k, p) in cars.into_iter().enumerate() {
+        m.put("parked_car", p[0], p[2], yaw + [4.0, 0.0, 176.0][k], json!({"model": (["camper", "fiat", "golf"][k])}));
+    }
 }
 
 /// The houses, squares and people of the city block.

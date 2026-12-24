@@ -45,6 +45,7 @@ pub mod terrain;
 pub mod starts;
 pub mod tex;
 pub mod traffic;
+pub mod tunnel;
 pub mod trees;
 pub mod v;
 

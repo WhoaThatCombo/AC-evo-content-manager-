@@ -64,9 +64,13 @@ pub fn under(ix: &Index) -> Vec<(String, &'static str, Buf)> {
 /// One line of the raster: what lies under each point.
 fn holes(g: &Ground, wall: usize, w: usize, pts: &[(V3, f32)]) -> Vec<(V3, Option<f32>)> {
     // rows of `w` points; (height, stands on something cars cannot reach)
-    let y: Vec<Option<(f32, bool)>> = pts.iter().map(|(p, from)| g.below(p[0], *from, p[2]).map(|h| (h.y, h.surface == wall))).collect();
+    // (NaN: not to be looked at)
+    let y: Vec<Option<(f32, bool)>> = pts.iter().map(|(p, from)| if p[0].is_nan() { None } else { g.below(p[0], *from, p[2]).map(|h| (h.y, h.surface == wall)) }).collect();
     let mut bad = Vec::new();
     for (k, (p, _)) in pts.iter().enumerate() {
+        if p[0].is_nan() {
+            continue;
+        }
         let (i, j) = (k % w, k / w);
         let mut top = f32::NEG_INFINITY;
         for b in j.saturating_sub(WHEEL)..=(j + WHEEL).min(pts.len() / w - 1) {
@@ -122,7 +126,13 @@ pub fn find(p: &Project, land: &Land, g: &Ground) -> Vec<(V3, Option<f32>)> {
                     let at = |i: usize| { let u = -wide + i as f32 * STEP; let q = v::mad(roads::surface(&st, u.clamp(-st.half, st.half), r.race), st.left, u - u.clamp(-st.half, st.half)); land.height(q[0], q[2]) };
                     far = [if i == 0 { at(0) } else { far[1] }, at(i + 5)];
                 }
-                let up = if u.abs() <= st.half { q[1] } else { q[1].max((v::lerp(far[0], far[1], (i % 5) as f32 / 5.0) + 0.3).min(q[1] + 8.0)) };
+                // under a hill there is nothing beside the walls, and nobody
+                // drives on top of them
+                if u.abs() > st.half + super::tunnel::WALK - 0.1 && land.in_bore(ri, (a + j as f32 * STEP + 0.8).min(r.length)).or(land.in_bore(ri, a + j as f32 * STEP - 0.8)).is_some() {
+                    pts.push(([f32::NAN; 3], 0.0));
+                    continue;
+                }
+                let up = if u.abs() <= st.half + super::tunnel::WALK && land.in_bore(ri, st.s).is_some() || u.abs() <= st.half { q[1] } else { q[1].max((v::lerp(far[0], far[1], (i % 5) as f32 / 5.0) + 0.3).min(q[1] + 8.0)) };
                 pts.push((q, up + 0.9));
             }
         }
@@ -218,6 +228,68 @@ mod tests {
             let parts = crate::map::roadmesh::build(&rb, &lb);
             let deck = parts.iter().filter(|p| p.name.starts_with("deck_high")).flat_map(|p| p.buf.idx.chunks_exact(3).map(|t| t.iter().map(|i| p.buf.pos[*i as usize]).collect::<Vec<_>>())).collect::<Vec<_>>();
             assert!(deck.iter().any(|t| v::cross(v::sub(t[1], t[0]), v::sub(t[2], t[0]))[1] < -0.1) && parts.iter().any(|p| p.name.starts_with("pillars_high")));
+        }
+    }
+
+    /// A road through a hill: the hill stays, the tunnel is open all along,
+    /// and nothing under or beside the road is missing.
+    #[test]
+    fn a_tunnel_goes_through_the_hill() {
+        use crate::map::project::{Ground as Painted, Node, Road};
+        use crate::map::{roadmesh, terrain, tunnel};
+        for skew in [0.0f32, 60.0] {
+            let nodes = [(-260.0f32, false), (-120.0, true), (0.0, true), (120.0, true), (260.0, false)].iter().map(|(z, t)| { let mut n = Node { pos: [skew * z / 120.0 + skew * 0.4 * (z / 90.0).cos(), 0.4, *z], width: 8.0, ..Default::default() }; if *t { n.extra.insert("tunnel".into(), true.into()); } n }).collect();
+            let p = Project { roads: vec![Road { id: "r".into(), nodes, markings: "two_lane".into(), ..Default::default() }], ..Default::default() };
+            let rs = roads::build(&p);
+            let ix = Index::new(&rs, 75.0);
+            let mut painted = Painted::flat(640.0, 8.0, 0.0);
+            for j in 0..painted.nz {
+                for i in 0..painted.nx {
+                    let z = painted.z0 + j as f32 * painted.cell;
+                    painted.h[j * painted.nx + i] = 30.0 * (1.0 - v::smooth(20.0, 115.0, z.abs()));
+                }
+            }
+            let land = Land::new(painted, &ix);
+            assert_eq!(land.bores[0].len(), 1, "{:?}", land.bores);
+            let (a, b) = land.bores[0][0];
+            assert!(b - a > 90.0 && b - a < 230.0, "{a} {b}");
+            assert!((land.height(0.0, 0.0) - 30.0).abs() < 0.2);
+            let (ground, parts, t) = (terrain::mesh(&land), roadmesh::build(&rs, &land), tunnel::build(&rs, &land));
+            let mut tris = build::drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))));
+            let hill = Ground::from_triangles(tris.clone(), vec![true; 32]);
+            tris.extend(build::drive_on(t.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")])));
+            let all = Ground::from_triangles(tris.clone(), vec![true; 32]);
+            let r = &rs.roads[0];
+            // free to the roof, and a roof over it: no ground hangs in it
+            let mut s = a - 12.0;
+            while s < b + 12.0 {
+                let st = r.at(s);
+                for u in [-3.8f32, -2.0, 0.0, 2.0, 3.8] {
+                    let q = v::mad(st.pos, st.left, u);
+                    let l: Vec<f32> = hill.hits(q[0], q[2]).iter().map(|h| h.y - q[1]).collect();
+                    assert!(l.iter().all(|y| *y < 0.3 || *y > 6.0), "skew {skew} at {s} {u}: ground at {l:?}");
+                    let l: Vec<f32> = all.hits(q[0], q[2]).iter().map(|h| h.y - q[1]).collect();
+                    assert!(l.iter().any(|y| y.abs() < 0.1), "{s} {u}: no road");
+                    assert!(l.iter().all(|y| *y < 0.3 || *y > 3.9), "skew {skew} at {s} {u}: {l:?}");
+                    if s > a + 0.5 && s < b - 0.5 {
+                        assert!(l.iter().any(|y| *y > 3.9 && *y < 6.6), "skew {skew} at {s} {u}: no roof, {l:?}");
+                    }
+                }
+                s += 0.7;
+            }
+            // over the mouths one stands on something
+            for (_, s, dir, _) in &land.mouths {
+                for d in 0..30 {
+                    let st = r.at(s + dir * d as f32 * 0.3);
+                    for u in [-6.0f32, -3.0, 0.0, 3.0, 6.0] {
+                        let q = v::mad(st.pos, st.left, u);
+                        assert!(all.hits(q[0], q[2]).iter().any(|h| h.y > q[1] + 6.2), "skew {skew}, mouth at {s}, {d} {u}: open from above");
+                    }
+                }
+            }
+            tris.extend(build::drive_on(under(&ix).iter().map(|u| (&u.2, u.1))));
+            let h = find(&p, &land, &Ground::from_triangles(tris, vec![true; 32]));
+            assert!(h.is_empty(), "skew {skew}: {:?}", &h[..h.len().min(6)]);
         }
     }
 }

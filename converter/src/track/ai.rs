@@ -1153,6 +1153,40 @@ pub struct Parsed {
     pub pit_flags: usize,
 }
 
+/// A pit lane's file with only the points `a..=b`.
+pub fn cut(file: &[u8], a: usize, b: usize) -> Result<Vec<u8>> {
+    let mut m = Msg::parse(file).context("not a protobuf")?;
+    if m.encode() != file {
+        bail!("the file holds something unknown");
+    }
+    let l = read_line(file)?;
+    if l.closed || a >= b || b >= l.samples.len() {
+        bail!("nothing to cut");
+    }
+    let keep = |m: &mut Msg, num: u32| {
+        let mut k = 0;
+        m.fields.retain(|f| f.num != num || { k += 1; (a + 1..=b + 1).contains(&k) });
+    };
+    keep(&mut m, 2);
+    let from = l.samples[a].dist;
+    let sd = m.msg_mut(1)?;
+    keep(sd, 1);
+    for (k, i) in sd.idx(1).into_iter().enumerate() {
+        let p = sd.open(i)?;
+        p.remove(2);
+        p.remove(3);
+        put(p, 2, l.samples[a + k].dist - from);
+        if k > 0 {
+            p.set_varint(3, k as u64);
+        }
+    }
+    sd.set(2, Val::F64(((l.samples[b].dist - from) as f64).to_le_bytes()));
+    if sd.get(6).is_some() {
+        sd.set(6, Val::Msg(grid(&l.samples[a..=b].iter().map(|s| s.pos).collect::<Vec<_>>())));
+    }
+    Ok(m.encode())
+}
+
 /// The line of an `.aisplinedata` file as it was before [`encode`]: places,
 /// directions, sides, walls and pit flags (what a payload does not hold
 /// stays 0).

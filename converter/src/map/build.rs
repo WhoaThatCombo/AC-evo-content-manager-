@@ -19,7 +19,7 @@ use super::roadmesh::{self, LineColour, Skin};
 use super::roads::{self, Index, Paving};
 use super::terrain::{self, Land};
 use super::v::{self, V3};
-use super::{auto, cameras, chart, cover, fields, gaps, lines, pads, preview, roadside, roam, shelf, starts, street};
+use super::{auto, cameras, chart, cover, fields, gaps, lines, pads, preview, roadside, roam, shelf, starts, street, tunnel};
 use crate::io::kspkg::Pkg;
 use crate::io::pb::{Msg, Val};
 use crate::track::ai::{self, Line};
@@ -148,7 +148,7 @@ fn levelled<'a>(p: &mut Project, painted: Painted, ix: &'a Index<'a>, report: &m
 }
 
 /// What cars drive on, as triangles.
-fn drive_on<'a>(meshes: impl Iterator<Item = (&'a Buf, &'a str)>) -> Vec<Tri> {
+pub(crate) fn drive_on<'a>(meshes: impl Iterator<Item = (&'a Buf, &'a str)>) -> Vec<Tri> {
     let mut tris: Vec<Tri> = Vec::new();
     for (b, s) in meshes {
         let k = surface_index(s);
@@ -262,15 +262,32 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     let ground = terrain::mesh(&land);
     lap(&mut t, "ground meshes");
     let parts = roadmesh::build(&rs, &land);
+    let tunnels = tunnel::build(&rs, &land);
+    for (r, l) in rs.roads.iter().zip(&land.bores).filter(|x| !x.0.tunnels.is_empty()) {
+        let (want, got) = (r.tunnels.iter().map(|b| b.1 - b.0).sum::<f32>(), l.iter().map(|b| b.1 - b.0).sum::<f32>());
+        if got < want - 60.0 || got == 0.0 {
+            notes.push(format!("{}: {got:.0} of the {want:.0} m marked as a tunnel have the {:.0} m of hill over the road that one needs, the rest lies in a cutting", r.id, terrain::ROOF + 0.2));
+        }
+    }
+    if !tunnels.is_empty() {
+        report.push(format!("{} tunnel(s), {:.0} m", tunnels.len(), land.bores.iter().flatten().map(|b| b.1 - b.0).sum::<f32>()));
+    }
     lap(&mut t, "road meshes");
     let ks = kinds();
     let flags: Vec<bool> = ks.iter().map(|k| k.track()).collect();
-    let mut tris = drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))));
+    let mut tris = drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(tunnels.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")])));
     let g = Ground::from_triangles(tris.clone(), flags.clone());
     lap(&mut t, "triangles");
     let under = gaps::under(&ix);
     tris.extend(drive_on(under.iter().map(|u| (&u.2, u.1))));
-    for (h, d) in gaps::find(&p, &land, &Ground::from_triangles(tris, flags.clone())).iter().take(5) {
+    let bad = gaps::find(&p, &land, &Ground::from_triangles(tris, flags.clone()));
+    if bad.len() > 5 {
+        notes.push(format!("{} holes or steps in the ground, the first five:", bad.len()));
+    }
+    if std::env::var_os("ACECONV_TIMES").is_some() {
+        bad.iter().for_each(|b| eprintln!("  hole or step {b:?}"));
+    }
+    for (h, d) in bad.iter().take(5) {
         let what = d.map_or("a hole in the ground".to_string(), |d| format!("a step of {d:.1} m"));
         notes.push(format!("{what} at {:.0}, {:.0}, {:.0}: a car driving over it can stop the game", h[0], h[1], h[2]));
     }
@@ -398,6 +415,13 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     if !kerbs.is_empty() {
         meshes.push(Mesh { name: "kerbstones".into(), material: store.own("concrete"), surface: Some("CONCRETE"), buf: kerbs, cast: false, lod: false });
     }
+    for t in &tunnels {
+        for (name, look, buf, solid) in [("lining", "concrete", &t.lining, true), ("walls", "concrete", &t.walls, true), ("glow", "glow_white", &t.glow, false)] {
+            if !buf.is_empty() {
+                meshes.push(Mesh { name: format!("{}_{name}", t.name), material: store.own(look), surface: solid.then_some("WALL"), buf: buf.clone(), cast: solid, lod: false });
+            }
+        }
+    }
     let mut painted: Vec<(LineColour, &str, Buf)> = vec![(LineColour::White, "paint_parking", lanes)];
     painted.extend(street::markings(&p, &g).into_iter().map(|(c, b)| (c, match c { LineColour::White => "marks_white", LineColour::Yellow => "marks_yellow", LineColour::Red => "marks_red", LineColour::Blue => "marks_blue", LineColour::Rubber => "marks_rubber" }, b)));
     for (c, name, buf) in painted {
@@ -479,7 +503,14 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     if puts.iter().any(|q| q.solid) || life.walls {
         used.insert(props::WALL);
     }
-    let lamps = things.lamps + props::lights(&p, &mut b);
+    let mut lamps = things.lamps + props::lights(&p, &mut b);
+    for t in &tunnels {
+        for (k, q) in t.lamps.iter().enumerate() {
+            // (on by day too)
+            props::light(&mut b, &format!("light_{}_{k}", t.name), &props::lamp(*q, [0.0, -1.0, 0.0], [1.0, 0.93, 0.8], 15.0, 150.0, 6000.0, false), false);
+            lamps += 1;
+        }
+    }
     report.push(format!("{} mesh triangles; {} things of {} kinds, {lamps} lamp(s)", tri_count, things.instances, things.meshes));
 
     lap(&mut t, "meshes written");
@@ -546,7 +577,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
         files.extend(w.files);
     }
     let bounds = extent(&rs, play.ideal.as_ref(), &land);
-    sound(&p, &mut b, &id, bounds, low, play.ideal.as_ref());
+    sound(&p, &mut b, &id, bounds, low, play.ideal.as_ref(), &tunnels.iter().flat_map(|t| t.along.iter().enumerate().map(move |(k, q)| (format!("{}_{k}", t.name), *q))).collect::<Vec<_>>());
     files.extend(life.files.iter().cloned());
 
     lap(&mut t, "grass, lines");
@@ -816,8 +847,11 @@ fn drivable_box(g: &Ground, flags: &[bool]) -> (V3, V3) {
 }
 
 /// The map's sounds: its air, tunnels, and what the map maker put down.
-pub fn sound(p: &Project, b: &mut SceneBuilder, id: &str, bounds: ([f32; 2], [f32; 2]), low: f32, line: Option<&Line>) -> usize {
+pub fn sound(p: &Project, b: &mut SceneBuilder, id: &str, bounds: ([f32; 2], [f32; 2]), low: f32, line: Option<&Line>, bores: &[(String, V3)]) -> usize {
     let mut rev: Vec<crate::track::audio::Reverb> = Vec::new();
+    for (n, q) in bores {
+        rev.push(crate::track::audio::Reverb { name: format!("fmod_snap_underpass_{n}"), at: *q, underpass: true, half: 14.0, height: 9.0 });
+    }
     for o in &p.objects {
         if o.kind == "prop" && o.s("asset") == Some("tunnel") {
             rev.push(crate::track::audio::Reverb { name: format!("fmod_snap_underpass_{}", o.id), at: o.pos, underpass: true, half: 14.0, height: 9.0 });

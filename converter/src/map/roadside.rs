@@ -51,7 +51,7 @@ pub fn add(p: &Project, rs: &Roads, land: &Land, puts: &mut Vec<Put>, shapes: &m
         let free = |s: f32, left: bool, d: f32| -> bool {
             let t = st(s);
             let e = r.edge(&t, left);
-            if land.on_deck(ri, s).is_some() {
+            if land.on_deck(ri, s).is_some() || land.in_bore(ri, s).is_some() {
                 return false;
             }
             if matches!(e, Edge::Barrier | Edge::Wall | Edge::Concrete) || rs.open(ri, left, s) {

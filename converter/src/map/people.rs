@@ -435,10 +435,26 @@ pub fn place(track: &str, persons: &[Person], crowds: &[Crowd], parked: &[Parked
             // (the everyday ones; the same place keeps its car)
             (crate::ids::fnv1a64(&format!("{:.1} {:.1} {}", c.pos[0], c.pos[2], c.model)) % 11) as usize
         });
-        let (pos, up) = ground(c.pos).unwrap_or((c.pos, [0.0, 1.0, 0.0]));
+        let (mut pos, mut up) = ground(c.pos).unwrap_or((c.pos, [0.0, 1.0, 0.0]));
         let y = c.yaw.to_radians();
         // the heading stays, the car lies in the slope
         let f = [y.sin(), 0.0, y.cos()];
+        // on its four wheels, not on the slope under its middle: ground that
+        // bends within a car's length left 9 cm of air under a tyre
+        let (ax, half) = (PARKED[m].3 * 0.3, if PARKED[m].3 > 5.0 { 0.85 } else { 0.75 });
+        let at = |a: f32, b: f32| ground([pos[0] + f[0] * a + f[2] * b, pos[1], pos[2] + f[2] * a - f[0] * b]).map(|g| g.0[1]);
+        if let (Some(fl), Some(fr), Some(rl), Some(rr)) = (at(ax, half), at(ax, -half), at(-ax, half), at(-ax, -half)) {
+            // slopes ahead and to the left; the twist no stiff car follows
+            let (a, b) = ((fl + fr - rl - rr) / (4.0 * ax), (fl + rl - fr - rr) / (4.0 * half));
+            let twist = (fl - fr - rl + rr).abs() * 0.25;
+            if a.abs().max(b.abs()) < 0.5 && twist < 0.2 {
+                let n = [-(f[0] * a + f[2] * b), 1.0, -(f[2] * a - f[0] * b)];
+                let l = (n[0] * n[0] + 1.0 + n[2] * n[2]).sqrt();
+                up = n.map(|v| v / l);
+                // rather a tyre a little in the ground than one in the air
+                pos[1] = (fl + fr + rl + rr) * 0.25 - twist.min(0.06);
+            }
+        }
         let k = f[0] * up[0] + f[2] * up[2];
         let rot = if up[1] > 0.7 { crate::track::scene::euler_of([f[0], -k / up[1], f[2]], up) } else { [0.0, c.yaw, 0.0] };
         cars.entry((m, (pos[0] / TILE).floor() as i32, (pos[2] / TILE).floor() as i32)).or_default().push(Inst { pos, rot, scale: [1.0; 3] });
@@ -527,7 +543,8 @@ mod tests {
         let g = move |p: [f32; 3]| Some(([p[0], p[2] * 0.1, p[2]], [0.0, 1.0 / l, -0.1 / l]));
         let a = place("t", &[], &[], &[Parked { pos: [5.0, 0.0, 30.0], yaw: 0.0, model: "golf".into() }], 1.0, &[], &g);
         let e = &a.cars[0].1;
-        assert_eq!(positions(e), [[5.0, 3.0, 30.0]]);
+        let at = positions(e);
+        assert!(at.len() == 1 && at[0][0] == 5.0 && (at[0][1] - 3.0).abs() < 1e-4 && at[0][2] == 30.0, "{at:?}");
         let b = e.actor.1.sub(7).unwrap();
         let r: Vec<f32> = b.bytes(3).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
         let m = crate::track::scene::matrix_of([r[0], r[1], r[2]]);
@@ -549,5 +566,26 @@ mod tests {
         // no collider, the game's own mesh
         assert!(e[0].1.actor.1.str(3).is_none());
         assert_eq!(e[0].1.actor.1.str(1).as_deref(), Some(cow));
+    }
+
+    /// On ground with an edge under the car no tyre hangs in the air.
+    #[test]
+    fn parked_cars_stand_on_their_wheels() {
+        let h = |x: f32, z: f32| 0.08 * x.max(0.0) + 0.05 * (z - 1.0).max(0.0) - 0.02 * x * (z > 0.0) as i32 as f32;
+        let g = |p: [f32; 3]| -> Option<([f32; 3], [f32; 3])> { Some(([p[0], h(p[0], p[2]), p[2]], [0.0, 1.0, 0.0])) };
+        for yaw in [0.0f32, 40.0, 130.0] {
+            let a = place("t", &[], &[], &[Parked { pos: [0.3, 0.0, 0.4], yaw, model: "van".into() }], 1.0, &[], &g);
+            let t = a.cars[0].1.actor.1.sub(7).unwrap();
+            let v = |n: u32| -> Vec<f32> { t.bytes(n).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect() };
+            let (p, r) = (v(2), v(3));
+            let [(sx, cx), (sy, cy), (sz, cz)] = [r[0], r[1], r[2]].map(|a| a.to_radians().sin_cos());
+            for (x, z) in [(0.85f32, 1.74f32), (-0.85, 1.74), (0.85, -1.74), (-0.85, -1.74)] {
+                let q = [x, -sx * z, cx * z];
+                let q = [q[0] * cy + q[2] * sy, q[1], q[2] * cy - q[0] * sy];
+                let q = [q[0] * cz - q[1] * sz + p[0], q[0] * sz + q[1] * cz + p[1], q[2] + p[2]];
+                let air = q[1] - h(q[0], q[2]);
+                assert!((-0.13..0.015).contains(&air), "{yaw} {x} {z}: {air}");
+            }
+        }
     }
 }
