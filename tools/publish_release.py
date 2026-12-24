@@ -153,9 +153,12 @@ def main():
     if not rel:
         rel = call("POST", f"{API}/repos/{REPO}/releases", tok, {
             "tag_name": tag, "name": tag, "body": notes,
-            "draft": False, "prerelease": False,
+            # ⚠ a draft until everything is uploaded: whoever checks for an
+            # update in between gets an incomplete release, and the app keeps
+            # that answer for half an hour
+            "draft": True, "prerelease": False,
         })
-        print(f"created {rel['html_url']}")
+        print("created as a draft")
     else:
         print(f"updating {rel['html_url']}")
 
@@ -167,6 +170,10 @@ def main():
         call("POST", f"{upload}?name={name}", tok, blob,
              ctype="application/octet-stream", raw=True)
         print(f"  uploaded {name} ({len(blob)/1e6:.1f} MB)")
+    if rel.get("draft"):
+        rel = call("PATCH", f"{API}/repos/{REPO}/releases/{rel['id']}", tok,
+                   {"draft": False, "make_latest": "true"})
+        print(f"published {rel['html_url']}")
     print("done")
 
 
