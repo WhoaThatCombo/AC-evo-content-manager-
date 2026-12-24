@@ -2049,6 +2049,18 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         }
     }
     logs::info(format!("drive track confirmed: {track_now}"));
+    // (the game cuts the opponents down to what the track takes that was
+    // chosen when they were set, 0 with none: once more, for this one)
+    if s_or(pick.get("game_mode")).contains("RACE") {
+        match when_ready(|| gameui::apply_conditions(&told, "CLEAR", 13, 0))? {
+            Ok(c) => logs::info(format!("drive opponents: {}", py_repr(&c))),
+            Err(e) => logs::warn(format!("drive: the opponents could not be set again: {e}")),
+        }
+        let still = gameui::selected_track(10.0);
+        if still != track_now {
+            return Ok(json!({"ok": false, "error": format!("the game lost the track ({track_now}, now {still:?}), so Start was not pressed. Press Drive again.")}));
+        }
+    }
     set(json!({"phase": "starting_session", "hint": "starting the session"}));
     let started = match gameui::press_start() {
         Ok(s) => s,
