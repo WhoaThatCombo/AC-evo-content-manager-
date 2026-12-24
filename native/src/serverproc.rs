@@ -235,6 +235,42 @@ pub fn port_busy(port: i64) -> bool {
 }
 
 /// Live state for one profile, tied to ITS process where possible.
+/// Players on a server by its log, which is read on from where the last call
+/// stopped. None: no log.
+fn players_in_log(log: &Path) -> Option<usize> {
+    use std::io::{Read, Seek, SeekFrom};
+    struct Seen { at: u64, rest: Vec<u8>, on: HashSet<String> }
+    static SEEN: Mutex<Option<HashMap<PathBuf, Seen>>> = Mutex::new(None);
+    let mut f = std::fs::File::open(log).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let s = g.get_or_insert_with(HashMap::new).entry(log.to_path_buf()).or_insert(Seen { at: 0, rest: vec![], on: HashSet::new() });
+    if len < s.at {
+        *s = Seen { at: 0, rest: vec![], on: HashSet::new() }; // started again
+    }
+    f.seek(SeekFrom::Start(s.at)).ok()?;
+    let mut b = std::mem::take(&mut s.rest);
+    s.at += (&mut f).take(len - s.at).read_to_end(&mut b).ok()? as u64;
+    let end = b.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+    s.rest = b.split_off(end);
+    note_players(&String::from_utf8_lossy(&b), &mut s.on);
+    Some(s.on.len())
+}
+
+/// "assigning pit slot 0 competitor_id X car_number 1" came,
+/// "Removing registered competitor X car_number 1" went.
+fn note_players(log: &str, on: &mut HashSet<String>) {
+    for l in log.lines() {
+        if let Some((_, r)) = l.split_once(" competitor_id ").filter(|_| l.contains("assigning pit slot")) {
+            on.extend(r.split_whitespace().next().map(String::from));
+        } else if let Some((_, r)) = l.split_once("Removing registered competitor ") {
+            on.remove(r.split_whitespace().next().unwrap_or(""));
+        } else if l.contains("Alive connections: 0") {
+            on.clear();
+        }
+    }
+}
+
 pub fn status(profile: &Value) -> Value {
     let mut st = json!({"running": false, "pid": null, "clients": null, "log_age": null});
     let id = sv(profile, "id");
@@ -266,7 +302,9 @@ pub fn status(profile: &Value) -> Value {
             .and_then(|c| c.get(format!("http://127.0.0.1:{http}/")).send().ok())
             .and_then(|r| r.text().ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| v.get("clients").cloned());
-        st["clients"] = c.unwrap_or(Value::Null);
+        // (the server's own page is gone since the December 2026 builds: its log
+        // tells who came and went)
+        st["clients"] = c.or_else(|| players_in_log(&profile_log(profile)).map(|n| json!(n))).unwrap_or(Value::Null);
     }
     let log = profile_log(profile);
     if let Ok(m) = std::fs::metadata(&log) {
@@ -616,22 +654,25 @@ fn start_inner(profile: Value) -> Value {
     let id = sv(&profile, "id");
     let mut bad = custom_track_problem(&profile);
     if !bad.is_empty() {
-        // a Kunos update wipes the rows we wrote; put them back and re-check
-        let _ = trackdeploy::redeclare_tracks(false);
+        // never hosted, or a game update wiped its rows: deploy THIS track
+        // under the profile's name. (⚠ Not every installed one: 45 tracks
+        // meant 45 rewrites of a server archive that grew to 1.4 GB.)
+        let want = sv(&profile, "custom_track").trim().to_string();
+        let named = trackimport::importable().into_iter().find(|t| t.get("ok") == Some(&json!(true))
+            && sv(t, "display_name").trim().eq_ignore_ascii_case(&want)).map(|m| (sv(&m, "path"), sv(&m, "folder")));
+        // (or by the name the player's own game has for the folder)
+        let from = named.or_else(|| {
+            let f = trackimport::track_map(false).get(&want).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let p = Path::new(&trackimport::tracks_dir()).join(&f);
+            (!f.is_empty() && p.is_dir()).then(|| (p.to_string_lossy().into_owned(), f))
+        });
+        let mut why = Value::Null;
+        if let Some((path, folder)) = from {
+            why = trackdeploy::deploy_native(Path::new(&path), false, Some(&folder), Some(&want))["error"].clone();
+        }
         bad = custom_track_problem(&profile);
         if !bad.is_empty() {
-            // imported here but never hosted: deploy it under the profile's name
-            let want = sv(&profile, "custom_track").trim().to_lowercase();
-            if let Some(m) = trackimport::importable().into_iter().find(|t| t.get("ok") == Some(&json!(true))
-                && sv(t, "display_name").trim().to_lowercase() == want)
-            {
-                let _ = trackdeploy::deploy_native(Path::new(&sv(&m, "path")), false, Some(&sv(&m, "folder")),
-                                                   Some(&sv(&profile, "custom_track")));
-            }
-            bad = custom_track_problem(&profile);
-        }
-        if !bad.is_empty() {
-            return json!({"ok": false, "error": bad});
+            return json!({"ok": false, "error": why.as_str().map(String::from).unwrap_or(bad)});
         }
     }
     let map = sv(&profile, "custom_track");
@@ -981,6 +1022,18 @@ pub fn log_tail(profile: &Value, lines: usize, since: u64) -> Value {
 #[cfg(test)]
 mod fix_tests {
     use super::*;
+
+    #[test]
+    fn players_are_counted_in_the_log() {
+        let mut on = HashSet::new();
+        note_players("[t] [server] [info] assigning pit slot 0 competitor_id 76a-1 car_number 1\n[t] assigning pit slot 1 competitor_id 76b-2 car_number 2\n", &mut on);
+        assert_eq!(on.len(), 2);
+        // back in the pits: the same one again
+        note_players("[t] [server] [info] assigning pit slot 0 competitor_id 76a-1 car_number 1\n[t] Removing registered competitor 76b-2 car_number 2\n", &mut on);
+        assert_eq!(on.len(), 1);
+        note_players("[t] [server] [info] Alive connections: 0\n", &mut on);
+        assert!(on.is_empty());
+    }
 
     #[test]
     fn log_field_is_a_bare_file_name() {
