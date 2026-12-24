@@ -659,6 +659,9 @@ def build_native(out_dir=None):
     for v in ("CFLAGS", "CXXFLAGS"):
         env[v] = env.get(v, "") + "".join(f" -ffile-prefix-map={p}=home" for p in
                                           (os.path.expanduser("~"), os.path.expanduser("~").replace("\\", "/")))
+        # (Microsoft's compiler, for the converter: an assert of meshoptimizer
+        # keeps its file name, as wide text)
+        env[v + "_x86_64_pc_windows_msvc"] = "/d1trimfile:" + os.path.join(home, "registry", "src") + os.sep
     print(f"cargo build --release (v{cargo}) ...")
     r = subprocess.run(["cargo", "build", "--release"], cwd=native, env=env)
     if r.returncode:
