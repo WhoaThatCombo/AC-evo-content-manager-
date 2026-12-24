@@ -839,6 +839,23 @@ pub fn track_cover(folder: &str) -> Option<PathBuf> {
     decode_cover(&folder, 640)
 }
 
+/// A small JPEG of a picture, kept beside it, for the lists: they show it a
+/// thumb's size, and the PNGs are 150-650 KB each, up to 250 on a page.
+pub fn small(p: &Path) -> Option<PathBuf> {
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let out = p.with_extension("small.jpg");
+    if time(&out).is_some_and(|t| Some(t) >= time(p)) {
+        return Some(out);
+    }
+    let t = image::open(p).ok()?.thumbnail(480, 320).to_rgb8();
+    let mut b = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 85).encode_image(&t).ok()?;
+    let tmp = p.with_extension(format!("{:?}.tmp", std::thread::current().id()));
+    std::fs::write(&tmp, &b).ok()?;
+    std::fs::rename(&tmp, &out).ok()?;
+    Some(out)
+}
+
 /// Decode every track cover in the background; poll cover_job().
 pub fn build_covers(force: bool) -> Value {
     {

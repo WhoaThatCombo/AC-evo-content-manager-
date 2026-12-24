@@ -854,7 +854,7 @@ function editor(prof, trk, opts, extra) {
       img.alt = '';   // blank, not a broken-image glyph + caption
       img.style.cssText = 'width:100%;display:block;aspect-ratio:3/2;'
         + 'object-fit:cover;background:#0c0e11';
-      img.src = 'api/thumb/car?id=' + encodeURIComponent(x.model || x.id)
+      img.src = 'api/thumb/car?small=1&id=' + encodeURIComponent(x.model || x.id)
               + '&preset=' + encodeURIComponent(x.id) + picV();
       // a car with no render yet (server-only mods have no client package)
       // shows a blank tile rather than a broken image

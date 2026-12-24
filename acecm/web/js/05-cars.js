@@ -251,7 +251,7 @@ async function carGallery(p) {
         img.alt = '';   // blank, not a broken-image glyph + caption
         img.style.cssText = 'width:100%;display:block;aspect-ratio:3/2;'
           + 'object-fit:cover;background:#0c0e11';
-        img.src = 'api/thumb/car?id=' + encodeURIComponent(x.id) + picV();
+        img.src = 'api/thumb/car?small=1&id=' + encodeURIComponent(x.id) + picV();
         // no render yet -> leave the tile blank rather than show a broken image
         img.onerror = () => { img.style.visibility = 'hidden'; };
         const cap = el('div');

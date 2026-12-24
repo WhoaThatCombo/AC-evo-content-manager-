@@ -121,7 +121,7 @@ async fn dispatch(
     let path = req.uri().path();
     let get = req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD;
     if get && !path.starts_with("/api/") {
-        return crate::web::serve(path);
+        return crate::web::serve(path, req.uri().query().unwrap_or(""));
     }
     match crate::api::handle(peer.0.ip(), req).await {
         Ok(resp) => resp,
