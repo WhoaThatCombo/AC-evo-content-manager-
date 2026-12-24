@@ -26,6 +26,7 @@ fn in_words(line: &str) -> Option<&'static str> {
         return None;
     }
     Some(match line.split(':').next()? {
+        "solid plants" => "grass beside the track is as solid as a wall",
         "pit lane" => "the pit lane runs on round the whole track",
         "pit zones" => "the game's AI drives into the pits after a lap",
         "pit limiter" => "the pit limiter counts on the whole pit lane",
@@ -91,6 +92,8 @@ fn may_change(dir: &Path) -> Vec<PathBuf> {
     // to the track)
     let mut v = list("containers", &|n| n.ends_with(".scene"));
     v.extend(list("layouts", &|n| n.ends_with(".pitlane.aisplinedata")));
+    // the main scene, in the folder itself
+    v.extend(list("", &|n| n.ends_with(".scene")));
     v
 }
 
@@ -146,11 +149,11 @@ mod tests {
     #[test]
     fn what_may_change_is_kept() {
         let d = std::env::temp_dir().join(format!("acecm_rep_{}", std::process::id()));
-        for f in ["containers/pitlane_zones_gp.scene", "containers/layout_gp.scene", "layouts/layout_gp.pitlane.aisplinedata", "layouts/layout_gp.ideal_line.aisplinedata"] {
+        for f in ["some_track.scene", "some_track.track", "containers/pitlane_zones_gp.scene", "containers/layout_gp.scene", "layouts/layout_gp.pitlane.aisplinedata", "layouts/layout_gp.ideal_line.aisplinedata"] {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), "x").unwrap();
         }
-        assert_eq!(may_change(&d).len(), 3);
+        assert_eq!(may_change(&d).len(), 4);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
