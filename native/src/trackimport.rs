@@ -57,12 +57,14 @@ pub fn track_map(refresh: bool) -> Map<String, Value> {
             }
         }
     }
-    let Some(out) = read_track_table(Path::new(&pkg)) else { return Map::new() };
+    // (a track given to the running game is not in content.kspkg yet)
+    let blob = crate::livetracks::tables().map(|t| t.0).or_else(|| track_table(Path::new(&pkg)));
+    let Some(out) = blob.and_then(|b| read_track_table(&b)) else { return Map::new() };
     let _ = std::fs::write(&cache, serde_json::to_vec(&json!({"stamp": stamp, "tracks": out})).unwrap_or_default());
     out
 }
 
-fn read_track_table(pkg: &Path) -> Option<Map<String, Value>> {
+fn track_table(pkg: &Path) -> Option<Vec<u8>> {
     // the table is sorted: a search is 40 small reads, the whole list 64 MB
     // (still there for an archive another tool left unsorted)
     let name = "system\\tracks.table";
@@ -71,8 +73,11 @@ fn read_track_table(pkg: &Path) -> Option<Map<String, Value>> {
         None => kspkg::entries_under(pkg, name).ok()?.into_iter().find(|e| e.path.to_lowercase() == name)?,
     };
     let mut f = std::fs::File::open(pkg).ok()?;
-    let blob = kspkg::read_entry(&mut f, &e).ok()?;
-    let top = pb::walk(&blob).ok()?;
+    kspkg::read_entry(&mut f, &e).ok()
+}
+
+fn read_track_table(blob: &[u8]) -> Option<Map<String, Value>> {
+    let top = pb::walk(blob).ok()?;
     let rows = top.first()?.val.bytes();
     let mut out = Map::new();
     for row in pb::walk(rows).ok()? {

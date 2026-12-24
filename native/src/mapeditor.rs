@@ -204,7 +204,7 @@ pub fn build(body: &Value) -> Value {
     }
     let Some(conv) = converter().filter(|_| able().1) else { return fail("this version of ACECM cannot build maps yet".into()) };
     // (a map the running game knows can be built again: install_built)
-    if install && procs::game_running() && converted_here(&id).is_none() {
+    if install && procs::game_running() && converted_here(&id).is_none() && !crate::livetracks::able() {
         return fail("Close the game first: this map is new to it, and it reads its list of maps only when it starts.".into());
     }
     if !game_content().is_file() {

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use crate::convert::{begin_install, check, converter, default_ids, game_content, history, history_id, is_stock, kn5_protected, last_of, now, record, run_converter, s, settings, valid_folder, valid_id, why_failed, Job, JobEnd, JOB};
-use crate::{logs, mods, procs};
+use crate::{livetracks, logs, mods, procs};
 
 pub(crate) fn has_layouts(dir: &Path) -> bool {
     !layouts(dir).is_empty()
@@ -335,6 +335,13 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<u64> {
     Ok(n)
 }
 
+/// The rows `drop` matches out, `add` in. ⚠ A track can have a row that names
+/// none of its files (only common cameras): known by being the same row, or
+/// each new build would add it once more.
+fn with_containers(tc: &[u8], drop: &dyn Fn(&[u8]) -> bool, add: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    crate::tracktables::replace_rows_exact(tc, &|r| drop(r) || add.iter().any(|a| a == r), add)
+}
+
 /// Edit both tables in place: drop rows `drop_*` matches, add `add_*`.
 fn write_tables(drop_track: &dyn Fn(&[u8]) -> bool, drop_cont: &dyn Fn(&[u8]) -> bool, add_track: &[Vec<u8>], add_cont: &[Vec<u8>]) -> Result<Value, String> {
     let pkg = PathBuf::from(crate::trackdeploy::client_kspkg().ok_or("client content.kspkg not found")?);
@@ -344,7 +351,7 @@ fn write_tables(drop_track: &dyn Fn(&[u8]) -> bool, drop_cont: &dyn Fn(&[u8]) ->
         _ => return Err("client archive has no system tables".into()),
     };
     let new_tk = crate::tracktables::replace_rows_exact(&tk, drop_track, add_track)?;
-    let new_tc = crate::tracktables::replace_rows_exact(&tc, drop_cont, add_cont)?;
+    let new_tc = with_containers(&tc, drop_cont, add_cont)?;
     let written = crate::kspkg_write::write_inplace(&pkg, &[(r"system\tracks.table".into(), new_tk), (r"system\track_containers.table".into(), new_tc)])?;
     let check = crate::kspkg_write::verify(&pkg);
     if !crate::trackdeploy::table_write_ok(&check) {
@@ -400,27 +407,55 @@ fn due() -> Vec<String> {
     std::fs::read(due_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+pub(crate) fn rows_due() -> bool {
+    !due().is_empty()
+}
+
+/// The two tables as the running game has them (or will, in the garage).
+fn tables_now() -> Result<(Vec<u8>, Vec<u8>), String> {
+    if let Some(t) = livetracks::tables() {
+        return Ok(t);
+    }
+    let pkg = PathBuf::from(crate::trackdeploy::client_kspkg().ok_or("client content.kspkg not found")?);
+    match (crate::trackdeploy::read_entry(&pkg, r"system\tracks.table"), crate::trackdeploy::read_entry(&pkg, r"system\track_containers.table")) {
+        (Some(a), Some(b)) => Ok((a, b)),
+        _ => Err("client archive has no system tables".into()),
+    }
+}
+
+/// The running game gets this track's rows, through tables of its own.
+fn give_rows(decl: &Value, id: &str) -> Result<(), String> {
+    let row = decl["tracks_table_row"].as_str().and_then(unhex).ok_or("declaration without a tracks.table row")?;
+    let crs: Vec<Vec<u8>> = decl["container_rows"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(unhex)).collect()).unwrap_or_default();
+    let (tk, tc) = tables_now()?;
+    let (t, c) = matchers(&[id.to_string()], "");
+    let new = (crate::tracktables::replace_rows_exact(&tk, &t, &[row])?, with_containers(&tc, &c, &crs)?);
+    livetracks::give((&new.0, &new.1), decl["display_name"].as_str().unwrap_or(id))
+}
+
 /// Before the game starts: the rows of maps that were built while it ran.
+/// (and as soon as it is seen closed, startup.rs)
 pub fn write_due_rows() {
-    let ids = due();
-    if ids.is_empty() || procs::game_running() {
+    if !rows_due() || livetracks::game() {
         return;
     }
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let ids = due();
     let left: Vec<String> = ids.into_iter().filter(|id| match decl_of(id) {
         None => false,
         Some(d) => declare(&d, id, &[]).map_err(|e| logs::warn(format!("the list entry of {id} was not brought up to date: {e}"))).is_err(),
     }).collect();
+    if left.is_empty() {
+        livetracks::clear();
+    }
+    crate::liveadd::forget_tracks();
     let _ = if left.is_empty() { std::fs::remove_file(due_file()) } else { crate::safefs::write_atomic(&due_file(), json!(left).to_string().as_bytes()) };
 }
 
 /// The running game's lists fit this map: the same containers are there. Its
 /// row in the track list may differ (length, pit boxes); true: it does.
 fn known_to_the_game(decl: &Value, id: &str) -> Result<bool, String> {
-    let pkg = PathBuf::from(crate::trackdeploy::client_kspkg().ok_or("client content.kspkg not found")?);
-    let (tk, tc) = match (crate::trackdeploy::read_entry(&pkg, r"system\tracks.table"), crate::trackdeploy::read_entry(&pkg, r"system\track_containers.table")) {
-        (Some(a), Some(b)) => (a, b),
-        _ => return Err("client archive has no system tables".into()),
-    };
+    let (tk, tc) = tables_now()?;
     let (t, c) = matchers(&[id.to_string()], "");
     let pick = |blob: &[u8], m: &dyn Fn(&[u8]) -> bool| -> Result<Vec<Vec<u8>>, String> {
         let out = std::cell::RefCell::new(vec![]);
@@ -431,7 +466,7 @@ fn known_to_the_game(decl: &Value, id: &str) -> Result<bool, String> {
     };
     let mut want: Vec<Vec<u8>> = decl["container_rows"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().and_then(unhex)).collect()).unwrap_or_default();
     want.sort();
-    if want.is_empty() || pick(&tc, &c)? != want {
+    if want.is_empty() || pick(&tc, &|r| c(r) || want.iter().any(|w| w == r))? != want {
         return Err("Close the game first: it does not know this map yet (or not all of its parts), and reads its list of maps only when it starts.".into());
     }
     Ok(pick(&tk, &t)? != [decl["tracks_table_row"].as_str().and_then(unhex).unwrap_or_default()])
@@ -440,8 +475,7 @@ fn known_to_the_game(decl: &Value, id: &str) -> Result<bool, String> {
 /// Another installed track (not one of `ours`) already called `name` in
 /// tracks.table: its folder. Two tracks of one name break the game's lists.
 fn name_clash(name: &str, ours: &[String]) -> Result<Option<String>, String> {
-    let pkg = crate::trackdeploy::client_kspkg().ok_or("client content.kspkg not found")?;
-    let tk = crate::trackdeploy::read_entry(Path::new(&pkg), r"system\tracks.table").ok_or("client archive has no tracks.table")?;
+    let tk = tables_now()?.0;
     let mine: Vec<String> = ours.iter().map(|i| format!(r"content\tracks\{i}").to_lowercase()).collect();
     Ok(crate::tracktables::track_rows(&tk)?.into_iter()
         .find(|(n, b)| n.trim().eq_ignore_ascii_case(name.trim()) && !mine.contains(&b.to_lowercase()))
@@ -495,7 +529,7 @@ static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// tables, and a listed track without its files does not load.
 pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Value, Vec<String>), String> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let running = procs::game_running();
+    let running = livetracks::game();
     let decl: Value = serde_json::from_slice(&std::fs::read(built.join("ui").join("track_decl.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     if decl["track_id"].as_str() != Some(id) {
         return Err(format!("{} declares track {:?}, not {id}", built.display(), decl["track_id"].as_str().unwrap_or("")));
@@ -517,7 +551,11 @@ pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Valu
     // the running game reads a map's files anew each time it loads it
     let mut later = false;
     if running {
-        later = known_to_the_game(&decl, id)?;
+        later = match known_to_the_game(&decl, id) {
+            // (with the live mod a new track, or a changed entry, goes in too)
+            Err(_) if livetracks::able() => true,
+            r => r?,
+        };
         crate::roammap::leave_track(id)?;
     }
     // only earlier conversions (they carry a declaration) are replaced
@@ -559,6 +597,9 @@ pub fn install_built(built: &Path, id: &str, replace: &[String]) -> Result<(Valu
                 ids.retain(|i| i != id);
                 ids.push(id.to_string());
                 crate::safefs::write_atomic(&due_file(), json!(ids).to_string().as_bytes()).map_err(|e| e.to_string())?;
+                if livetracks::able() {
+                    give_rows(&decl, id)?;
+                }
             }
             return Ok((json!({"while_running": true}), n, ui));
         }
@@ -663,7 +704,7 @@ pub fn start(body: &Value) -> Value {
     if let Some(r) = crate::convert::taken("tracks", &format!("track:{track}"), &id, body) {
         return r;
     }
-    if install && procs::game_running() {
+    if install && procs::game_running() && !livetracks::able() {
         return json!({"ok": false, "error": "Close the game first: installing a track changes content.kspkg, which the game keeps open."});
     }
     let st = settings();
@@ -773,7 +814,7 @@ pub fn uninstall(body: &Value) -> Value {
     if !valid_folder(&id) || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return json!({"ok": false, "error": "bad id"});
     }
-    if procs::game_running() {
+    if livetracks::game() {
         return json!({"ok": false, "error": "Close the game first."});
     }
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -781,7 +822,9 @@ pub fn uninstall(body: &Value) -> Value {
         return json!({"ok": false, "error": format!("{} is not a converted track", tracks_dir().join(&id).display())});
     };
     let (t, c) = matchers(&[id.clone()], "");
-    if let Err(e) = write_tables(&t, &c, &[], &[]) {
+    // (also its row that names none of its files, see with_containers)
+    let own: Vec<Vec<u8>> = decl_of(&id).and_then(|d| Some(d["container_rows"].as_array()?.iter().filter_map(|v| v.as_str().and_then(unhex)).collect())).unwrap_or_default();
+    if let Err(e) = write_tables(&t, &|r| c(r) || own.iter().any(|o| o == r), &[], &[]) {
         return json!({"ok": false, "error": e});
     }
     crate::install::mods_changed(&[], &[id.clone()]);
@@ -837,8 +880,7 @@ pub fn event_for_mode(event_names: &Value, mode: &str) -> Option<String> {
 /// Does the client's track_containers.table hold an event of that name
 /// (with that layout name, when the row carries one)? None = unreadable.
 pub fn tables_have_event(event: &str, layout: &str) -> Option<bool> {
-    let pkg = crate::trackdeploy::client_kspkg()?;
-    let tc = crate::trackdeploy::read_entry(Path::new(&pkg), r"system\track_containers.table")?;
+    let tc = tables_now().ok()?.1;
     let rows = crate::tracktables::container_rows_named(&tc).ok()?;
     Some(rows.iter().any(|(n, l)| n.eq_ignore_ascii_case(event) && (layout.is_empty() || l.is_empty() || l.eq_ignore_ascii_case(layout))))
 }

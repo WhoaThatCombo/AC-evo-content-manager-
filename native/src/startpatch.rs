@@ -653,7 +653,7 @@ const LIVE: &[u8] = include_bytes!("../live/live.bin");
 /// unwind entries. An ACECM with other code takes this one out by it. ⚠ The
 /// places of the jumps (JUMPS) must stay where they are for that.
 const LIVE_HEAD: &[u8] = b"ACECMcar";
-const LIVE_VERSION: u32 = 1; // ⚠ one more with every new live.bin
+const LIVE_VERSION: u32 = 2; // ⚠ one more with every new live.bin
 const LIVE_CODE: u64 = 0x120;
 /// "every frame", then the four readers; each: where, and its jump at the end.
 const JUMPS: [(u64, u64); 5] = [(0x20, 53), (0x60, 14), (0x80, 14), (0xa0, 14), (0xc0, 14)];
@@ -754,6 +754,22 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     let bank = every(d, im, "45 33 c0 48 8d 15 ?4 48 8d 8d ?4 e8 ?4 90 c5 f8 11 b5 ?4 4c 8d 8d ?4 45 33 c0 48 8d 95 ?4 49 8b cf e8 ?4 90").into_iter()
         .find(|o| im.text(d, im.rel(d, o + 6)) == b"content/sfx/master_bank.strings.bank").ok_or("the names of the sounds: not found")?;
     let bank = im.call(d, bank + 52);
+    // ---- the tables of tracks: the content's start calls their loaders
+    let alloc = im.call(d, a + 30);
+    let t = find("84 c0 75 38 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4 48 8b cb e8 ?4", "the content's start")?;
+    let (new_tracks, new_containers) = (im.rel(d, t + 8), im.rel(d, t + 24));
+    let o = every(d, im, "48 8b 1d ?4 4c 8b 43 08 48 8d 05 ?4 48 8b d0 48 8b c8 e8 ?4 48 89 5b 08 48 89 1b 48 89 5b 10 45 33 f6 4c 89 35 ?4").into_iter()
+        .find(|o| near(im.at(*o), new_tracks, 0x60)).ok_or("the loader of the tracks: other code")?;
+    let tracks = im.rel(d, o + 3);
+    let containers = every(d, im, "48 8b 1d ?4 4c 8b 43 08 48 8d 15 ?4 48 8d 0d ?4 e8 ?4 48 89 5b 08 48 89 1b 48 89 5b 10 45 33 ed 4c 89 2d ?4").into_iter()
+        .find(|o| near(im.at(*o), new_containers, 0x80)).map(|o| im.rel(d, o + 3)).ok_or("the loader of the containers: other code")?;
+    let makes = |f: u64, node: u8, more: u8| {
+        let b = &[0xb9, node, more, 0, 0, 0xe8];
+        im.off(f).and_then(|o| d.get(o..o + 0x1000)).is_some_and(|d| memchr::memmem::find(d, b).is_some())
+    };
+    if im.rel(d, o + 14) != tracks || im.rel(d, o + 46) != tracks + 8 || !makes(new_tracks, 0x98, 0) || !makes(new_containers, 0x28, 1) {
+        return Err("the tables of tracks: laid out otherwise".into());
+    }
     // ---- the packages: who reads one, and the object with the lists
     let tail = find("48 8b 0f 4c 8b c2 4c 2b c1 49 c1 f8 06 45 33 c9 e8 ?4 49 8b 97 78 07 00 00 49 8b 8f 70 07 00 00 4c 8b c2 4c 2b c1 49 c1 f8 06 45 33 c9 e8 ?4 90", "the package sort")?;
     let sort = im.call(d, tail + 17);
@@ -845,7 +861,7 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     }
     let imports = [im.import(d, "_beginthreadex")?, im.import(d, "GetModuleHandleW")?, im.import(d, "GetProcAddress")?];
     let block = [at + home as u64, state, reader, sort, brands, cars, registry, ids, digests, im.at(get), bank, n_cars, n_presets].into_iter()
-        .chain(imports).chain([content, audio, starting, world, coming, boost, scene].map(u64::from));
+        .chain(imports).chain([alloc, new_tracks, new_containers, tracks, containers]).chain([content, audio, starting, world, coming, boost, scene].map(u64::from));
     for (i, v) in block.enumerate() {
         let o = LIVE_CODE as usize + home + 8 * i;
         k.b[o..o + 8].copy_from_slice(&v.to_le_bytes());
@@ -1124,6 +1140,18 @@ mod tests {
             if let Ok(p) = std::env::var("ACECM_TEST_EXE") {
                 assert!(off == std::fs::read(p).unwrap());
             }
+        }
+        // ACECM_TEST_EXE_LIVE=<ACECM_TEST_EXE with the mods of an ACECM whose
+        // live.bin was an earlier one>: ours goes in, and all comes out
+        if let Ok(p) = std::env::var("ACECM_TEST_EXE_LIVE") {
+            let old = std::fs::read(p).unwrap();
+            assert!(state_of(&old, Mod::Live) == json!({"applied": false, "available": true}));
+            let mut now = change(&old, Mod::Live, true).unwrap().unwrap();
+            assert!(state_of(&now, Mod::Live)["applied"] == true);
+            for (m, ..) in MODS {
+                now = change(&now, m, false).unwrap().unwrap();
+            }
+            assert!(now == std::fs::read(std::env::var("ACECM_TEST_EXE").unwrap()).unwrap(), "not the original again");
         }
         assert!(change(b"MZ not an exe", Mod::Fast, true).is_err());
     }

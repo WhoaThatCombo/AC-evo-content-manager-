@@ -108,10 +108,17 @@ fn allow_share_port(port: u16) {
 fn watch_lobby() {
     std::thread::spawn(|| {
         let mut seen: Option<BTreeSet<u32>> = None;
+        let mut closed = false;
         loop {
             let now: BTreeSet<u32> = crate::serverproc::server_pids().into_iter().collect();
             // the same process list tells hotkey::watch about the game
-            let _ = crate::procs::game_running();
+            // (once each time it is seen closed: what fails is said once)
+            if crate::procs::game_running() {
+                closed = false;
+            } else if !closed {
+                closed = true;
+                crate::converttrack::write_due_rows();
+            }
             if seen.as_ref() != Some(&now) {
                 seen = Some(now);
                 let _ = crate::lobby::refresh(0);

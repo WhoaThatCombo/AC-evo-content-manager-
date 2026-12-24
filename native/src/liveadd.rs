@@ -18,6 +18,8 @@ use crate::{logs, mods, procs};
 
 struct Car {
     name: String,
+    /// not a car: the tables of tracks (livetracks.rs), new in them is `name`
+    track: bool,
     /// wait, run, done, known (it was there already), failed
     state: &'static str,
     text: String,
@@ -32,13 +34,14 @@ const SILENT: Duration = Duration::from_secs(180);
 /// What the game's answer means: (state, text).
 fn answer(r: i32) -> (&'static str, &'static str) {
     match r {
-        1 => ("done", "is in the game now. Open the car list again to see it"),
+        1 => ("done", "is in the game now. Open the list again to see it"),
         -4 => ("known", "is in the game already. If you changed it, restart the game to get the new version"),
         -1 => ("failed", "is not in the mods folder the game uses. Check the folder in Settings"),
         -2 => ("failed", "could not be opened by the game. It will be there after a restart of the game"),
         -3 | -11 => ("failed", "is broken: the file is damaged. Install it again"),
         -6 => ("failed", "holds no car, or more than one. The game can only add one car at a time"),
         -8 => ("failed", "is in the list but not complete. Restart the game before you use it"),
+        -12 | -13 => ("failed", "could not be put into the running game. Restart the game to get it; nothing else has changed"),
         -9 => ("done", "is in the game now, but it may have no sound until you restart the game"),
         -10 => ("failed", "is in the game now. Restart the game before you go online"),
         _ => ("failed", "could not be added. Restart the game to get it; nothing else has changed"),
@@ -98,7 +101,7 @@ pub fn add(name: &str) -> Value {
         return err("the game is not running. The car will be there when you start it");
     }
     if !has(Mod::Live) {
-        return err("the running game cannot take a new car. Close it, then turn on \"Add new cars while the game runs\" in Settings");
+        return err("the running game cannot take a new car. Close it, then turn on \"Add new cars and tracks while the game runs\" in Settings");
     }
     let mut g = CARS.lock().unwrap();
     if !g.0.iter().any(|c| c.name == name && matches!(c.state, "wait" | "run")) {
@@ -107,12 +110,40 @@ pub fn add(name: &str) -> Value {
         while g.0.len() >= 40 && !matches!(g.0[0].state, "wait" | "run") {
             g.0.remove(0);
         }
-        g.0.push(Car { name: name.into(), state: "wait", text: "waits for its turn".into() });
+        push(&mut g.0, name, false);
     }
+    start(&mut g);
+    json!({"ok": true})
+}
+
+fn push(cars: &mut Vec<Car>, name: &str, track: bool) {
+    cars.push(Car { name: name.into(), track, state: "wait", text: "waits for its turn".into() });
+}
+
+fn start(g: &mut (Vec<Car>, bool)) {
     if !g.1 {
         g.1 = std::thread::Builder::new().name("liveadd".into()).spawn(work).is_ok();
     }
-    json!({"ok": true})
+}
+
+/// The loose tables of tracks have something new for the running game, the
+/// track `name`.
+pub fn tracks(name: &str) {
+    let mut g = CARS.lock().unwrap();
+    // (one that is being asked for already may have read the old ones)
+    g.0.retain(|c| !(c.track && c.name == name && c.state != "run"));
+    push(&mut g.0, name, true);
+    start(&mut g);
+}
+
+/// Is there a track the running game could not take? Only a new start helps.
+pub fn track_failed() -> bool {
+    CARS.lock().unwrap().0.iter().any(|c| c.track && c.state == "failed")
+}
+
+/// The game was closed: what it was asked for is its past.
+pub fn forget_tracks() {
+    CARS.lock().unwrap().0.retain(|c| !c.track || matches!(c.state, "wait" | "run"));
 }
 
 /// New cars were put into the game's mods folder: give them to the running
@@ -132,12 +163,12 @@ pub fn offer(names: Vec<String>) {
 
 fn work() {
     loop {
-        let next = {
+        let (next, track) = {
             let mut g = CARS.lock().unwrap();
             match g.0.iter_mut().find(|c| c.state == "wait") {
                 Some(c) => {
                     c.state = "run";
-                    c.name.clone()
+                    (c.name.clone(), c.track)
                 }
                 None => {
                     g.1 = false;
@@ -146,16 +177,23 @@ fn work() {
             }
         };
         // (a panic must not leave the list waiting for ever)
-        let r = std::panic::catch_unwind(|| give(&next, &mods::client_mods_dir(), procs::game_running));
+        let r = std::panic::catch_unwind(|| {
+            let path = if track { "*t".into() } else { path_of(&next, &mods::client_mods_dir()) };
+            give(&next, &path, crate::livetracks::game)
+        });
         let (state, text) = r.unwrap_or(("failed", "could not be added. Restart the game to get it".into()));
         set(&next, state, &text);
     }
 }
 
-fn give(name: &str, dir: &str, game: fn() -> bool) -> (&'static str, String) {
-    let path = std::path::absolute(Path::new(dir).join(format!("{name}.kspkg")));
-    let Ok(path) = path else { return ("failed", "has no proper path".into()) };
-    let path: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+fn path_of(car: &str, dir: &str) -> String {
+    let p = Path::new(dir).join(format!("{car}.kspkg"));
+    std::path::absolute(&p).unwrap_or(p).to_string_lossy().into_owned()
+}
+
+/// Ask for `path`: a package, or "*t", the loose tables of tracks.
+fn give(name: &str, path: &str, game: fn() -> bool) -> (&'static str, String) {
+    let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
     let Some(m) = Shared::open() else { return ("failed", "could not be offered to the game: no shared memory".into()) };
     if path.len() > 1000 {
         return ("failed", "lies in a folder with too long a name for the game".into());
@@ -277,8 +315,7 @@ impl Shared {
             }
             let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: desc, bInheritHandle: 0 };
             // (a test must not talk to a game that happens to run)
-            let own = cfg!(test) && std::env::var_os("ACECM_TEST_LIVE").is_none();
-            let name: Vec<u16> = format!("Local\\ACECM_EVO_add{}\0", if own { "_test" } else { "" }).encode_utf16().collect();
+            let name: Vec<u16> = (if cfg!(test) { "Local\\ACECM_EVO_tst\0" } else { "Local\\ACECM_EVO_add\0" }).encode_utf16().collect();
             let h = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, SIZE as u32, name.as_ptr());
             LocalFree(desc);
             if h.is_null() {
@@ -318,11 +355,11 @@ mod tests {
     fn given_to_the_game() {
         let Ok(what) = std::env::var("ACECM_TEST_LIVE") else { return };
         let (dir, car) = what.split_once('|').unwrap();
-        let r = give(car, dir, || true);
+        let r = give(car, &path_of(car, dir), || true);
         assert!(r.0 == "done", "{r:?}");
-        let r = give(car, dir, || true);
+        let r = give(car, &path_of(car, dir), || true);
         assert!(r.0 == "known", "{r:?}");
-        let r = give("ks_not_there", dir, || true);
+        let r = give("ks_not_there", &path_of("ks_not_there", dir), || true);
         assert!(r.0 == "failed", "{r:?}");
     }
 

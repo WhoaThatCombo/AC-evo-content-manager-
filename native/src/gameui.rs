@@ -636,7 +636,7 @@ pub fn wake() {
     if win::focus() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         win::nudge();
-        logs::info("the game's menu was asleep: woken");
+        crate::logs::info("the game's menu was asleep: woken");
     }
 }
 
