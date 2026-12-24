@@ -292,4 +292,47 @@ mod tests {
             assert!(h.is_empty(), "skew {skew}: {:?}", &h[..h.len().min(6)]);
         }
     }
+
+    /// A race track whose start straight goes through a steep hill: the pit
+    /// lane the builder lays by itself keeps away from the tunnel. (It cut
+    /// the hill away beside the tube: 25 cliffs, and no ground at all in one
+    /// place at the mouth.)
+    #[test]
+    fn no_pit_lane_is_laid_beside_a_tunnel() {
+        use crate::map::project::{Ground as Painted, Node, Road};
+        let d = std::env::temp_dir().join("aceconv_map_gaps_pits");
+        // (the second one goes on straight for 600 m behind the hill)
+        let short: &[(f32, f32)] = &[(-300.0, -120.0), (-90.0, 0.0), (90.0, 10.0), (300.0, -60.0), (320.0, -220.0), (0.0, -300.0), (-280.0, -240.0)];
+        let long: &[(f32, f32)] = &[(-300.0, -120.0), (-90.0, 5.0), (90.0, 10.0), (390.0, 12.0), (700.0, 12.0), (770.0, -160.0), (520.0, -330.0), (260.0, -190.0), (0.0, -330.0), (-280.0, -260.0)];
+        for (track, lane) in [(short, false), (long, true)] {
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            let mut g = Painted::flat(1800.0, 8.0, 0.0);
+            for j in 0..g.nz {
+                for i in 0..g.nx {
+                    let (x, z) = (g.x0 + i as f32 * g.cell, g.z0 + j as f32 * g.cell);
+                    g.h[j * g.nx + i] = [0.0f32, 50.0].iter().map(|c| 20.0 * v::smooth(60.0, 0.0, x.hypot(z - c))).sum();
+                }
+            }
+            std::fs::write(d.join("terrain.f32"), g.h.iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            std::fs::write(d.join("terrain.u8"), vec![0u8; g.nx * g.nz]).unwrap();
+            let nodes = track.iter().enumerate().map(|(i, (x, z))| {
+                let mut n = Node { pos: [*x, 0.1, *z], width: 12.0, ..Default::default() };
+                if i == 1 || i == 2 { n.extra.insert("tunnel".into(), true.into()); }
+                n
+            }).collect();
+            let mut p = Project { roads: vec![Road { id: "r1".into(), preset: "race".into(), markings: "race".into(), closed: true, nodes, ..Default::default() }], dir: d.clone(), ..Default::default() };
+            p.layout.racing_line = Some("r1".into());
+            p.layout.closed = true;
+            p.terrain = Some(crate::map::project::TerrainDef { nx: g.nx, nz: g.nz, cell: g.cell, x0: g.x0, z0: g.z0, ..Default::default() });
+            let mut q = p.clone();
+            let said = crate::map::auto::pits(&mut q).unwrap();
+            let r = q.roads.iter().find(|r| r.preset == "pit_lane");
+            assert_eq!(r.is_some(), lane, "{said}");
+            assert!(r.map_or(true, |r| r.nodes.iter().all(|n| n.pos[0] > 105.0)), "{said}");
+            let h = build::holes_of(p).unwrap();
+            assert!(h.is_empty(), "{} holes, first at {:?}", h.len(), &h[..h.len().min(5)]);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

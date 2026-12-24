@@ -680,6 +680,8 @@ pub fn info() -> Value {
         "memory": {"total": total, "available": avail},
         "game_dir": game,
         "game_running": procs::game_running(),
+        // does the running game take new cars and tracks?
+        "game_takes": crate::livetracks::able(),
         "client_mods": mods::client_mods_dir(),
         "server_mods": mods::mods_dir(),
         "history": history(),

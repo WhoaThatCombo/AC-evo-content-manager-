@@ -36,10 +36,34 @@ pub fn pits(p: &mut Project) -> Option<String> {
     }
     let n = path.pos.len();
     let ds = path.length / n as f32;
-    let (a, b) = path.straight(260.0);
+    let (a0, b0) = path.straight(260.0);
     let start = start_at(p, &path) as f32 * ds;
+    // not beside a tunnel (the lane would cut the hill away along the tube,
+    // down to nothing at its mouth) or a bridge
+    let (a, b) = {
+        let special = |i: usize| rs.roads.iter().any(|r| (!r.tunnels.is_empty() || !r.bridges.is_empty()) && {
+            let (s, u) = r.nearest(path.pos[i]);
+            u.abs() < r.at(s).half && r.tunnels.iter().chain(&r.bridges).any(|t| s > t.0 - 20.0 && s < t.1 + 20.0)
+        });
+        let k = ((b0 - a0) / ds).floor().max(1.0) as usize;
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for j in (0..=k).filter(|j| !special((((a0 / ds).round() as i64 + *j as i64).rem_euclid(n as i64)) as usize)) {
+            match runs.last_mut() {
+                Some(r) if r.1 + 1 == j => r.1 = j,
+                _ => runs.push((j, j)),
+            }
+        }
+        match runs.iter().max_by_key(|r| (r.1 - r.0, std::cmp::Reverse(r.0))) {
+            Some(r) if *r == (0, k) => (a0, b0),
+            Some(r) => (a0 + r.0 as f32 * ds, a0 + r.1 as f32 * ds),
+            None => (a0, a0),
+        }
+    };
     // the stretch round the start line that is straight enough
     let long = b - a;
+    if long < 230.0 && b0 - a0 >= 230.0 {
+        return Some(format!("the start straight runs through a tunnel or over a bridge and leaves {long:.0} m beside them: too short for a pit lane, cars start their practice on the grid"));
+    }
     if long < 230.0 {
         return Some(format!("the longest straight is {long:.0} m: too short for a pit lane, cars start their practice on the grid"));
     }

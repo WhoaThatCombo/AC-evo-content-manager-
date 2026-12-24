@@ -99,6 +99,7 @@ function cvCss() {
   .cv-big{font-size:14px;padding:9px 22px}
   details.cv-adv summary{cursor:pointer;color:var(--dim);font-size:12px;margin-top:4px}
   .cv-banner{padding:10px 12px;border-radius:8px;border:1px solid var(--red);margin-bottom:10px}
+  .cv-banner.info{border-color:var(--line,#3a4150)}
   .cv-note{padding:8px 12px;border-radius:8px;border:1px solid var(--line);margin:8px 0;font-size:12px}
   .cv-note label{display:block;margin-top:4px}
   .cv-check{margin-top:8px;font-size:12px}
@@ -174,9 +175,13 @@ async function convertPage() {
     root.append(el('div', 'cv-banner', '<b>Not ready yet.</b> Can\'t find ' + esc(missing.join(', '))
       + '. Fix the paths under <b>Setup</b> below' + (have.game_content ? '' : ' (the EVO game folder is in Settings)') + '.'));
   }
-  if (info.game_running) {
+  if (info.game_running && info.game_takes) {
+    root.append(el('div', 'cv-banner info', T
+      ? 'The game is running. A new track goes into it when you are in the garage; one it has already is read anew the next time you load it.'
+      : 'The game is running. A new car goes into it when you are in the garage. One it has already changes with the next start of the game.'));
+  } else if (info.game_running) {
     root.append(el('div', 'cv-banner', T
-      ? 'The game is running. Close it before installing a track - installing changes content.kspkg, which the game keeps open.'
+      ? 'The game is running. Close it before installing a track - installing changes content.kspkg, which the game keeps open. (Or switch on "Add new cars and tracks while the game runs" in Settings.)'
       : 'The game is running. You can convert, but the car only shows up after a game restart, '
         + 'a car the game has open can\'t be replaced, and its saved cameras are only reset with the game closed.'));
   }

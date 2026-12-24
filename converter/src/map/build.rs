@@ -173,7 +173,9 @@ pub fn holes_of(mut p: Project) -> Result<Vec<(V3, Option<f32>)>> {
 
 pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> {
     let (ground, parts, under) = (terrain::mesh(land), roadmesh::build(ix.roads, land), gaps::under(ix));
-    let all = ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(under.iter().map(|u| (&u.2, u.1)));
+    let tunnels = tunnel::build(ix.roads, land);
+    let all = ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(under.iter().map(|u| (&u.2, u.1)))
+        .chain(tunnels.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")]));
     let g = Ground::from_triangles(drive_on(all), kinds().iter().map(|k| k.track()).collect());
     gaps::find(p, land, &g)
 }
