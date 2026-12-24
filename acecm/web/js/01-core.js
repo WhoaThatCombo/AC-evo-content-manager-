@@ -371,6 +371,7 @@ function paintSideStat(s) {
 
 /* ---- activity strip: what is happening, on every page ----------------- */
 let _actFailSeen = 0;
+const _liveCars = {}; // name -> is it finished
 function paintActivity(s) {
   const box = $('#activity');
   if (!box) return;
@@ -391,6 +392,13 @@ function paintActivity(s) {
   const c = s.compress || {};
   if (c.active) chips.push({ cls: 'busy', go: 'settings',
     text: (c.undo ? 'Uncompressing' : 'Compressing') + ' the mods folder…' });
+  // cars on their way into the running game (liveadd.rs)
+  for (const c of s.live_cars || []) {
+    const end = c.state !== 'run' && c.state !== 'wait';
+    if (!end) chips.push({ cls: 'busy', go: 'cars', text: `${c.name} ${c.text}` });
+    else if (_liveCars[c.name] === false) toast(`${c.name} ${c.text}`, c.state === 'failed');
+    _liveCars[c.name] = end;
+  }
   for (const [k, what, page] of [['thumbs', 'Rendering car pictures', 'cars'],
                                  ['covers', 'Decoding track covers', 'tracks']]) {
     const j = s[k] || {};

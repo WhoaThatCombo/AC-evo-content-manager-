@@ -179,6 +179,10 @@ async function settingsPage() {
     ['skip', 'Drive goes straight to the track',
       'Drive starts or joins from the loading screen. The menu opens when '
       + 'you leave the session, or when a server turns you away.'],
+    ['live', 'Add new cars while the game runs',
+      'A car you convert or install goes into the running game, once you are '
+      + 'in the garage. Open the car list again to see it. A car that is '
+      + 'already in the game still needs a restart to change.'],
   ];
   const mboxes = {};
   for (const [id, name, about] of mods) {

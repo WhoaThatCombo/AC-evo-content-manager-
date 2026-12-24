@@ -1244,11 +1244,17 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         }
         // what a map offers for free roam ("" is Eifel)
         (false, "/api/freeroam/map") => { let t = q_get(&query, "track").unwrap_or_default(); json_resp(200, &blocking(move || crate::freeroam::map_info(&t)).await) }
-        // the two mods of the game's exe that make it start faster
+        // the mods of the game's exe: a faster start, cars while it runs
         (false, "/api/startmods") => json_resp(200, &blocking(crate::startpatch::state).await),
         (true, "/api/startmods") => {
             let (which, on) = (bs("mod"), bb("on"));
             json_resp(200, &blocking(move || crate::startpatch::choose(&which, on)).await)
+        }
+        // a car into the running game
+        (false, "/api/liveadd") => json_resp(200, &blocking(crate::liveadd::status).await),
+        (true, "/api/liveadd") => {
+            let name = bs("name");
+            json_resp(200, &blocking(move || crate::liveadd::add(&name)).await)
         }
         (true, "/api/join") => {
             let id = body.get("id").cloned().unwrap_or(Value::Null);

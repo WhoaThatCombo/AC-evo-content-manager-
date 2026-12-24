@@ -482,6 +482,7 @@ pub fn install(path: &str, only: Option<Vec<String>>, overwrite: bool) -> Value 
     }
     refresh_lobby();
     after_content_change();
+    crate::liveadd::offer(done.iter().filter_map(|f| f.strip_suffix(".kspkg")).map(String::from).collect());
     json!({"ok": true, "kind": "car", "installed": done, "missing": skipped,
            "incomplete": incomplete.iter().map(|m| sv(m, "name")).collect::<Vec<_>>(),
            "sides": mod_dests(false), "warning": if notes.is_empty() { Value::Null } else { json!(notes.join("; ")) }})

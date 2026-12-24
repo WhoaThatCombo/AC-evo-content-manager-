@@ -1,4 +1,4 @@
-//! Two small mods of the game's exe, both found by the shape of the code (the
+//! Three small mods of the game's exe, both found by the shape of the code (the
 //! addresses move with every update) and refused when anything differs:
 //!
 //! * `fast`: a start waits a lot for nothing. Five parts, each on its own:
@@ -26,8 +26,10 @@
 //!   it is one of the few options a release build lets through.) Without the
 //!   option nothing changes.
 //!
+//! * `live`: a car can be added while the game runs (liveadd.rs, live/).
+//!
 //! ⚠ The new code goes into runs of int3 padding of .text; nothing it calls
-//! throws through it. Every part finds its places patched or not, so that it
+//! throws through it (but `live`'s, which has unwind entries of its own). Every part finds its places patched or not, so that it
 //! can be taken out again; it must not need bytes that another part changes.
 
 use std::path::{Path, PathBuf};
@@ -43,15 +45,18 @@ pub const SKIP_FLAG: &str = "-url=acecm";
 pub enum Mod {
     Fast,
     Skip,
+    Live,
 }
+
+/// Each with its name in the API and its wish in the settings.
+pub const MODS: [(Mod, &str, &str); 3] = [(Mod::Fast, "fast", "fast_start"), (Mod::Skip, "skip", "skip_menu"), (Mod::Live, "live", "live_cars")];
 
 impl Mod {
     pub fn parse(s: &str) -> Option<Mod> {
-        match s {
-            "fast" => Some(Mod::Fast),
-            "skip" => Some(Mod::Skip),
-            _ => None,
-        }
+        MODS.iter().find(|m| m.1 == s).map(|m| m.0)
+    }
+    fn names(self) -> (&'static str, &'static str) {
+        MODS.iter().find(|m| m.0 == self).map(|m| (m.1, m.2)).expect("a mod")
     }
 }
 
@@ -626,6 +631,267 @@ fn early(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
     ])
 }
 
+/// The code of `live` as live/make.py built it: five u32 (its length, its entry,
+/// its data block, how many unwind entries, how many fixes), those, the code.
+const LIVE: &[u8] = include_bytes!("../live/live.bin");
+/// Before it, in the exe: this, a version, the length of it all, how many
+/// unwind entries. An ACECM with other code takes this one out by it. ⚠ The
+/// places of the jumps (JUMPS) must stay where they are for that.
+const LIVE_HEAD: &[u8] = b"ACECMcar";
+const LIVE_VERSION: u32 = 1; // ⚠ one more with every new live.bin
+const LIVE_CODE: u64 = 0x120;
+/// "every frame", then the four readers; each: where, and its jump at the end.
+const JUMPS: [(u64, u64); 5] = [(0x20, 53), (0x60, 14), (0x80, 14), (0xa0, 14), (0xc0, 14)];
+const SYNC: u64 = 0xe0;
+const CLOSE: u64 = 0x100;
+
+/// What stands at `off`, as u32.
+fn num(d: &[u8], off: usize) -> u32 {
+    d.get(off..off + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()))
+}
+
+/// The code of `live` that is in the exe: where, its version, its length and
+/// how many unwind entries it has.
+fn live_in(d: &[u8], im: &Image) -> Option<(u64, u32, usize, usize)> {
+    let f = only(d, im, FRAME, "").ok()?;
+    let base = im.call(d, f + 13).checked_sub(JUMPS[0].0)?;
+    let o = im.off(base)?;
+    let (len, n) = (num(d, o + 12) as usize, num(d, o + 16) as usize);
+    (d.get(o..o + 8)? == LIVE_HEAD && (LIVE_CODE as usize..0x20000).contains(&len) && n < 256 && o + len <= d.len())
+        .then(|| (base, num(d, o + 8), len, n))
+}
+
+const FRAME: &str = "4c 8d 45 b0 48 8d 54 24 58 49 8b ce e8 ?4 49 8b 86 ?4 48 85 c0 74 24 48 83 b8 ?4 00 74 1a";
+
+/// A car can be added while the game runs: liveadd.rs asks through a block of
+/// shared memory, the code in live/ does it. Every frame goes through that
+/// code first (it looks once a second whether the block is there), and the
+/// five places that read the lists of packages and files take the newest
+/// lists, once there are any.
+///
+/// And one slip of the game's is put right, which only shows with it: at the
+/// end DirectStorage lets go of its open packages, one place for each package
+/// there is, without looking whether it was ever opened. At a start each one
+/// is; one that was added and not used (or refused by the game itself, which
+/// keeps its number) is not: the game crashed when it was closed.
+fn live(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    let have = live_in(d, im);
+    if have.is_some_and(|h| h.1 != LIVE_VERSION) {
+        return Err("adding cars: it is there as another ACECM made it".into());
+    }
+    live_sites(d, im, have, false)
+}
+
+/// `as_is`: with the code that is in the exe, whatever made it.
+fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_is: bool) -> Result<Vec<Site>, String> {
+    let find = |s: &str, what: &str| only(d, im, s, what);
+    let near = |a: u64, f: u64, n: u64| (f..f + n).contains(&a);
+    // ---- the start's own steps, in the big function of the game's client
+    let a = find("49 8b 8e ?4 e8 ?4 0f b6 d8 c5 f9 ef c0 c5 fa 7f 45 80 b9 68 00 00 00", "the table of presets")?;
+    let b = find("84 db 75 05 40 84 ff 74 0c 49 8b 8e ?4 e8 ?4 49 8b 8e ?4 48 8b 09 e8 ?4 49 8b 96 ?4 4d 89 a6 ?4 48 85 d2 74 0d", "the start's last steps")?;
+    let f = find(FRAME, "the frame")?;
+    if !(a..a + 0x100).contains(&b) || !(b..b + 0x1000).contains(&f) {
+        return Err("the start's last steps: elsewhere".into());
+    }
+    let (content, registry, ids, digests) = (num(d, a + 3), im.call(d, a + 8), im.call(d, b + 17), im.call(d, b + 32));
+    let (starting, world, frame_thunk) = (num(d, b + 39), num(d, f + 20), im.rel(d, f + 13));
+    if [num(d, b + 12), num(d, b + 24)] != [content; 2] || num(d, b + 46) != starting {
+        return Err("the start's last steps: another content".into());
+    }
+    // ---- places in the client
+    let c = find("48 89 4c 24 70 33 ff 48 8b 81 ?4 48 85 c0 0f 84 ?4 c5 f9 57 c0", "the frame's function")?;
+    let coming = num(d, c + 10);
+    let b = find("44 38 b9 ?4 0f 84 ?4 44 88 b9 ?4 48 8b 89 ?4 48 8b 89", "the loading boost")?;
+    let boost = num(d, b + 3);
+    let s = find("4d 8d b7 ?4 48 8b cb 48 85 c0 48 0f 45 c8 49 8b d6 48 8b 49 20 e8", "the scene's name")?;
+    let scene = num(d, s + 3);
+    let q = find("49 8b 8f ?4 e8 ?4 49 8b 8f ?4 e8 ?4 49 8b 8f ?4 e8 ?4 48 8b 47 38 48 85 c0", "the sound")?;
+    let audio = num(d, q + 3);
+    if num(d, b + 16) != boost || [num(d, q + 15), num(d, q + 27)] != [audio; 2] || !(s..s + 0x400).contains(&q)
+        || coming != world + 8 || audio + 16 != content || [content, starting, boost, scene, world].iter().any(|o| !(0x800..0x8000).contains(o)) {
+        return Err("the game's client: laid out otherwise".into());
+    }
+    // ---- what makes the tables
+    let twice = |s: &str, what: &str, first: usize, second: usize| {
+        let o = find(s, what)?;
+        let f = im.rel(d, o + first);
+        if f == im.rel(d, o + second) { Ok(f) } else { Err(format!("{what}: two functions")) }
+    };
+    let brands = twice("49 8b ce 84 c0 75 0a 33 d2 e8 ?4 49 8b ce b2 01 e8 ?4 90", "the brands", 10, 20)?;
+    let cars = twice("48 8b cf 84 c0 75 0a 33 d2 e8 ?4 48 8b cf b2 01 e8 ?4", "the cars", 10, 20)?;
+    let inside = |s: &str, what: &str, f: u64, n: u64| {
+        let o = find(s, what)?;
+        if near(im.at(o), f, n) { Ok(o) } else { Err(format!("{what}: elsewhere")) }
+    };
+    inside("44 0f b6 fa 88 54 24 31 48 8b f9 48 89 4d b0 45 33 f6 45 8b e6 44 89 74 24 34", "the brands' function", brands, 0x80)?;
+    inside("88 54 24 31 48 8b f9 48 89 4c 24 70 33 f6 44 8b e6 89 74 24 40", "the cars' function", cars, 0x80)?;
+    let n = every(d, im, "48 b8 84 f6 12 da 4b 68 2f 01 48 39 05 ?4 0f 84 ?4 48 8d 05 ?4").into_iter().find(|o| near(im.at(*o), cars, 0x2000)).ok_or("the number of cars: not found")?;
+    let n_cars = im.rel(d, n + 13);
+    if im.rel(d, n + 26) != n_cars - 8 {
+        return Err("the number of cars: not that of the table".into());
+    }
+    let n_presets = im.rel(d, inside("33 f6 44 8b e6 89 74 24 50 48 39 35 ?4 74 07 32 c0 e9", "the table of presets' function", registry, 0x80)? + 12);
+    let get = find("40 53 48 83 ec 30 48 8b 1d ?4 48 85 db 74 64 80 3d ?4 00 74 09 80 bb b8 00 00 00 00 75 52 48 c7 05 ?4 00 00 00 00", "the digests")?;
+    let g = inside("48 8b d9 48 8b 05 ?4 48 85 c0 74 19 80 3d ?4 00 74 09 80 b8 b8 00 00 00 00 75 07 32 c0 e9", "the digests' function", digests, 0x40)?;
+    if im.rel(d, g + 6) != im.rel(d, get + 9) {
+        return Err("the digests: not the same ones".into());
+    }
+    let bank = every(d, im, "45 33 c0 48 8d 15 ?4 48 8d 8d ?4 e8 ?4 90 c5 f8 11 b5 ?4 4c 8d 8d ?4 45 33 c0 48 8d 95 ?4 49 8b cf e8 ?4 90").into_iter()
+        .find(|o| im.text(d, im.rel(d, o + 6)) == b"content/sfx/master_bank.strings.bank").ok_or("the names of the sounds: not found")?;
+    let bank = im.call(d, bank + 52);
+    // ---- the packages: who reads one, and the object with the lists
+    let tail = find("48 8b 0f 4c 8b c2 4c 2b c1 49 c1 f8 06 45 33 c9 e8 ?4 49 8b 97 78 07 00 00 49 8b 8f 70 07 00 00 4c 8b c2 4c 2b c1 49 c1 f8 06 45 33 c9 e8 ?4 90", "the package sort")?;
+    let sort = im.call(d, tail + 17);
+    let l = find("48 8b d3 48 8d 8d ?4 e8 ?4 48 83 c3 20 48 3b df 75 e8 48 8b 7c 24 ?? 48 8b 5c 24 ?? ?? ?? ?? ?? ?? 48 3b df 74 1a", "the package loop")?;
+    let reader = im.call(d, l + 11);
+    inside("49 8d 9f 28 07 00 00 48 8b 43 08 48 3b 43 10 74 12", "the package reader", reader, 0x100)?;
+    let p = find("4c 89 be 70 01 00 00 4c 89 be 78 01 00 00 4c 89 be 80 01 00 00 48 8d be 88 01 00 00", "the loading threads' counters")?;
+    // (its last member, the key of the tables, is the end of the object)
+    let e = find("4c 89 be 80 07 00 00 48 8d 87 00 04 00 00 48 3b f8 74 0c c6 07 00 48 83 ef 80 48 3b f8 75 f4 48 b8 c1 35 11 7d a9 21 97 9f 48 89 86 90 07 00 00", "the file system")?;
+    if !(p..p + 0x400).contains(&e) {
+        return Err("the file system: laid out otherwise".into());
+    }
+    // ---- who reads the lists: each through one `jmp` of the linker's
+    let sync = find("49 8b 8c 24 a8 00 00 00 e8 ?4 90 80 bc 24 ?4 00 0f 84 ?4 0f b6 84 24 ?4 3c 01 0f 85 ?4 ?4 ?4 48 63 94 24 ?4 48 8b 88 28 07 00 00 48 8b 80 30 07 00 00 48 2b c1 48 c1 f8 05 48 3b c2", "the reader without DirectStorage")?;
+    let folders = inside("48 8b 1f 48 8d 8d ?4 e8 ?4 90 4c 8b c0 48 8d 95 ?4 48 8b cb e8 ?4", "the folders", cars, 0x100)?;
+    let files = inside("4c 8d 8d ?4 4d 8b c5 48 8d 95 ?4 48 8b ce e8 ?4 48 8d 4c 24 58", "the files", cars, 0x1000)?;
+    let open = find("44 8b 44 24 ?? 49 8b 97 a8 00 00 00 49 8b 0e e8 ?4 48 89 44 24 ??", "the opening of a package")?;
+    // the end of DirectStorage: for each open package, rbx..rsi: ->Release()
+    let close = find("48 8b 71 38 48 8b 59 30 48 3b de 74 12 ?? ?? ?? ?? ?? ?? ff 50 18 48 83 c3 08 48 3b de 75 ee 48 8b 45 30 48 3b 45 38 74 04", "the closing of the packages")? + 13;
+    let mut to = Vec::new(); // (the thunk, the function)
+    for (i, t) in [frame_thunk, im.rel(d, sync + 9), im.rel(d, files + 21), im.rel(d, folders + 30), im.rel(d, open + 16)].into_iter().enumerate() {
+        let o = im.off(t).filter(|o| d.get(*o) == Some(&0xe9)).ok_or("the readers: not through a jump")?;
+        let f = match have {
+            Some((base, ..)) => im.off(base + JUMPS[i].0 + JUMPS[i].1).filter(|o| d.get(*o) == Some(&0xe9)).map(|o| im.rel(d, o + 1)).ok_or("the readers: no way back")?,
+            None => im.rel(d, o + 1),
+        };
+        to.push((o, f));
+    }
+    for (f, uses) in [(to[1].1, 0x740u32), (to[2].1, 0x758), (to[3].1, 0x770)] {
+        if !im.off(f).and_then(|o| d.get(o..o + 0x1000)).is_some_and(|b| memchr::memmem::find(b, &uses.to_le_bytes()).is_some()) {
+            return Err("the readers: not of these lists".into());
+        }
+    }
+    if !near(im.at(c), to[0].1, 0x80) {
+        return Err("the frame's function: another one".into());
+    }
+    inside("48 8b 9a 30 07 00 00 48 2b 9a 28 07 00 00 48 c1 fb 05 48 8b 41 30 4c 8b 41 38", "the opening's function", to[4].1, 0x80)?;
+    // nobody may call one of them past its jump
+    let mut calls = [0; 5];
+    for i in memchr::memchr2_iter(0xe8, 0xe9, &d[im.raw..im.raw + im.len - 5]) {
+        let t = im.rel(d, im.raw + i + 1);
+        if let Some(k) = to.iter().position(|x| x.1 == t) {
+            calls[k] += 1;
+        }
+    }
+    if calls != [1; 5] {
+        return Err("the readers: called from elsewhere too".into());
+    }
+
+    // ---- the code
+    let [size, entry, home, n, fixes] = std::array::from_fn(|i| num(LIVE, 4 * i) as usize);
+    let code = &LIVE[20 + 12 * n + 4 * fixes..];
+    let len = if as_is { have.map_or(0, |h| h.2) } else { LIVE_CODE as usize + size };
+    let n = if as_is { have.map_or(0, |h| h.3) } else { n };
+    let base = match have {
+        Some(h) => h.0,
+        None => padding(d, im, len)?,
+    };
+    let state = im.spare.0 + 0x200;
+    if state + 0x80 > im.spare.1 {
+        return Err("no room for data".into());
+    }
+    let at = base + LIVE_CODE;
+    let mut k = Code::new(base);
+    k.put(LIVE_HEAD).put(&LIVE_VERSION.to_le_bytes()).put(&(len as u32).to_le_bytes()).put(&(n as u32).to_le_bytes());
+    let pad = |k: &mut Code, to: u64| k.b.resize(to as usize, 0xcc);
+    // every frame: keep rcx, rdx, r8, r9
+    pad(&mut k, JUMPS[0].0);
+    k.hex("48 89 4c 24 08 48 89 54 24 10 4c 89 44 24 18 4c 89 4c 24 20 48 83 ec 28").go("e8", at + entry as u64);
+    k.hex("48 83 c4 28 48 8b 4c 24 08 48 8b 54 24 10 4c 8b 44 24 18 4c 8b 4c 24 20").go("e9", to[0].1);
+    for i in 1..5 {
+        // r10 = the newest lists; there are some? Then those (rcx, rdx)
+        pad(&mut k, JUMPS[i].0);
+        k.go("4c 8b 15", state).hex(if i < 4 { "4d 85 d2 49 0f 45 ca" } else { "4d 85 d2 49 0f 45 d2" }).go("e9", to[i].1);
+    }
+    // mov rax, [r12+a8], then the newest lists; back
+    pad(&mut k, SYNC);
+    k.hex("49 8b 84 24 a8 00 00 00").go("48 8b 0d", state).hex("48 85 c9 48 0f 45 c1").go("e9", im.at(sync + 52));
+    // mov rcx, [rbx]; none? the next. mov rax, [rcx]; back
+    pad(&mut k, CLOSE);
+    k.hex("48 8b 0b 48 85 c9 74 08 48 8b 01").go("e9", im.at(close + 6)).go("e9", im.at(close + 9));
+    pad(&mut k, LIVE_CODE);
+    k.put(code);
+    let rva = (at - im.base) as u32;
+    for i in 0..fixes {
+        let o = LIVE_CODE as usize + num(LIVE, 20 + 12 * num(LIVE, 12) as usize + 4 * i) as usize;
+        let v = num(&k.b, o) + rva;
+        k.b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let imports = [im.import(d, "_beginthreadex")?, im.import(d, "GetModuleHandleW")?, im.import(d, "GetProcAddress")?];
+    let block = [at + home as u64, state, reader, sort, brands, cars, registry, ids, digests, im.at(get), bank, n_cars, n_presets].into_iter()
+        .chain(imports).chain([content, audio, starting, world, coming, boost, scene].map(u64::from));
+    for (i, v) in block.enumerate() {
+        let o = LIVE_CODE as usize + home + 8 * i;
+        k.b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    let here = im.off(base).ok_or("bad cave")?;
+    if as_is {
+        k.b = d[here..here + len].to_vec();
+    }
+
+    // ---- its unwind entries, into the exe's table, which is sorted
+    let dir = num(d, 0x3c) as usize + 24 + 112 + 24;
+    let (table, bytes) = (im.off(im.base + num(d, dir) as u64).ok_or("the unwind table: not found")?, num(d, dir + 4) as usize);
+    let s = im.sections[..im.count].iter().find(|s| s.0 == num(d, dir) as u64).ok_or("the unwind table: elsewhere")?;
+    let room = (s.1 as usize).min(s.3);
+    let more = 12 * n;
+    let (first, end) = ((base - im.base) as u32, (base - im.base) as u32 + len as u32);
+    // (sorted by its first number)
+    let (mut lo, mut hi) = (0, bytes / 12);
+    while lo < hi {
+        let m = (lo + hi) / 2;
+        if num(d, table + 12 * m) < first { lo = m + 1 } else { hi = m }
+    }
+    let k0 = table + 12 * lo;
+    let was = if have.is_some() { bytes.checked_sub(more).ok_or("the unwind table: too short")? } else { bytes };
+    if was + more > room || bytes % 12 != 0 || was < 12 * lo {
+        return Err("the unwind table: no room".into());
+    }
+    let rest = if have.is_some() { &d[k0 + more..table + bytes] } else { &d[k0..table + bytes] };
+    let mine: Vec<u8> = if as_is {
+        d[k0..k0 + more].to_vec()
+    } else {
+        (0..3 * n).flat_map(|i| (num(LIVE, 20 + 4 * i) + rva).to_le_bytes()).collect()
+    };
+    if (0..n).any(|i| { let b = u32::from_le_bytes(mine[12 * i..12 * i + 4].try_into().unwrap()); !(first..end).contains(&b) })
+        || rest.len() >= 12 && (first..end).contains(&num(rest, 0)) {
+        return Err("the unwind table: other entries than expected".into());
+    }
+
+    let mut out = vec![
+        Site { off: here, old: vec![0xcc; k.b.len()], new: k.b },
+        Site { off: k0, old: [rest, &vec![0; more][..]].concat(), new: [&mine[..], rest].concat() },
+        Site { off: dir + 4, old: (was as u32).to_le_bytes().to_vec(), new: ((was + more) as u32).to_le_bytes().to_vec() },
+        Site { off: sync + 44, old: shape("49 8b 84 24 a8 00 00 00").into_iter().flatten().collect(), new: jump(im, sync + 44, base + SYNC, 8) },
+        Site { off: close, old: vec![0x48, 0x8b, 0x0b, 0x48, 0x8b, 0x01], new: jump(im, close, base + CLOSE, 6) },
+    ];
+    for (i, (o, f)) in to.iter().enumerate() {
+        out.push(Site { off: *o, old: jump(im, *o, *f, 5), new: jump(im, *o, base + JUMPS[i].0, 5) });
+    }
+    Ok(out)
+}
+
+/// The exe without the code of `live` that another ACECM has put in; None:
+/// there is none.
+fn without_old_live(d: &[u8], im: &Image) -> Option<Vec<u8>> {
+    let have = live_in(d, im).filter(|h| h.1 != LIVE_VERSION)?;
+    let s = live_sites(d, im, Some(have), true).ok().filter(|s| applied(d, s) == Ok(true))?;
+    let mut out = d.to_vec();
+    write(&mut out, &s, false);
+    Some(out)
+}
+
 type Part = fn(&[u8], &Image) -> Result<Vec<Site>, String>;
 
 /// What a mod is made of. A part that this version of the game cannot take is
@@ -634,6 +900,7 @@ fn parts(m: Mod) -> &'static [Part] {
     match m {
         Mod::Fast => &[fast, tables, pipelines, threads, early],
         Mod::Skip => &[skip],
+        Mod::Live => &[live],
     }
 }
 
@@ -659,7 +926,7 @@ fn write(d: &mut [u8], s: &[Site], on: bool) {
 /// The exe with the mod put in or taken out; None: it already is so.
 fn change(d: &[u8], m: Mod, on: bool) -> Result<Option<Vec<u8>>, String> {
     let im = Image::read(d).ok_or("not a 64-bit exe")?;
-    let mut out = d.to_vec();
+    let mut out = if m == Mod::Live { without_old_live(d, &im) } else { None }.unwrap_or_else(|| d.to_vec());
     let (mut works, mut why) = (0, String::new());
     for p in parts(m) {
         // (found in what the parts before it left: each takes its own room)
@@ -678,6 +945,8 @@ fn change(d: &[u8], m: Mod, on: bool) -> Result<Option<Vec<u8>>, String> {
 /// Applied: every part that this version can take is in.
 fn state_of(d: &[u8], m: Mod) -> Value {
     let Some(im) = Image::read(d) else { return json!({"applied": false, "available": false, "error": "not a 64-bit exe"}) };
+    let old = if m == Mod::Live { without_old_live(d, &im) } else { None };
+    let d = old.as_deref().unwrap_or(d);
     let all: Vec<_> = parts(m).iter().map(|p| p(d, &im).and_then(|s| applied(d, &s))).collect();
     let on: Vec<bool> = all.iter().filter_map(|r| r.as_ref().ok().copied()).collect();
     if on.is_empty() {
@@ -689,7 +958,7 @@ fn state_of(d: &[u8], m: Mod) -> Value {
 
 static STATE: std::sync::Mutex<Option<(String, Value)>> = std::sync::Mutex::new(None);
 
-/// {fast: {applied, available, error?}, skip: ...} of the installed game.
+/// {fast: {applied, available, error?}, skip: ..., live: ...} of the installed game.
 pub fn state() -> Value {
     let exe = backend::game_exe();
     if exe.is_empty() {
@@ -702,8 +971,8 @@ pub fn state() -> Value {
         }
     }
     // (what an ACECM with fewer parts saw does not count)
-    let what = format!("startmods {}", parts(Mod::Fast).len());
-    let seen = backend::exe_facts(&what, &exe, |d| json!({"fast": state_of(d, Mod::Fast), "skip": state_of(d, Mod::Skip)}));
+    let what = format!("startmods {} {LIVE_VERSION}", MODS.iter().map(|m| parts(m.0).len()).sum::<usize>());
+    let seen = backend::exe_facts(&what, &exe, |d| Value::Object(MODS.iter().map(|m| (m.1.to_string(), state_of(d, m.0))).collect()));
     let Ok(v) = seen else { return json!({"error": "cannot read the game exe"}) };
     if let Some(k) = key {
         *STATE.lock().unwrap() = Some((k, v.clone()));
@@ -712,7 +981,7 @@ pub fn state() -> Value {
 }
 
 pub fn has(m: Mod) -> bool {
-    state()[if m == Mod::Fast { "fast" } else { "skip" }]["applied"] == true
+    state()[m.names().0]["applied"] == true
 }
 
 pub fn set(m: Mod, on: bool) -> Value {
@@ -759,8 +1028,7 @@ pub fn choose(which: &str, on: bool) -> Value {
     let Some(m) = Mod::parse(which) else { return json!({"ok": false, "error": "no such mod"}) };
     let r = set(m, on);
     if r["ok"] == true {
-        let key = if m == Mod::Fast { "fast_start" } else { "skip_menu" };
-        let s = crate::config::save(&json!({key: on}));
+        let s = crate::config::save(&json!({m.names().1: on}));
         if let Err(e) = s {
             return json!({"ok": false, "error": e.to_string()});
         }
@@ -772,7 +1040,7 @@ pub fn choose(which: &str, on: bool) -> Value {
 /// before each launch. Never stops a launch.
 pub fn ensure() {
     let c = crate::config::load();
-    for (m, key) in [(Mod::Fast, "fast_start"), (Mod::Skip, "skip_menu")] {
+    for (m, _, key) in MODS {
         if c.get(key).and_then(|v| v.as_bool()).unwrap_or(false) && !has(m) {
             let r = set(m, true);
             if r["ok"] != true {
@@ -795,7 +1063,7 @@ mod tests {
         if let Ok(p) = std::env::var("ACECM_TEST_EXE") {
             let d = std::fs::read(p).unwrap();
             let mut now = d.clone();
-            for m in [Mod::Fast, Mod::Skip] {
+            for (m, ..) in MODS {
                 assert!(change(&now, m, false).unwrap().is_none(), "{m:?} is in already");
                 now = change(&now, m, true).unwrap().unwrap();
                 assert!(change(&now, m, true).unwrap().is_none(), "{m:?} not seen as in");
@@ -803,10 +1071,32 @@ mod tests {
             if let Ok(p) = std::env::var("ACECM_TEST_OUT") {
                 std::fs::write(p, &now).unwrap();
             }
-            for m in [Mod::Fast, Mod::Skip] {
+            for (m, ..) in MODS {
                 now = change(&now, m, false).unwrap().unwrap();
             }
             assert!(now == d, "not the original again");
+            // each choice of the three switches, in and out in two orders
+            for some in 0..8 {
+                let (mut now, on): (_, Vec<Mod>) = (d.clone(), MODS.iter().enumerate().filter(|(i, _)| some >> i & 1 == 1).map(|(_, m)| m.0).collect());
+                for m in &on {
+                    now = change(&now, *m, true).unwrap().unwrap();
+                }
+                for m in &on {
+                    assert!(state_of(&now, *m)["applied"] == true);
+                    now = change(&now, *m, false).unwrap().unwrap();
+                }
+                assert!(now == d, "{on:?}: not the original again");
+            }
+            // the code of another ACECM is taken out, and ours goes in
+            let im = Image::read(&d).unwrap();
+            let mut old = change(&d, Mod::Live, true).unwrap().unwrap();
+            let ours = old.clone();
+            let o = im.off(live_in(&old, &im).unwrap().0).unwrap();
+            old[o + 8] = 0;
+            old[o + 0x900] ^= 1;
+            assert!(state_of(&old, Mod::Live) == json!({"applied": false, "available": true}), "{}", state_of(&old, Mod::Live));
+            assert!(change(&old, Mod::Live, true).unwrap().unwrap() == ours);
+            assert!(change(&old, Mod::Live, false).unwrap().unwrap() == d);
         }
         if let Ok(p) = std::env::var("ACECM_TEST_EXE_DONE") {
             let d = std::fs::read(p).unwrap();
@@ -826,7 +1116,7 @@ mod tests {
     /// (ACECM_TEST_EXE as above, more than one with ; between.)
     #[test]
     fn parts_go_in_and_out_in_any_order() {
-        const ALL: [(&str, Part); 6] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip)];
+        const ALL: [(&str, Part); 7] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip), ("live", live)];
         for p in std::env::var("ACECM_TEST_EXE").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
             let d = std::fs::read(p).unwrap();
             let im = Image::read(&d).unwrap();
@@ -839,7 +1129,7 @@ mod tests {
                 assert_eq!(applied(now, &s), Ok(on), "{from}: {} after", ALL[i].0);
             };
             // no two parts change the same bytes, all in at once
-            for i in 0..6 {
+            for i in 0..7 {
                 flip(&mut now, i, true, "all");
             }
             let mut took: Vec<(usize, usize)> = ALL.iter().flat_map(|(_, p)| p(&now, &im).unwrap()).map(|s| (s.off, s.off + s.new.len())).collect();
@@ -847,7 +1137,7 @@ mod tests {
             assert!(took.windows(2).all(|w| w[0].1 <= w[1].0), "two parts at the same place");
             now = d.clone();
             // in one order, out in another
-            let orders = [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [3, 0, 4, 5, 2, 1], [4, 3, 5, 1, 0, 2], [2, 5, 1, 4, 3, 0], [1, 4, 0, 2, 5, 3]];
+            let orders = [[0, 1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1, 0], [3, 0, 6, 4, 5, 2, 1], [4, 3, 5, 1, 6, 0, 2], [2, 5, 1, 4, 3, 0, 6], [1, 6, 4, 0, 2, 5, 3]];
             for (n, o) in orders.iter().enumerate() {
                 for i in *o {
                     flip(&mut now, i, true, "in");
@@ -861,10 +1151,10 @@ mod tests {
             for i in [0, 3, 4] {
                 flip(&mut now, i, true, "mixed");
             }
-            for (i, on) in [(3, false), (5, true), (3, true), (0, false), (2, true), (0, true), (4, false), (1, true), (4, true)] {
+            for (i, on) in [(3, false), (5, true), (3, true), (6, true), (0, false), (2, true), (0, true), (6, false), (4, false), (1, true), (4, true), (6, true)] {
                 flip(&mut now, i, on, "mixed");
             }
-            for i in 0..6 {
+            for i in 0..7 {
                 flip(&mut now, i, false, "mixed out");
             }
             assert!(now == d, "mixed: not the original again");
