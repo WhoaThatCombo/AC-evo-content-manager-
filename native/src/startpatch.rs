@@ -1,22 +1,34 @@
 //! Two small mods of the game's exe, both found by the shape of the code (the
 //! addresses move with every update) and refused when anything differs:
 //!
-//! * `fast`: at boot the game reads the file table of content.kspkg and of
-//!   every mod package, and after EACH one sorts its two path lists, 180,000
-//!   entries, again: 44 s with 47 car mods. Sorted once after the last
-//!   instead: 9 s, the same lists. (The hash list is still sorted every time,
-//!   0.3 s in all: which of two packages with the same file wins hangs on it.)
-//!   The table itself is 64 MB at the end of each package, nearly all of it
-//!   empty in a mod; it is read up to its first empty entry, where the game
-//!   stops looking anyway: 5 to 7 s less with 47 car mods.
+//! * `fast`: a start waits a lot for nothing. Five parts, each on its own:
+//!   - the package sort: at boot the game reads the file table of
+//!     content.kspkg and of every mod package, and after EACH one sorts its
+//!     two path lists, 180,000 entries, again: 44 s with 47 car mods. Sorted
+//!     once after the last instead: 9 s, the same lists. (The hash list is
+//!     still sorted every time, 0.3 s in all: which of two packages with the
+//!     same file wins hangs on it.)
+//!   - the tables: 64 MB at the end of each package, nearly all of it empty in
+//!     a mod; read up to the first empty entry, where the game stops looking
+//!     anyway: 5 to 7 s less with 47 car mods.
+//!   - the pipelines (shaders) of the last session, about 700, are built by the
+//!     loading threads while the start stands still, 14 s on most starts. They
+//!     get threads of their own, of lower priority, and the start goes on.
+//!   - the loading threads get the render threads' cores from the beginning,
+//!     what the game itself does during every load. And where it "sets the
+//!     threads" to the number they have already, it no longer ends them all
+//!     and starts new ones: that waited 2 s for one long job.
+//!   - Streamline (DLSS), 2 s of checking its files, starts on a thread beside
+//!     the reading of the packages. Should that fail, it starts as before.
 //! * `skip`: started with `-url=<anything>`, the game shows its loading screen
 //!   where it would open the menu, once. Drive then joins a server from there
 //!   and the menu is never seen. (`-url` does nothing else but skip the intro;
 //!   it is one of the few options a release build lets through.) Without the
 //!   option nothing changes.
 //!
-//! ⚠ The new code goes into a run of int3 padding of .text; it calls nothing
-//! that throws.
+//! ⚠ The new code goes into runs of int3 padding of .text; nothing it calls
+//! throws through it. Every part finds its places patched or not, so that it
+//! can be taken out again; it must not need bytes that another part changes.
 
 use std::path::{Path, PathBuf};
 
@@ -52,6 +64,9 @@ struct Image {
     len: usize,
     sections: [(u64, u64, usize, usize); 24],
     count: usize,
+    /// the zeroes from .data's end to the end of its last page: writable, and
+    /// nobody's
+    spare: (u64, u64),
 }
 
 impl Image {
@@ -72,7 +87,11 @@ impl Image {
         }
         let t = (0..count).find(|i| d.get(first + 40 * i..first + 40 * i + 6) == Some(b".text\0"))?;
         let (va, _, raw, len) = sections[t];
-        (raw + len <= d.len()).then_some(Image { base, va, raw, len, sections, count })
+        let spare = (0..count).find(|i| d.get(first + 40 * i..first + 40 * i + 6) == Some(b".data\0"))
+            .map(|i| sections[i])
+            .filter(|s| s.1 >= s.3 as u64) // (the file holds only its beginning)
+            .map_or((0, 0), |s| (base + ((s.0 + s.1 + 15) & !15), base + ((s.0 + s.1 + 0xfff) & !0xfff)));
+        (raw + len <= d.len()).then_some(Image { base, va, raw, len, sections, count, spare })
     }
     /// file offset -> address, for .text
     fn at(&self, off: usize) -> u64 {
@@ -95,6 +114,35 @@ impl Image {
             _ => t,
         }
     }
+    /// Where the game's pointer to a function of Windows stands.
+    fn import(&self, d: &[u8], name: &str) -> Result<u64, String> {
+        let bad = || format!("the game does not use {name}");
+        let u32_ = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as u64);
+        let at = |rva: u64| self.off(self.base + rva);
+        let pe = u32_(0x3c).ok_or_else(bad)? as usize;
+        let mut dll = at(u32_(pe + 24 + 112 + 8).ok_or_else(bad)?).ok_or_else(bad)?;
+        // each dll: names, .., .., its own name, pointers
+        while let (Some(names), Some(1..), Some(slots)) = (u32_(dll), u32_(dll + 12), u32_(dll + 16)) {
+            let names = at(names).ok_or_else(bad)?;
+            for k in 0.. {
+                let e = d.get(names + 8 * k..names + 8 * k + 8).ok_or_else(bad)?;
+                let e = u64::from_le_bytes(e.try_into().unwrap());
+                if e == 0 {
+                    break;
+                }
+                if e >> 63 == 0 && self.text(d, self.base + e + 2) == name.as_bytes() {
+                    return Ok(self.base + slots + 8 * k as u64);
+                }
+            }
+            dll += 20;
+        }
+        Err(bad())
+    }
+    /// Does the code there begin like this?
+    fn starts(&self, d: &[u8], va: u64, s: &str) -> bool {
+        let p = shape(s);
+        self.off(va).and_then(|o| d.get(o..o + p.len())).is_some_and(|b| fits(&p, b))
+    }
     fn text<'a>(&self, d: &'a [u8], va: u64) -> &'a [u8] {
         let Some(o) = self.off(va) else { return b"" };
         let t = &d[o..(o + 40).min(d.len())];
@@ -111,34 +159,46 @@ fn shape(s: &str) -> Vec<Option<u8>> {
     }).collect()
 }
 
-/// The one place in .text with this shape; none or several is an error.
-fn only(d: &[u8], im: &Image, s: &str, what: &str) -> Result<usize, String> {
+fn fits(p: &[Option<u8>], b: &[u8]) -> bool {
+    b.len() >= p.len() && p.iter().zip(b).all(|(w, b)| w.map_or(true, |w| w == *b))
+}
+
+/// Every place in .text with this shape.
+fn every(d: &[u8], im: &Image, s: &str) -> Vec<usize> {
     let p = shape(s);
     let head: Vec<u8> = p.iter().map_while(|b| *b).collect();
     let t = &d[im.raw..im.raw + im.len];
-    let mut hit = None;
-    let mut from = 0;
+    let (mut hits, mut from) = (Vec::new(), 0);
     while let Some(i) = memchr::memmem::find(&t[from..], &head).map(|i| i + from) {
         from = i + 1;
-        if i + p.len() <= t.len() && p.iter().zip(&t[i..]).all(|(w, b)| w.map_or(true, |w| w == *b)) {
-            if hit.is_some() {
-                return Err(format!("{what}: found more than once"));
-            }
-            hit = Some(i);
+        if fits(&p, &t[i..]) {
+            hits.push(im.raw + i);
         }
     }
-    hit.map(|i| im.raw + i).ok_or_else(|| format!("{what}: not found"))
+    hits
+}
+
+/// The one place in .text with this shape; none or several is an error.
+fn only(d: &[u8], im: &Image, s: &str, what: &str) -> Result<usize, String> {
+    match every(d, im, s)[..] {
+        [one] => Ok(one),
+        [] => Err(format!("{what}: not found")),
+        _ => Err(format!("{what}: found more than once")),
+    }
 }
 
 /// Code being put together for a fixed address.
 struct Code {
     at: u64,
     b: Vec<u8>,
+    labels: Vec<(&'static str, usize)>,
+    /// rel32s that wait for their label
+    open: Vec<(&'static str, usize)>,
 }
 
 impl Code {
     fn new(at: u64) -> Code {
-        Code { at, b: Vec::new() }
+        Code { at, b: Vec::new(), labels: Vec::new(), open: Vec::new() }
     }
     fn put(&mut self, b: &[u8]) -> &mut Self {
         self.b.extend_from_slice(b);
@@ -149,6 +209,39 @@ impl Code {
         self.put(op);
         let r = to as i64 - (self.at + self.b.len() as u64 + 4) as i64;
         self.put(&(r as i32).to_le_bytes())
+    }
+    /// Instructions as hex: "48 8b d9".
+    fn hex(&mut self, s: &str) -> &mut Self {
+        self.b.extend(shape(s).into_iter().flatten());
+        self
+    }
+    /// `op` and a rel32 to an address.
+    fn go(&mut self, op: &str, to: u64) -> &mut Self {
+        self.hex(op).rel(&[], to)
+    }
+    /// `op` and a rel32 to a label of this code.
+    fn to(&mut self, op: &str, label: &'static str) -> &mut Self {
+        self.hex(op);
+        self.open.push((label, self.b.len()));
+        self.put(&[0; 4])
+    }
+    fn label(&mut self, name: &'static str) -> &mut Self {
+        self.labels.push((name, self.b.len()));
+        self
+    }
+    fn addr(&self, label: &str) -> u64 {
+        self.at + self.labels.iter().find(|l| l.0 == label).expect("a label").1 as u64
+    }
+    fn finish(mut self) -> Code {
+        for (l, o) in std::mem::take(&mut self.open) {
+            let r = self.addr(l) as i64 - (self.at + o as u64 + 4) as i64;
+            self.b[o..o + 4].copy_from_slice(&(r as i32).to_le_bytes());
+        }
+        self
+    }
+    /// ... and its place in the padding.
+    fn site(&self, im: &Image) -> Result<Site, String> {
+        Ok(Site { off: im.off(self.at).ok_or("bad cave")?, old: vec![0xcc; self.b.len()], new: self.b.clone() })
     }
 }
 
@@ -167,12 +260,38 @@ fn jump(im: &Image, off: usize, to: u64, len: usize) -> Vec<u8> {
     c.b
 }
 
+/// `call to` at `off`.
+fn call(im: &Image, off: usize, to: u64) -> Vec<u8> {
+    let mut c = Code::new(im.at(off));
+    c.rel(&[0xe8], to);
+    c.b
+}
+
+/// The new code of a part: where it is already (`have`), or in free padding.
+fn place(d: &[u8], im: &Image, have: Option<u64>, write: impl Fn(&mut Code)) -> Result<Code, String> {
+    let made = |at| {
+        let mut c = Code::new(at);
+        write(&mut c);
+        c.finish()
+    };
+    let at = match have {
+        Some(c) => c,
+        None => padding(d, im, made(im.base).b.len())?,
+    };
+    Ok(made(at))
+}
+
 /// Free padding for `n` bytes, 16-aligned, or where the site at `off` jumps
 /// already (`off` patched before).
 fn cave(d: &[u8], im: &Image, off: usize, n: usize) -> Result<u64, String> {
-    if d[off] == 0xe9 {
-        return Ok(im.rel(d, off + 1));
-    }
+    jumps(d, im, off).map_or_else(|| padding(d, im, n), Ok)
+}
+
+fn jumps(d: &[u8], im: &Image, off: usize) -> Option<u64> {
+    (d[off] == 0xe9).then(|| im.rel(d, off + 1))
+}
+
+fn padding(d: &[u8], im: &Image, n: usize) -> Result<u64, String> {
     let t = &d[im.raw..im.raw + im.len];
     let mut i = 0;
     while let Some(j) = memchr::memmem::find(&t[i..], &[0xcc; 64]).map(|j| i + j) {
@@ -331,13 +450,189 @@ fn tables(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
     ])
 }
 
+/// The pipelines (shaders) of the last session: their list goes to threads of
+/// their own instead of the loading threads' queue, which the start waits for.
+fn pipelines(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    // the loop over the list, r14..r13; r15 = the renderer, +218c: how many are
+    // still to do. It is entered with rax = that count.
+    let s = only(d, im, "49 8d 8f 8c 21 00 00 e8 ?4 ?? ?? ?? ?? ?? ?? ?? 48 8d 4d ?? e8 ?4 88 44 24 30 48 8d 4c 24 50 48 89 4d e8 4c 8d 0d ?4 4c 8d 05 ?4 49 8b 16 f0 ff 03", "the pipeline loop")?;
+    let (enter, job) = (s + 12, im.call(d, s + 44));
+    let e = only(d, im, "49 83 c6 08 4d 3b f5 74 ?? 48 8b 5d a0 0f b6 44 24 30 33 ff e9 ?4", "the end of the pipeline loop")?;
+    let after = (im.at(e + 9) as i64 + d[e + 8] as i8 as i64) as u64;
+    if !(s..s + 0x400).contains(&e) || !im.starts(d, after, "4c 8b 74 24 70") {
+        return Err("the pipeline loop: another end".into());
+    }
+    if d[s - 0x69..s - 0x66] != [0x48, 0x8d, 0x05] || im.text(d, im.rel(d, s - 0x66)) != b"PSO Cache: preloading {} pipelines ({})" {
+        return Err("the pipeline loop: another message".into());
+    }
+    if !im.starts(d, job, "48") && !im.starts(d, job, "40") {
+        return Err("the pipeline loop: its job is not a function".into());
+    }
+    let n = only(d, im, "48 89 7c 24 60 b9 40 00 00 00 e8 ?4 48 8b d8 48 89 44 24 50 48 89 44 24 58 48 8d 78 40", "the pipeline loop's memory")?;
+    if !(s..e).contains(&n) {
+        return Err("the pipeline loop's memory: elsewhere".into());
+    }
+    let new = im.call(d, n + 11);
+    let (thread, prio, me) = (im.import(d, "_beginthreadex")?, im.import(d, "SetThreadPriority")?, im.import(d, "GetCurrentThread")?);
+    let k = place(d, im, jumps(d, im, enter), |k| {
+        k.hex("49 8b f5 49 2b f6 48 c1 ee 03"); // rsi = how many
+        k.hex("f0 01 30"); // lock add [rax], esi: so many to do
+        // rbx = new { renderer, u32 how many, u32 next, the list }
+        k.hex("48 8d 0c f5 10 00 00 00").go("e8", new);
+        k.hex("48 8b d8 4c 89 38 89 70 08 c7 40 0c 00 00 00 00 33 c9");
+        k.label("copy").hex("49 8b 14 ce 48 89 54 cb 10 48 ff c1 48 3b ce").to("0f 82", "copy");
+        // esi = half the processors (PEB+b8), 2 to 16
+        k.hex("65 48 8b 04 25 60 00 00 00 8b b0 b8 00 00 00 d1 ee");
+        k.hex("83 fe 02 7d 05 be 02 00 00 00 83 fe 10 7e 05 be 10 00 00 00");
+        // so many times _beginthreadex(0, 0, thread, rbx, 0, 0); edi = started
+        k.hex("33 ff 48 83 ec 30");
+        k.label("start").hex("33 c9 33 d2").to("4c 8d 05", "thread").hex("4c 8b cb 48 89 54 24 20 48 89 54 24 28");
+        k.go("ff 15", thread).hex("48 85 c0 74 02 ff c7 ff ce").to("0f 85", "start").hex("48 83 c4 30");
+        // not even one: build them here
+        k.hex("85 ff").go("0f 85", after).hex("48 8b cb").to("e8", "thread").go("e9", after);
+
+        // rcx = the block. SetThreadPriority(GetCurrentThread(), below normal)
+        k.label("thread").hex("53 48 83 ec 20 48 8b d9").go("ff 15", me);
+        k.hex("48 8b c8 ba ff ff ff ff").go("ff 15", prio);
+        // eax = next++; past the last: done; job(renderer, list[eax])
+        k.label("more").hex("b8 01 00 00 00 f0 0f c1 43 0c 3b 43 08").to("0f 83", "done");
+        k.hex("48 8b 54 c3 10 48 8b 0b").go("e8", job).to("e9", "more");
+        k.label("done").hex("33 c0 48 83 c4 20 5b c3");
+    })?;
+    Ok(vec![
+        // mov rbx, rax; mov [rbp-60], rax
+        Site { off: enter, old: vec![0x48, 0x8b, 0xd8, 0x48, 0x89, 0x45, 0xa0], new: jump(im, enter, k.at, 7) },
+        k.site(im)?,
+    ])
+}
+
+/// The boot: (r14 = rdx, rsi = the app), the crash guard, then the file system,
+/// made with the app's list of cores for loading; then content.kspkg.
+fn boot(d: &[u8], im: &Image) -> Result<usize, String> {
+    let f = only(d, im, "4c 8b f2 48 8b f1 48 8b d1 48 8d 4d 80 e8 ?4 90 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? e8 ?4 90 45 33 c0 48 8d 15 ?4", "the boot")?;
+    if im.text(d, im.rel(d, f + 42)) != b"content.kspkg" {
+        return Err("the boot: another package".into());
+    }
+    Ok(f)
+}
+
+/// More loading threads until the first load has ended.
+fn threads(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    let f = boot(d, im)?;
+    let (enter, make) = (f + 19, im.rel(d, f + 31));
+    // where the file system goes, [rbp+x]: the reading of content.kspkg next
+    // to it names it too
+    let l = only(d, im, "48 8d 55 28 48 8d 8d ?4 e8 ?4 90 48 8d 4d 28 e8 ?4 48 8d 45 28", "the first package")?;
+    if !(f..f + 0xc0).contains(&l) {
+        return Err("the first package: elsewhere".into());
+    }
+    let fs = &d[l + 7..l + 11];
+    // "set the threads" of a pool: end them all, start others
+    let old = "48 8b 81 50 01 00 00 48 2b 81 48 01 00 00 48 8b 53 08 48 2b 13 48 03 d2 48 3b c2 0f 85";
+    let mut sets = Vec::new();
+    for v in every(d, im, "48 89 5c 24 08 57 48 83 ec 20 48 8b da 48 8b f9 e8 ?4 48 8b d3 48 8b cf 48 8b 5c 24 30 48 83 c4 20 5f e9") {
+        let mut end = im.rel(d, v + 17);
+        if im.starts(d, end, old) {
+            end = im.rel(d, im.off(end).ok_or("bad cave")? + 29);
+        }
+        // (the function that ends them, behind its thunk, goes through the
+        // pool's list of threads, +148..+150)
+        let Some(o) = im.off(end) else { continue };
+        let at = if d[o] == 0xe9 { im.off(im.rel(d, o + 1)) } else { Some(o) };
+        let Some(b) = at.and_then(|o| d.get(o..o + 0x100)) else { continue };
+        if memchr::memmem::find(b, b"\x48\x8b\x9f\x48\x01\0\0\x48\x8b\xb7\x50\x01\0\0").is_some() {
+            sets.push((v + 16, end));
+        }
+    }
+    let [(set, end)] = sets[..] else { return Err(format!("the pool's threads: found {} times", sets.len())) };
+    let k = place(d, im, jumps(d, im, enter), |k| {
+        // a list of cores (8 bytes each, at most 60) on the stack, r8..r9
+        k.hex("48 81 ec 40 02 00 00 4c 8d 44 24 40 4d 8b c8");
+        // the loading ones, app+78..+80
+        k.hex("48 8b 46 78 4c 8b 96 80 00 00 00");
+        k.label("loading").hex("49 3b c2").to("0f 83", "render");
+        k.hex("4c 8b 18 4d 89 19 48 83 c0 08 49 83 c1 08");
+        k.hex("48 8d 94 24 00 02 00 00 4c 3b ca").to("0f 82", "loading");
+        // the render ones but the first, app+48..+50
+        k.label("render").hex("48 8b 46 48 4c 8b 56 50 48 83 c0 08");
+        k.label("next").hex("49 3b c2").to("0f 83", "all").hex("48 8d 94 24 20 02 00 00 4c 3b ca").to("0f 83", "all");
+        k.hex("4c 8b 18 4d 89 19 48 83 c0 08 49 83 c1 08").to("e9", "next");
+        // make the file system with { begin, end, end }
+        k.label("all").hex("4c 89 44 24 20 4c 89 4c 24 28 4c 89 4c 24 30 48 8d 54 24 20 48 8d 8d").put(fs);
+        k.go("e8", make).hex("48 81 c4 40 02 00 00").go("e9", im.at(f + 35));
+
+        // rcx = the pool, rbx = the new list. As many threads (16 bytes each)
+        // as cores (8)? Then leave the caller too: nothing to do.
+        k.label("set").hex(old.trim_end_matches(" 0f 85")).go("0f 85", end);
+        k.hex("48 83 c4 08 48 8b 5c 24 30 48 83 c4 20 5f c3");
+    })?;
+    // lea rdx, [rsi+78]; lea rcx, [rbp+x]
+    let was = [&[0x48, 0x8d, 0x56, 0x78, 0x48, 0x8d, 0x8d], fs].concat();
+    Ok(vec![
+        Site { off: enter, old: was, new: jump(im, enter, k.at, 11) },
+        Site { off: set, old: call(im, set, end), new: call(im, set, k.addr("set")) },
+        k.site(im)?,
+    ])
+}
+
+/// Streamline's start beside the reading of the packages.
+fn early(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    // inside its start: the flags, the features (DLSS, Reflex, PCL, ..), the id
+    let a = only(d, im, "48 c7 45 c8 85 00 00 00 48 8d 05 ?4 48 89 45 d0 c7 45 d8 ?? 00 00 00 48 c7 45 dc 99 db 26 06", "the Streamline start")?;
+    // the boot calls the crash guard; the window, being made, starts Streamline
+    let guard = boot(d, im)? + 13;
+    let window = only(d, im, "48 89 35 ?4 b2 01 48 8b ce e8 ?4 33 c9 ff 15 ?4", "the call of the Streamline start")? + 12;
+    let (mut crash, mut start, mut have) = (im.rel(d, guard + 1), im.rel(d, window + 1), None);
+    let mine = "48 83 ec 38 e8 ?4 48 89 44 24 30 33 c0 33 c9 33 d2 4c 8d 05";
+    if im.starts(d, crash, mine) {
+        let o = im.off(crash).ok_or("bad cave")?;
+        let t = im.off(im.rel(d, o + shape(mine).len())).filter(|t| t + 26 <= d.len()).ok_or("bad cave")?;
+        have = Some(crash);
+        (crash, start) = (im.rel(d, o + 5), im.rel(d, t + 22));
+    }
+    let real = im.off(start).map(|o| if d[o] == 0xe9 { im.rel(d, o + 1) } else { start }).unwrap_or(0);
+    if !(real..real + 0x1800).contains(&im.at(a)) {
+        return Err("the Streamline start: not that one".into());
+    }
+    let (thread, wait, close) = (im.import(d, "_beginthreadex")?, im.import(d, "WaitForSingleObject")?, im.import(d, "CloseHandle")?);
+    // a stand-in for the window, of which the start uses [0] = started, +10 =
+    // the error (a string), +90 = the dll; and the thread
+    let (stand, handle) = (im.spare.0, im.spare.0 + 0x100);
+    if handle + 8 > im.spare.1 {
+        return Err("no room for data".into());
+    }
+    let k = place(d, im, have, |k| {
+        // instead of the crash guard: that, then _beginthreadex(0, 0, thread, 0, 0, 0)
+        k.hex("48 83 ec 38").go("e8", crash).hex("48 89 44 24 30 33 c0 33 c9 33 d2").to("4c 8d 05", "thread");
+        k.hex("45 33 c9 48 89 44 24 20 48 89 44 24 28").go("ff 15", thread).go("48 89 05", handle);
+        k.hex("48 8b 44 24 30 48 83 c4 38 c3");
+
+        // start(stand-in, 1); an empty string has room for 15
+        k.label("thread").hex("48 83 ec 28").go("48 8d 0d", stand).hex("48 c7 41 28 0f 00 00 00 b2 01").go("e8", start);
+        k.hex("33 c0 48 83 c4 28 c3");
+
+        // instead of start(window, 1): wait for the thread, once
+        k.label("take").hex("53 48 83 ec 20 48 8b d9").go("48 8b 0d", handle).hex("48 85 c9").to("0f 84", "self");
+        k.hex("ba ff ff ff ff").go("ff 15", wait).go("48 8b 0d", handle).go("ff 15", close).hex("33 c0").go("48 89 05", handle);
+        // started: into the window with it. Not: start it here, as ever
+        k.go("48 8d 05", stand).hex("80 38 00").to("0f 84", "self");
+        k.hex("c6 03 01 48 8b 80 90 00 00 00 48 89 83 90 00 00 00 33 c0 b0 01 48 83 c4 20 5b c3");
+        k.label("self").hex("b2 01 48 8b cb").go("e8", start).hex("48 83 c4 20 5b c3");
+    })?;
+    Ok(vec![
+        Site { off: guard, old: call(im, guard, crash), new: call(im, guard, k.at) },
+        Site { off: window, old: call(im, window, start), new: call(im, window, k.addr("take")) },
+        k.site(im)?,
+    ])
+}
+
 type Part = fn(&[u8], &Image) -> Result<Vec<Site>, String>;
 
 /// What a mod is made of. A part that this version of the game cannot take is
 /// left out; the others still help.
 fn parts(m: Mod) -> &'static [Part] {
     match m {
-        Mod::Fast => &[fast, tables],
+        Mod::Fast => &[fast, tables, pipelines, threads, early],
         Mod::Skip => &[skip],
     }
 }
@@ -354,6 +649,13 @@ fn applied(d: &[u8], s: &[Site]) -> Result<bool, String> {
     }
 }
 
+fn write(d: &mut [u8], s: &[Site], on: bool) {
+    for x in s {
+        let b = if on { &x.new } else { &x.old };
+        d[x.off..x.off + b.len()].copy_from_slice(b);
+    }
+}
+
 /// The exe with the mod put in or taken out; None: it already is so.
 fn change(d: &[u8], m: Mod, on: bool) -> Result<Option<Vec<u8>>, String> {
     let im = Image::read(d).ok_or("not a 64-bit exe")?;
@@ -365,10 +667,7 @@ fn change(d: &[u8], m: Mod, on: bool) -> Result<Option<Vec<u8>>, String> {
             Ok((s, a)) => { works += 1; if a == on { continue } s }
             Err(e) => { why = e; continue }
         };
-        for x in &s {
-            let b = if on { &x.new } else { &x.old };
-            out[x.off..x.off + b.len()].copy_from_slice(b);
-        }
+        write(&mut out, &s, on);
     }
     if works == 0 {
         return Err(why);
@@ -402,7 +701,9 @@ pub fn state() -> Value {
             return v.clone();
         }
     }
-    let seen = backend::exe_facts("startmods", &exe, |d| json!({"fast": state_of(d, Mod::Fast), "skip": state_of(d, Mod::Skip)}));
+    // (what an ACECM with fewer parts saw does not count)
+    let what = format!("startmods {}", parts(Mod::Fast).len());
+    let seen = backend::exe_facts(&what, &exe, |d| json!({"fast": state_of(d, Mod::Fast), "skip": state_of(d, Mod::Skip)}));
     let Ok(v) = seen else { return json!({"error": "cannot read the game exe"}) };
     if let Some(k) = key {
         *STATE.lock().unwrap() = Some((k, v.clone()));
@@ -486,8 +787,9 @@ mod tests {
     use super::*;
 
     /// ACECM_TEST_EXE=<an unmodified AssettoCorsaEVO.exe>: in, out, and the
-    /// same bytes again. ACECM_TEST_EXE_DONE=<that exe with both mods>: seen
-    /// as applied.
+    /// same bytes again. ACECM_TEST_OUT=<where to write it with everything
+    /// in>, to try it in the game. ACECM_TEST_EXE_DONE=<that exe with the sort
+    /// and the skip as they were at first>: seen, and the rest goes in.
     #[test]
     fn mods_go_in_and_out() {
         if let Ok(p) = std::env::var("ACECM_TEST_EXE") {
@@ -497,6 +799,9 @@ mod tests {
                 assert!(change(&now, m, false).unwrap().is_none(), "{m:?} is in already");
                 now = change(&now, m, true).unwrap().unwrap();
                 assert!(change(&now, m, true).unwrap().is_none(), "{m:?} not seen as in");
+            }
+            if let Ok(p) = std::env::var("ACECM_TEST_OUT") {
+                std::fs::write(p, &now).unwrap();
             }
             for m in [Mod::Fast, Mod::Skip] {
                 now = change(&now, m, false).unwrap().unwrap();
@@ -509,15 +814,80 @@ mod tests {
             // made before there was a second part: that one goes in, the first is seen
             let more = change(&d, Mod::Fast, true).unwrap().unwrap();
             assert!(state_of(&more, Mod::Fast)["applied"] == true && state_of(&d, Mod::Fast)["applied"] == false);
-            // ACECM_TEST_OUT=<where to write it>, to try it in the game
-            if let Ok(p) = std::env::var("ACECM_TEST_OUT") {
-                std::fs::write(p, &more).unwrap();
-            }
             let off = change(&change(&d, Mod::Skip, false).unwrap().unwrap(), Mod::Fast, false).unwrap().unwrap();
             if let Ok(p) = std::env::var("ACECM_TEST_EXE") {
                 assert!(off == std::fs::read(p).unwrap());
             }
         }
         assert!(change(b"MZ not an exe", Mod::Fast, true).is_err());
+    }
+
+    /// Every part alone, in many orders, from the exes that are out there.
+    /// (ACECM_TEST_EXE as above, more than one with ; between.)
+    #[test]
+    fn parts_go_in_and_out_in_any_order() {
+        const ALL: [(&str, Part); 6] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip)];
+        for p in std::env::var("ACECM_TEST_EXE").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
+            let d = std::fs::read(p).unwrap();
+            let im = Image::read(&d).unwrap();
+            let mut now = d.clone();
+            let flip = |now: &mut Vec<u8>, i: usize, on: bool, from: &str| {
+                let s = ALL[i].1(now, &im).unwrap_or_else(|e| panic!("{from}: {}: {e}", ALL[i].0));
+                assert_eq!(applied(now, &s), Ok(!on), "{from}: {}", ALL[i].0);
+                write(now, &s, on);
+                let s = ALL[i].1(now, &im).unwrap_or_else(|e| panic!("{from}: {} after: {e}", ALL[i].0));
+                assert_eq!(applied(now, &s), Ok(on), "{from}: {} after", ALL[i].0);
+            };
+            // no two parts change the same bytes, all in at once
+            for i in 0..6 {
+                flip(&mut now, i, true, "all");
+            }
+            let mut took: Vec<(usize, usize)> = ALL.iter().flat_map(|(_, p)| p(&now, &im).unwrap()).map(|s| (s.off, s.off + s.new.len())).collect();
+            took.sort();
+            assert!(took.windows(2).all(|w| w[0].1 <= w[1].0), "two parts at the same place");
+            now = d.clone();
+            // in one order, out in another
+            let orders = [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [3, 0, 4, 5, 2, 1], [4, 3, 5, 1, 0, 2], [2, 5, 1, 4, 3, 0], [1, 4, 0, 2, 5, 3]];
+            for (n, o) in orders.iter().enumerate() {
+                for i in *o {
+                    flip(&mut now, i, true, "in");
+                }
+                for i in orders[(n * 5 + 2) % 6] {
+                    flip(&mut now, i, false, "out");
+                }
+                assert!(now == d, "order {n}: not the original again");
+            }
+            // some in, one of them out and in again, in between the others
+            for i in [0, 3, 4] {
+                flip(&mut now, i, true, "mixed");
+            }
+            for (i, on) in [(3, false), (5, true), (3, true), (0, false), (2, true), (0, true), (4, false), (1, true), (4, true)] {
+                flip(&mut now, i, on, "mixed");
+            }
+            for i in 0..6 {
+                flip(&mut now, i, false, "mixed out");
+            }
+            assert!(now == d, "mixed: not the original again");
+            // what older ACECMs made: the switch puts in what is missing
+            for have in [&[0][..], &[0, 1], &[0, 5], &[5, 0], &[3]] {
+                for i in have {
+                    flip(&mut now, *i, true, "older");
+                }
+                now = change(&now, Mod::Fast, true).unwrap().unwrap();
+                assert!(ALL[..5].iter().all(|(_, p)| applied(&now, &p(&now, &im).unwrap()) == Ok(true)));
+                now = change(&now, Mod::Fast, false).unwrap().unwrap();
+                if have.contains(&5) {
+                    flip(&mut now, 5, false, "older");
+                }
+                assert!(now == d, "from {have:?}: not the original again");
+            }
+            // a part that does not fit stays out, and is not half in
+            let s = pipelines(&d, &im).unwrap();
+            now[s[0].off] = 0x49;
+            let bad = now.clone();
+            now = change(&now, Mod::Fast, true).unwrap().unwrap();
+            assert!(pipelines(&now, &im).and_then(|s| applied(&now, &s)).is_err());
+            assert!(change(&now, Mod::Fast, false).unwrap().unwrap() == bad);
+        }
     }
 }
