@@ -188,8 +188,72 @@ pub fn open(body: &Value) -> Value {
     if let Some(c) = converter().filter(|_| able().1) {
         env.push(("EVOVIEW_MAP_BUILDER".to_string(), c.to_string_lossy().into_owned()));
     }
+    env.push(("EVOVIEW_MAP_OUT".to_string(), out_dir().to_string_lossy().into_owned()));
+    env.push(("EVOVIEW_ACECM".to_string(), format!("http://127.0.0.1:{}/api/maps/editor/{}", crate::paths::listen().port, key())));
     crate::evodrive::spawn(&exe, vec![pkg.to_string_lossy().into_owned(), "--edit".into(), dir.to_string_lossy().into_owned()], env,
                            format!("track editor: {}", h["name"].as_str().unwrap_or("")), vec![], body["replace"] == true)
+}
+
+/// What an editor started by this ACECM shows to be let in.
+fn key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut b = [0u8; 16];
+        let _ = getrandom::fill(&mut b);
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    })
+}
+
+/// The editor asks (evoview docs/TRACK_EDITOR.md): `what` is "<key>/built" or
+/// "<key>/drive". The answer has `ok` and `message`, words for the map maker.
+pub fn from_editor(what: &str, body: &Value) -> Value {
+    let no = |e: String| json!({"ok": false, "message": e, "error": e});
+    let Some((k, what)) = what.split_once('/') else { return no("not a request of the editor".into()) };
+    if k != key() {
+        return no("ACECM has been started again since: open the map from ACECM once more".into());
+    }
+    let id = body["id"].as_str().unwrap_or("").to_string();
+    if !valid_id("tracks", &id) || crate::convert::is_stock("tracks", &id) {
+        return no(format!("the map's id \"{id}\" cannot be used"));
+    }
+    match what {
+        "built" => {
+            let dir = PathBuf::from(body["dir"].as_str().unwrap_or(""));
+            let Some(conv) = converter() else { return no("this version of ACECM cannot build maps yet".into()) };
+            if JOB.lock().unwrap().state == "running" {
+                return no("ACECM is busy with another build - try again when it is done".into());
+            }
+            let c = check(&conv, &["check-track".into(), dir.to_string_lossy().into_owned(), game_content().to_string_lossy().into_owned()]);
+            if c["ok"] != true {
+                logs::warn(format!("map editor: {id} failed the check: {c}"));
+                return no("the built map failed ACECM's check and was not put in the game (see Diagnostics)".into());
+            }
+            let open = procs::game_running();
+            match install_built(&dir, &id, &[]) {
+                Err(e) => no(e),
+                Ok(_) => {
+                    logs::info(format!("map editor: {id} is in the game (built in the editor)"));
+                    let m = if !open { "it is in the game's list of tracks" }
+                        else if crate::liveadd::pending() { "the game is open: it gets the map when you are in the garage" }
+                        else { "the game is open: it reads the new version the next time you load the map" };
+                    json!({"ok": true, "message": m, "game": open})
+                }
+            }
+        }
+        "drive" => {
+            let Some(name) = crate::converttrack::decl_of(&id).and_then(|d| d["display_name"].as_str().map(String::from)) else {
+                return no("the map is not in the game yet - build it first".into());
+            };
+            let open = procs::game_running();
+            let r = crate::drive::start(&json!({"via": "sp", "custom_track": name, "game_mode": "PRACTICE"}));
+            if r["ok"] != true {
+                let e = r["error"].as_str().unwrap_or("could not start");
+                return no(if e == "pick a car first" { "choose a car in ACECM first (Play)".into() } else { e.into() });
+            }
+            json!({"ok": true, "message": if open { "the game goes there now" } else { "the game is starting, about half a minute" }, "game": open})
+        }
+        _ => no("this ACECM does not know that request".into()),
+    }
 }
 
 /// POST /api/maps/build {folder, install}: a job of the converter's kind
@@ -294,6 +358,17 @@ mod tests {
             assert!(valid_id("tracks", &i), "{n}: {i}");
         }
         assert!(new_id("a very long name for a map").len() <= 16);
+    }
+
+    #[test]
+    fn only_our_editor_is_heard() {
+        let b = json!({"id": "my_map", "dir": "C:\\nowhere"});
+        assert!(from_editor("built", &b)["ok"] == false);
+        assert!(from_editor("0123/built", &b)["message"].as_str().unwrap().contains("open the map from ACECM"));
+        let k = key();
+        assert!(k.len() == 32 && k == key());
+        assert!(from_editor(&format!("{k}/drive"), &json!({"id": "imola"}))["ok"] == false);
+        assert!(from_editor(&format!("{k}/other"), &b)["ok"] == false);
     }
 
     #[test]

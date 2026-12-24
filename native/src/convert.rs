@@ -200,6 +200,15 @@ const BASE: u64 = 900 << 20;
 /// left free for the game, the browser and everything else
 const MARGIN: u64 = 2 << 30;
 
+/// The worker threads for a build of the track editor. It takes 0.9 GB with 4
+/// threads and with 12 (measured), so memory does not limit them: with the game
+/// open it had one, and took 141 s for 21.
+fn map_threads() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    let asked = n(&settings(), "threads") as usize;
+    if asked == 0 { (cores / 2).max(1) } else { asked.min(cores) }
+}
+
 /// The worker threads to give the converter now, and why.
 pub fn threads() -> (usize, String) {
     let st = settings();
@@ -238,7 +247,7 @@ pub(crate) fn command(conv: &Path, args: &[String]) -> Command {
     let gen = generated_dir();
     cmd.env("ACECONV_DONOR_DIR", gen.join("donor"));
     cmd.env("ACECONV_FMOD_DIR", gen.join("fmod_template"));
-    let t = threads().0.to_string();
+    let t = if args.first().is_some_and(|a| a == "map") { map_threads() } else { threads().0 }.to_string();
     cmd.env("ACECONV_THREADS", &t);
     cmd.env("ACECONV_SHARE_THREADS", &t);
     #[cfg(windows)]
@@ -374,7 +383,7 @@ pub(crate) fn prepare_work(out: &Path, need: u64) -> Result<(), String> {
 pub(crate) fn run_converter(conv: &Path, args: &[String], cwd: &Path) -> Option<(i32, f64, bool)> {
     let t0 = Instant::now();
     sweep_work(cwd);
-    let (t, why) = threads();
+    let (t, why) = if args.first().is_some_and(|a| a == "map") { (map_threads(), "a map needs about 1 GB of memory".to_string()) } else { threads() };
     JOB.lock().unwrap().lines.push(format!("ACECM: converter {} with {t} thread(s) - {why}", if CONVERTER_REV.is_empty() { "(local build)" } else { CONVERTER_REV }));
     let mut cmd = command(conv, args);
     cmd.current_dir(cwd);

@@ -416,6 +416,20 @@ fn check_session(ev: &Value, mode: &str) -> Result<(), String> {
     }
 }
 
+/// Ask the page again while it is still loading: what it was told then was
+/// lost, and the session started with the last track.
+fn when_ready(ask: impl Fn() -> Result<Value, String>) -> Result<Result<Value, String>, Cancelled> {
+    let t = Instant::now();
+    loop {
+        let r = ask();
+        let loading = r.as_ref().map_or(true, |v| val_str(v).starts_with("no-GAMEMODESELECTION"));
+        if !loading || t.elapsed() > Duration::from_secs(12) || !game_running() {
+            return Ok(r);
+        }
+        sleep(0.4)?;
+    }
+}
+
 /// `now` is "Name/Layout" of the game's page.
 fn same_track(want: &str, now: &str) -> bool {
     let name = now.rsplit_once('/').map_or(now, |x| x.0);
@@ -1623,6 +1637,15 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
 }
 
 fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
+    // (before a running game is touched)
+    let no = match event(pick) {
+        None => Some(no_such_track(pick)),
+        Some(ev) => check_session(&ev, &mode_name(pick)).err(),
+    };
+    if let Some(e) = no {
+        set(json!({"phase": "failed", "fault": e}));
+        return Ok(());
+    }
     stop_leftover_server();
     let kept = keep_or_close()?;
     set(json!({"phase": "writing", "hint": "writing the single-player session", "fault": "", "join": null, "wrote": null}));
@@ -1913,7 +1936,8 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
     let mut told = pick.clone();
     told.insert("time_mult".into(), json!(time_mult(pick)));
     told.insert("race_seconds".into(), json!(if race_type(pick) == "TIME" { race_duration(pick) } else { 0 }));
-    match gameui::apply_conditions(&Value::Object(told), "CLEAR", 13, 0) {
+    let told = Value::Object(told);
+    match when_ready(|| gameui::apply_conditions(&told, "CLEAR", 13, 0))? {
         Ok(c) => logs::info(format!("drive conditions: {}", py_repr(&c))),
         Err(e) => return Ok(json!({"ok": false, "error": format!("could not set conditions: {e}")})),
     }
@@ -1942,7 +1966,8 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         let tname ={ let t = s_or(ev.get("track")); if t.is_empty() { "the track".into() } else { t } };
         set(json!({"phase": "selecting_track", "hint": format!("setting {tname}")}));
         let evn = { let n = s_or(ev.get("name")); if n.is_empty() { s_or(ev.get("event_name")) } else { n } };
-        match gameui::select_track(&s_or(ev.get("track")), &s_or(ev.get("layout")), &evn, int0(ev.get("length_m"))) {
+        let (name, layout, len) = (s_or(ev.get("track")), s_or(ev.get("layout")), int0(ev.get("length_m")));
+        match when_ready(|| gameui::select_track(&name, &layout, &evn, len))? {
             Ok(p) => logs::info(format!("drive set track: {}", py_repr(&p))),
             Err(e) => logs::warn(format!("drive set track failed: {e}")),
         }
@@ -2032,7 +2057,8 @@ pub fn start(body: &Value) -> Value {
     m.insert("server_tcp_port".into(), json!(body_int(body, "server_tcp_port", int0(prev.get("server_tcp_port")))));
     m.insert("server_udp_port".into(), json!(body_int(body, "server_udp_port", int0(prev.get("server_udp_port")))));
     m.insert("password".into(), if body.contains_key("password") { body["password"].clone() } else { json!(s_or(prev.get("password"))) });
-    m.insert("car".into(), json!(s_or(body.get("car")).trim()));
+    // (left out: the one driven last)
+    m.insert("car".into(), json!(if body.contains_key("car") { s_or(body.get("car")).trim().to_string() } else { s_or(prev.get("car")) }));
     m.insert("track_index".into(), json!(body_int(body, "track_index", prev_int(&prev, "track_index", 18))));
     let ct = if body.contains_key("custom_track") { s_of(body.get("custom_track")) } else { s_or(prev.get("custom_track")) };
     m.insert("custom_track".into(), json!(ct.trim()));

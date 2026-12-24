@@ -485,6 +485,14 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
     if req.method() == Method::GET && (path == "/api/thumb/car" || path == "/api/thumb/track" || path == "/api/convert/preview" || path == "/api/convert/track_preview") {
         return thumb(peer, req, &path, &query).await;
     }
+    // the track editor's own line: POST /api/maps/editor/<key>/built, /drive.
+    // Only this PC, and only with the key the editor was started with
+    if let (Some(rest), true, &Method::POST) = (path.strip_prefix("/api/maps/editor/"), auth::is_loopback(&peer), req.method()) {
+        let rest = rest.to_string();
+        let b = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap_or_default();
+        let body: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+        return Ok(json_resp(200, &blocking(move || crate::mapeditor::from_editor(&rest, &body)).await));
+    }
     if !ported(req.method(), &path) {
         return Err(req);
     }
