@@ -106,7 +106,7 @@ pub fn derive(cd: &Msg, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Derived {
     }
     d.final_drive = rf(&gb, 3).unwrap_or(4.0);
     d.shift_up_rpm = rf_at(&gb, &[13, 1]).unwrap_or(d.limiter * super::drivetrain::AUTO_UP_OF_LIMITER);
-    d.shift_down_rpm = rf_at(&gb, &[13, 5]).unwrap_or(d.limiter * super::drivetrain::AUTO_DOWN_OF_LIMITER);
+    d.shift_down_rpm = rf_at(&gb, &[13, 2]).unwrap_or(d.limiter * super::drivetrain::AUTO_DOWN_OF_LIMITER);
     d.traction = match cd.sub(3).and_then(|x| x.varint(2)).unwrap_or(0) { 1 => 1, 0 => 0, _ => 2 };
     d.efficiency = match d.traction { 1 => 0.88, 2 => 0.82, _ => 0.85 };
     // tyres (first compound of each axle)

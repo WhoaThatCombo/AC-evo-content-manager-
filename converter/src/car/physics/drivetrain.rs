@@ -64,6 +64,8 @@
 //!   only with [HEADER] VERSION > 2 (AC1). AC1's UPSHIFT_PROFILE=NONE (324
 //!   fleet cars) still gets the profile: Kunos gave the twins one in EVO
 //!   (mx5_na, countach, f40_lm, ae86; only the f2004 has none).
+//! - AUTO_SHIFTER DOWN has no field that is read: the game goes down 15 % of
+//!   UP below where an upshift lands, as in every stock car.
 //! - No [AUTO_SHIFTER]: AC1 takes ai.ini [GEARS] UP / DOWN / SLIP_THRESHOLD
 //!   / GAS_CUTOFF_TIME; so does ours, else the defaults below.
 //!
@@ -395,7 +397,12 @@ pub fn write(c: &mut Ctx) -> Result<()> {
         // it near AC1's DOWN (f40_lm 4000 = AC1 ferrari_f40 DOWN); the
         // donor's 3500 stood in every converted car
         i(a, 2, down.round() as i64);
-        i(a, 5, down.round() as i64);
+        // f5 `down_rpm_threshold` is no rpm to go down at but how far below
+        // the point where an upshift lands (AutoShifter's init and step: next
+        // ratio / this one x up - f5). No stock car sets it: the game then
+        // takes 15 % of `up`. AC1's DOWN stood here (3200 .. 13000), so an
+        // automatic hardly ever went down
+        a.remove(5);
         f(a, 3, shifter.2.unwrap_or(0.95));
         f(a, 4, shifter.3.unwrap_or(0.2));
         a.fields.sort_by_key(|x| x.num);
