@@ -2184,8 +2184,9 @@ pub fn options() -> Value {
 /// appended), with car ids interned into a pool.
 pub fn public_servers() -> Value {
     backend::lobby_prefetch_default();
-    let lst = backend::server_list();
-    let mut raw: Vec<Value> = lst.get("servers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut lst = backend::server_list();
+    // (taken, not copied: 1300 servers with their car lists are 3 MB)
+    let mut raw: Vec<Value> = match lst.get_mut("servers").map(Value::take) { Some(Value::Array(a)) => a, _ => vec![] };
     let mut by_addr: std::collections::HashMap<(String, i64), usize> = Default::default();
     for (i, s) in raw.iter().enumerate() {
         by_addr.insert((s_or(s.get("server_ip")), int0(s.get("server_tcp_port"))), i);

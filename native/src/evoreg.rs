@@ -104,7 +104,8 @@ fn get(base: &str) -> Result<Value, String> {
     serde_json::from_str(&t).map_err(|e| e.to_string())
 }
 
-fn kick() {
+/// Refresh behind the caller; one at a time.
+pub fn kick() {
     {
         let mut g = REFRESHING.lock().unwrap();
         if *g {
@@ -116,6 +117,12 @@ fn kick() {
         fetch(true, true);
         *REFRESHING.lock().unwrap() = false;
     });
+}
+
+/// The last directory seen, from disk (another run's), or nothing.
+fn saved() -> Vec<Value> {
+    std::fs::read(cache_path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|d| d.get("servers").and_then(|v| v.as_array()).cloned()).unwrap_or_default()
 }
 
 /// The directory, memory-cached for TTL and disk-cached across runs.
@@ -132,10 +139,19 @@ pub fn fetch(force: bool, block: bool) -> Value {
         if t - MEM.lock().unwrap().failed_at > FAIL_BACKOFF {
             kick();
         }
-        // with NOTHING yet, wait briefly for the refresh in flight
+        // with NOTHING yet, the last run's copy, else wait briefly for the
+        // refresh in flight. ⚠ Only while there IS one: with the directory
+        // down, every opening of the server list waited the full 2.5 s
+        if MEM.lock().unwrap().servers.is_empty() {
+            let old = saved();
+            let mut m = MEM.lock().unwrap();
+            if m.servers.is_empty() {
+                m.servers = old;
+            }
+        }
         let until = Instant::now() + Duration::from_secs_f64(COLD_WAIT);
-        while Instant::now() < until && MEM.lock().unwrap().servers.is_empty() {
-            std::thread::sleep(Duration::from_millis(100));
+        while Instant::now() < until && *REFRESHING.lock().unwrap() && MEM.lock().unwrap().servers.is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
         }
         let m = MEM.lock().unwrap();
         return json!({"ok": true, "servers": m.servers, "cached": true, "stale": true, "base": m.base});
@@ -152,6 +168,7 @@ pub fn fetch(force: bool, block: bool) -> Value {
             {
                 let mut m = MEM.lock().unwrap();
                 m.at = t;
+                m.failed_at = 0.0;
                 m.servers = servers.clone();
                 m.base = base.to_string();
             }
@@ -160,11 +177,11 @@ pub fn fetch(force: bool, block: bool) -> Value {
         }
         last = "registry said no".into();
     }
-    // offline: a stale directory still says which servers exist
-    if let Some(d) = std::fs::read(cache_path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
-        return json!({"ok": true, "servers": d.get("servers").cloned().unwrap_or(json!([])), "cached": true, "stale": true, "error": last});
-    }
     MEM.lock().unwrap().failed_at = now();
+    // offline: a stale directory still says which servers exist
+    if cache_path().is_file() {
+        return json!({"ok": true, "servers": saved(), "cached": true, "stale": true, "error": last});
+    }
     crate::logs::info(format!("server directory unavailable: {last}"));
     json!({"ok": false, "servers": [], "error": if last.is_empty() { "unavailable".to_string() } else { last }})
 }

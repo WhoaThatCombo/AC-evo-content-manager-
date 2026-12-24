@@ -162,7 +162,7 @@ pub fn run(port: u16) {
     }
     crate::updater::watch();
     // the third-party directory, so Drive's first open is not empty
-    std::thread::spawn(|| { let _ = crate::evoreg::fetch(true, true); });
+    crate::evoreg::kick();
     std::thread::spawn(|| {
         let _ = registry_backfill();
         // drop leftover "(hosted here)" rows, then publish what the saved
