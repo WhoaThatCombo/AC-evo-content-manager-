@@ -862,27 +862,41 @@ pub fn sound(p: &Project, b: &mut SceneBuilder, id: &str, bounds: ([f32; 2], [f3
     own_sounds(p, b, &format!("fmod_{id}_track"))
 }
 
-/// `sound` objects as Zone Sound entities (sphere).
+/// `sound` objects as Zone Sound entities (sphere), and what crowds are
+/// heard as where the editor did not say it (it spreads them out into
+/// `sound` objects with `of` when it saves a map).
 pub fn own_sounds(p: &Project, b: &mut SceneBuilder, container: &str) -> usize {
     let mut n = 0;
-    for o in p.of_kind("sound") {
-        let Some(ev) = o.s("event").filter(|e| e.starts_with("event:/")) else { continue };
-        let r = o.f("radius").unwrap_or(40.0).clamp(1.0, 5000.0);
-        let mut z = Msg::default();
-        z.set_str(6, o.s("bank").unwrap_or("content\\sfx\\environment.bank"));
-        z.set_str(7, ev);
-        z.set_f32(11, r);
-        let mut sc = Msg::default();
-        sc.set_f32(1, 0.7);
-        sc.set_f32(2, 0.7);
-        z.push(12, Val::Msg(sc));
-        z.set_f32(14, o.f("volume").unwrap_or(1.0).clamp(0.0, 4.0));
-        let mut e = Entity::new(&format!("sound_{}", o.id), "Zone Sound", 125, z);
-        e.position = o.pos;
+    let mut put = |id: &str, ev: &str, bank: &str, at: V3, r: f32, volume: f32, fade: bool| {
+        let r = r.clamp(1.0, 5000.0);
+        let mut e = Entity::new(&format!("sound_{id}"), "Zone Sound", 125, crate::track::audio::sphere(ev, bank, r, volume.clamp(0.0, 4.0), fade));
+        e.position = at;
         e.bounds = Some(([-r, -r], [r, r]));
         b.container(container, false);
         b.add(Some(container), e);
         n += 1;
+    };
+    for o in p.of_kind("sound") {
+        let Some(ev) = o.s("event").filter(|e| e.starts_with("event:/")) else { continue };
+        let bank = o.s("bank").unwrap_or(if ev.starts_with("event:/free_roam/") { "content\\sfx\\free_roam.bank" } else { "content\\sfx\\environment.bank" });
+        put(&o.id, ev, bank, o.pos, o.f("radius").unwrap_or(40.0), o.f("volume").unwrap_or(1.0), o.b("fade") == Some(true));
+    }
+    for o in p.of_kind("crowd") {
+        let l = o.points("points");
+        let told = p.of_kind("sound").any(|s| s.s("of") == Some(&o.id));
+        if l.len() < 3 || told || o.b("heard") == Some(false) {
+            continue;
+        }
+        let many = super::people::area(&l) / 100.0 * o.f("per_100m2").unwrap_or(12.0);
+        let (ev, r) = match many {
+            m if m >= 300.0 => ("crowd_wide", 150.0),
+            m if m >= 60.0 => ("crowd_mid", 125.0),
+            m if m >= 12.0 => ("crowd_narrow", 100.0),
+            _ => continue,
+        };
+        let (lo, hi) = l.iter().fold(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]), |a, q| ([0, 1, 2].map(|k| a.0[k].min(q[k])), [0, 1, 2].map(|k| a.1[k].max(q[k]))));
+        let at = v::add(v::lerp3(lo, hi, 0.5), [0.0, 1.5, 0.0]);
+        put(&format!("{}_heard", o.id), &format!("event:/environment/{ev}"), "content\\sfx\\environment.bank", at, (r + v::flat(lo, hi) * 0.5).round(), 1.0, true);
     }
     n
 }
@@ -1002,5 +1016,27 @@ mod tests {
         assert_eq!(place(&p).0.nation, "DEU");
         p.place.country = "Italy".into();
         assert_eq!(place(&p).0.nation, "ITA");
+    }
+
+    /// Sounds as stock writes them, and a crowd is heard unless the editor
+    /// said so already or it is told not to be.
+    #[test]
+    fn crowds_and_sounds_are_heard() {
+        let crowd = |id: &str, more: &str| format!(r#"{{"id":"{id}","kind":"crowd","pos":[0,0,0],"points":[[0,1,0],[40,1,0],[40,1,20],[0,1,20]],"per_100m2":10{more}}}"#);
+        let l = [crowd("a", ""), crowd("b", r#","heard":false"#), crowd("c", ""),
+            r#"{"id":"c_heard","kind":"sound","pos":[20,2,10],"event":"event:/environment/crowd_mid","bank":"content\\sfx\\environment.bank","radius":120,"fade":true,"of":"c"}"#.to_string(),
+            r#"{"id":"w","kind":"sound","pos":[1,2,3],"event":"event:/free_roam/forest","radius":750,"fade":true}"#.to_string(),
+            r#"{"id":"s","kind":"sound","pos":[1,2,3],"event":"event:/environment/swoosh","radius":15}"#.to_string()];
+        let p = Project { objects: l.iter().map(|x| serde_json::from_str(x).unwrap()).collect(), ..Default::default() };
+        let mut b = SceneBuilder::new("t");
+        assert_eq!(own_sounds(&p, &mut b, "fmod_t_track"), 4);
+        let z: std::collections::BTreeMap<String, Msg> = b.containers["fmod_t_track"].scene.entities.iter().map(|e| (e.1.name.clone(), e.1.actor.1.clone())).collect();
+        let a = &z["sound_a_heard"];
+        assert_eq!((a.str(7).as_deref(), a.varint(24), a.f32(11)), (Some("event:/environment/crowd_mid"), Some(1), Some(147.0)));
+        assert!(!z.contains_key("sound_b_heard"));
+        let w = &z["sound_w"];
+        assert_eq!((w.str(6).as_deref(), w.varint(24), w.varint(21)), (Some("content\\sfx\\free_roam.bank"), Some(1), Some(1)));
+        assert!(w.sub(15).is_some() && w.sub(30).is_some());
+        assert_eq!((z["sound_s"].varint(24), z["sound_s"].varint(22)), (None, Some(1)));
     }
 }

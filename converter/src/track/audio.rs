@@ -116,6 +116,31 @@ fn scale(x: f32, y: f32) -> Msg {
     s
 }
 
+/// A sound in a sphere round a place, field for field as stock writes the
+/// ones of crowds, towns, woods and cows (over 300 zones). `fade`: loud
+/// within 0.7 of the radius, gone at it; all of them have it but the whoosh
+/// and the track's air, which switch on at the edge.
+pub fn sphere(event: &str, bank: &str, radius: f32, volume: f32, fade: bool) -> Msg {
+    let mut z = Msg::default();
+    z.set_str(6, bank);
+    z.set_str(7, event);
+    z.set_f32(11, radius);
+    z.push(12, Val::Msg(scale(0.7, 0.7)));
+    z.set_f32(14, volume);
+    z.push(15, Val::Msg(polygon(10.0, 3.0)));
+    z.set_varint(21, 1);
+    if event.ends_with("/swoosh") {
+        // (heard from the car that goes through, once: 49 of 49)
+        z.set_varint(22, 1);
+        z.set_varint(23, 1);
+    }
+    if fade {
+        z.set_varint(24, 1);
+    }
+    z.push(30, Val::Msg(debug()));
+    z
+}
+
 /// Write `fmod_<id>_track` (loaded with the main scene); returns its stem.
 pub fn write(b: &mut SceneBuilder, id: &str, bounds: ([f32; 3], [f32; 3]), reverbs: &[Reverb], line: Option<&Line>) -> String {
     let c = format!("fmod_{id}_track");

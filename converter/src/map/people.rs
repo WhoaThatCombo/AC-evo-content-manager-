@@ -330,7 +330,7 @@ fn inside(points: &[[f32; 3]], x: f32, z: f32) -> bool {
     c
 }
 
-fn area(points: &[[f32; 3]]) -> f32 {
+pub fn area(points: &[[f32; 3]]) -> f32 {
     let n = points.len();
     (0..n).map(|i| { let (a, b) = (points[i], points[(i + 1) % n]); a[0] * b[2] - b[0] * a[2] }).sum::<f32>().abs() * 0.5
 }
