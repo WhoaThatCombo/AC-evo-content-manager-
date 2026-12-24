@@ -420,6 +420,12 @@ pub fn join_direct(ip: &str, tcp: u32, udp: u32, password: &str) -> Result<Strin
     Ok(ok_str(&r).unwrap_or_default())
 }
 
+/// The page remembers what it has sent, so that a join is sent once. A new
+/// Drive on the same page starts afresh (or it got the last one's answer).
+pub fn forget_joins() {
+    let _ = run("(function(){window.__acecmDirect=null;window.__acecmJoin='';window.__acecmElig={};return 1})()", &menu_page(), 2.0, 1, false);
+}
+
 pub fn refresh_server_list() -> Result<Value, String> {
     run(js::REFRESH_LIST, &menu_page(), 4.0, 1, false)
 }
@@ -636,7 +642,7 @@ pub fn wake() {
     if win::focus() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         win::nudge();
-        logs::info("the game's menu was asleep: woken");
+        crate::logs::info("the game's menu was asleep: woken");
     }
 }
 

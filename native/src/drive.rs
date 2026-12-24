@@ -956,6 +956,7 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
                 set(json!({"phase": "leaving_session", "hint": "putting the new car into the game"}));
                 sleep(0.3)?;
             }
+            gameui::forget_joins();
             gameui::flush_log();
             sleep(0.5)?;
             let at = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
@@ -1524,7 +1525,7 @@ fn log_says_refused(log: &str) -> Option<String> {
         "the password for this server is wrong or missing".into()
     } else if w.contains("full") {
         "this server is full".into()
-    } else if w.contains("timeout") || w.contains("timed out") {
+    } else if w.contains("timeout") || w.contains("timed out") || w.contains("not respond") {
         "the server did not answer - it may be offline or restarting".into()
     } else {
         format!("the server refused: {why}")
