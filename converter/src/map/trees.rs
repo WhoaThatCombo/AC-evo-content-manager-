@@ -185,7 +185,10 @@ fn grow(id: &str) -> Tree {
             let mut p = v::add(c, [u[0] * d, u[1] * d * flat, u[2] * d]);
             let mut dir = v::norm(v::add(v::mad(u, out, 0.35), [r.range(-0.35, 0.35), match g.form { Form::Slim => 1.3, Form::Pine => 0.35, _ => 0.18 } + r.range(-0.3, 0.3), r.range(-0.35, 0.35)]));
             if g.form == Form::Bush {
-                p[1] = p[1].max(0.18);
+                // every third one fills the air under its clump, down to the
+                // ground: the bush hung there on one stem
+                if k % 3 == 0 { p[1] *= (k / 3) as f32 / (g.cards / 3) as f32; }
+                p[1] = p[1].max(0.06);
                 if p[1] < 0.5 { dir = v::norm([dir[0], dir[1].abs().max(0.35), dir[2]]); }
             }
             if g.trunk > 0.0 && k % 5 == 0 {
@@ -459,6 +462,21 @@ mod tests {
             let c = super::super::tex::make(k).unwrap();
             let on = c.alpha.iter().filter(|a| **a > 0.5).count() as f32 / c.alpha.len() as f32;
             assert!(on > 0.15 && on < most, "{k} covers {on}");
+        }
+    }
+
+    /// A bush stands on its leaves all round, not on a stem.
+    #[test]
+    fn bushes_reach_the_ground() {
+        for n in ["bush", "bush_big"] {
+            let a = plant(n, n);
+            let (lo, hi) = super::super::library::bounds(&a);
+            assert!(lo[1] < 0.12 && hi[1] > 0.8, "{n} {lo:?} {hi:?}");
+            let t = grow(n);
+            for c in &t.cards {
+                let under = t.cards.iter().filter(|q| q.clump.0 == c.clump.0).map(|q| q.from[1]).fold(f32::INFINITY, f32::min);
+                assert!(under < 0.2, "{n}: a clump {under} m over the ground");
+            }
         }
     }
 }

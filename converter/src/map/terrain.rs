@@ -754,6 +754,17 @@ impl<'a> Far<'a> {
         let hills = hills + range(700.0, 1100.0, 38.0, 505) + range(2100.0, 1900.0, 95.0, 506) + range(3600.0, 2600.0, 120.0, 507);
         base + hills * smooth(60.0, 1400.0, d) - 0.25 - 1.2 * smooth(60.0, 0.0, d) * if d <= 0.0 { 2.0 } else { 0.0 }
     }
+    /// The height of its mesh at a point: a tree stands on what is drawn, and
+    /// the squares out there are up to 200 m wide.
+    fn drawn(&self, xs: &[f32], zs: &[f32], x: f32, z: f32) -> f32 {
+        let at = |l: &[f32], v: f32| l.partition_point(|q| *q <= v).clamp(1, l.len() - 1) - 1;
+        let (i, j) = (at(xs, x), at(zs, z));
+        let (u, w) = ((x - xs[i]) / (xs[i + 1] - xs[i]), (z - zs[j]) / (zs[j + 1] - zs[j]));
+        let h = |a: usize, b: usize| self.height(xs[i + a], zs[j + b]);
+        let (o, d) = (h(0, 0), h(1, 1));
+        // (the diagonal `beyond` cuts them with)
+        if w > u { let c = h(0, 1); o + (c - o) * w + (d - c) * u } else { let c = h(1, 0); o + (c - o) * u + (d - c) * w }
+    }
     /// Trees for the woods one sees beyond the rim: the near ones all, then
     /// fewer and fewer. (place on the ground, a number 0..1 to pick by)
     pub fn trees(&self) -> Vec<(V3, f32)> {
@@ -764,6 +775,7 @@ impl<'a> Far<'a> {
             return Vec::new();
         }
         let n = [0, 1].map(|k| ((self.hi[k] - self.lo[k] + 2.0 * REACH) / STEP) as usize);
+        let (xs, zs) = (axis(self.lo[0], self.hi[0]), axis(self.lo[1], self.hi[1]));
         let mut out: Vec<(V3, f32, f32)> = (0..n[1]).into_par_iter().flat_map_iter(|j| {
             let mut r = v::Rng::new(j as u64 ^ 0x5151);
             let mut l = Vec::new();
@@ -776,7 +788,7 @@ impl<'a> Far<'a> {
                 }
                 // whole woods of one kind, a few strangers
                 let kind = (0.5 + 1.4 * fbm(x / 420.0, z / 420.0, 3, 521) + 0.35 * (pick - 0.5)).clamp(0.0, 0.999);
-                l.push(([x, self.height(x, z) - 0.3, z], kind, d));
+                l.push(([x, self.drawn(&xs, &zs, x, z) - 0.3, z], kind, d));
             }
             l
         }).collect();
@@ -794,6 +806,30 @@ impl<'a> Far<'a> {
     }
 }
 
+/// The lines of the far land's mesh along one side, closer together near the
+/// map.
+fn axis(a: f32, b: f32) -> Vec<f32> {
+    let mut v = Vec::new();
+    let steps = [(-BEYOND, 400.0f32), (-2600.0, 200.0), (-1000.0, 80.0), (-280.0, 35.0)];
+    for (k, (from, st)) in steps.iter().enumerate() {
+        let to = if k + 1 < steps.len() { steps[k + 1].0 } else { 0.0 };
+        let mut x = *from;
+        while x < to - 1.0 {
+            v.push(a + x);
+            x += st;
+        }
+    }
+    let n = ((b - a) / 48.0).ceil() as usize;
+    v.extend((0..=n).map(|i| a + (b - a) * i as f32 / n as f32));
+    let m = v.len();
+    for i in (0..m).rev() {
+        if v[i] < a {
+            v.push(b + (a - v[i]));
+        }
+    }
+    v
+}
+
 /// The far land: a sheet under the map's rim running out to hills.
 /// `sea` = the height of the water round an island: the bottom goes on
 /// under it instead.
@@ -802,28 +838,6 @@ pub fn beyond(land: &Land, sea: Option<f32>, quick: bool) -> (Buf, Image, C3) {
     let (lo, hi) = (far.lo, far.hi);
     let size = [hi[0] - lo[0] + 2.0 * BEYOND, hi[1] - lo[1] + 2.0 * BEYOND];
     let o = [lo[0] - BEYOND, lo[1] - BEYOND];
-    // lines closer together near the map
-    let axis = |a: f32, b: f32| -> Vec<f32> {
-        let mut v = Vec::new();
-        let steps = [(-BEYOND, 400.0f32), (-2600.0, 200.0), (-1000.0, 80.0), (-280.0, 35.0)];
-        for (k, (from, st)) in steps.iter().enumerate() {
-            let to = if k + 1 < steps.len() { steps[k + 1].0 } else { 0.0 };
-            let mut x = *from;
-            while x < to - 1.0 {
-                v.push(a + x);
-                x += st;
-            }
-        }
-        let n = ((b - a) / 48.0).ceil() as usize;
-        v.extend((0..=n).map(|i| a + (b - a) * i as f32 / n as f32));
-        let m = v.len();
-        for i in (0..m).rev() {
-            if v[i] < a {
-                v.push(b + (a - v[i]));
-            }
-        }
-        v
-    };
     let (xs, zs) = (axis(lo[0], hi[0]), axis(lo[1], hi[1]));
     let h: Vec<f32> = (0..xs.len() * zs.len()).into_par_iter().map(|k| far.height(xs[k % xs.len()], zs[k / xs.len()])).collect();
     let mut b = Buf::default();
@@ -862,7 +876,7 @@ pub fn beyond(land: &Land, sea: Option<f32>, quick: bool) -> (Buf, Image, C3) {
         let field = scale([rgb(0x4f5c35), rgb(0x706a43), rgb(0x445230), rgb(0x78714b)][(tone * 3.99) as usize], 0.85 + 0.3 * super::paint::chance(id, 2));
         let hedge = smooth(0.035, 0.01, b2 - a);
         let c = mix(field, rgb(0x2b3620), hedge * 0.85);
-        let c = mix(c, scale(rgb(0x2a3720), 0.85 + 0.35 * noise(x / 25.0, z / 25.0, 515)), wood);
+        let c = mix(c, scale(rgb(0x435a2e), 0.85 + 0.45 * noise(x / 21.0, z / 21.0, 515)), wood);
         if d > 420.0 { c } else { mix(colour(land.ground.kind(cx, cz) as usize, x, z), c, smooth(20.0, 420.0, d)) }
     }).collect();
     let mut mean = [0f64; 3];
@@ -887,6 +901,28 @@ mod tests {
             ..Default::default()
         };
         (p, Ground::flat(256.0, 8.0, 0.0))
+    }
+
+    #[test]
+    fn far_trees_stand_on_the_far_land() {
+        let (p, g) = flat_with_road(1.0);
+        let r = roads::build(&p);
+        let ix = Index::new(&r, 80.0);
+        let l = Land::new(g, &ix);
+        let (land, ..) = beyond(&l, None, true);
+        let tris = land.idx.chunks_exact(3).map(|t| crate::track::ground::Tri { v: [0, 1, 2].map(|k| land.pos[t[k] as usize]), surface: 0 }).collect();
+        let m = crate::track::Ground::from_triangles(tris, vec![true]);
+        let far = Far::new(&l, None);
+        let trees = far.trees();
+        assert!(trees.len() > 500);
+        let (mut off, mut before) = (0.0f32, 0.0f32);
+        for (q, _) in &trees {
+            let y = m.below(q[0], 2000.0, q[2]).unwrap().y;
+            off = off.max((q[1] + 0.3 - y).abs());
+            before = before.max((far.height(q[0], q[2]) - y).abs());
+        }
+        println!("trees off the drawn land by {off} m, by the formula {before} m");
+        assert!(off < 0.05, "{off}");
     }
 
     /// Lawns are as dark and as green as stock's and never one flat colour.
