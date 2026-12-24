@@ -1165,7 +1165,7 @@ pub fn install_acemod(p: &Path, overwrite: bool) -> Value {
     if info.get("can_rebuild") != Some(&json!(true)) {
         return json!({"ok": false, "error": "installing an .acemod needs ACECM's converter and the game (its content.kspkg) on this PC - ask for the .zip export"});
     }
-    if kind == "track" && crate::procs::game_running() {
+    if kind == "track" && crate::procs::game_running() && !crate::livetracks::able() {
         return json!({"ok": false, "error": "close the game first - installing a track changes content.kspkg, which the game keeps open"});
     }
     let out_bytes = info["out_bytes"].as_u64().unwrap_or(0);

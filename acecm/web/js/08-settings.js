@@ -181,10 +181,10 @@ async function settingsPage() {
       + 'you leave the session, or when a server turns you away. The '
       + 'game also no longer hides its menu when you do nothing for 40 '
       + 'seconds.'],
-    ['live', 'Add new cars while the game runs',
-      'A car you convert or install goes into the running game, once you are '
-      + 'in the garage. Open the car list again to see it. A car that is '
-      + 'already in the game still needs a restart to change.'],
+    ['live', 'Add new cars and tracks while the game runs',
+      'A car or track you convert, build or install goes into the running '
+      + 'game, once you are in the garage. Open the list again to see it. A '
+      + 'car that is already in the game still needs a restart to change.'],
   ];
   const mboxes = {};
   for (const [id, name, about] of mods) {

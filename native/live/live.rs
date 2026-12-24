@@ -27,6 +27,11 @@ pub struct At {
     pub begin_thread: usize,
     pub get_module: usize,
     pub get_proc: usize,
+    pub alloc: usize,
+    pub new_tracks: usize,
+    pub new_containers: usize,
+    pub tracks: usize,
+    pub containers: usize,
     pub content: usize,
     pub audio: usize,
     pub starting: usize,
@@ -86,6 +91,9 @@ pub struct Work {
     pub car: [u16; 256],
     pub n: usize,
     pub state: *mut State,
+    /// what is asked for: 0 a car, 'g' only the quiet moment in the garage, 't' the tables of tracks
+    pub kind: u16,
+    pub docs: *const usize,
 }
 #[repr(C)]
 pub struct Wide {
@@ -533,6 +541,9 @@ pub unsafe fn digests(st: *mut State, content: usize) -> bool {
 }
 /// Is this file in the lists? (the game's hash of a path: FNV-1a over its UTF-16)
 pub unsafe fn has(fs: Fs, p: *const u16, n: usize) -> bool {
+    !find(fs, hash(p, n)).is_null()
+}
+unsafe fn hash(p: *const u16, n: usize) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     let mut i = 0;
     while i < n {
@@ -541,13 +552,137 @@ pub unsafe fn has(fs: Fs, p: *const u16, n: usize) -> bool {
         h = (h ^ (c >> 8) as u64).wrapping_mul(0x100000001b3);
         i += 1;
     }
-    !find(fs, h).is_null()
+    h
+}
+
+const TABLES: [[u8; 30]; 2] = [*b"system\\tracks.table\0\0\0\0\0\0\0\0\0\0\0", *b"system\\track_containers.table\0"];
+/// The two tables of tracks as loose files, "<mods>\system\..", which ACECM has written: are they whole? Then a copy of the file
+/// system object whose list no longer has the packages' ones: what is in no list, the game takes from the mods folder.
+unsafe fn build_tables(w: *mut Work) -> i32 {
+    let k = &(*w).k;
+    let buf = room(w, 1 << 21) as *mut u8;
+    if buf.is_null() {
+        return -5;
+    }
+    let (d, dn) = wide((*w).docs);
+    let mut hashes = [0u64; 2];
+    let mut t = 0;
+    let mut ok = dn < 900;
+    while ok && t < 2 {
+        let name = TABLES.get_unchecked(t);
+        let mods: [u8; 6] = *b"\\mods\\";
+        let p = (*w).path.as_mut_ptr();
+        copy(d, p, dn);
+        let mut i = 0;
+        while i < 6 {
+            *p.add(dn + i) = *mods.get_unchecked(i) as u16;
+            i += 1;
+        }
+        i = 0;
+        while *name.get_unchecked(i) != 0 {
+            *p.add(dn + 6 + i) = *name.get_unchecked(i) as u16;
+            i += 1;
+        }
+        *p.add(dn + 6 + i) = 0;
+        *hashes.get_unchecked_mut(t) = hash(p.add(dn + 6), i);
+        let h = call!(k[K::Create as usize], p, 0x80000000usize, 1usize, 0usize, 3usize, 0x80usize, 0usize);
+        if h == usize::MAX {
+            ok = false;
+            break;
+        }
+        let (mut size, mut got) = (0i64, 0u32);
+        ok = call!(k[K::Size as usize], h, &mut size as *mut i64) as u32 != 0
+            && size > 0
+            && size <= 1 << 21
+            && call!(k[K::Read as usize], h, buf, size as usize, &mut got as *mut u32, 0usize) as u32 != 0
+            && got as i64 == size
+            && *buf == 0x12
+            && message(buf, size as usize);
+        call!(k[K::Close as usize], h);
+        t += 1;
+    }
+    call!(k[K::Free as usize], buf, 0usize, 0x8000usize);
+    if !ok {
+        return -12;
+    }
+    let old = (*w).fs;
+    let new = room(w, FS) as Fs;
+    if new.is_null() {
+        return -5;
+    }
+    copy(old as *const u8, new as *mut u8, FS);
+    if !longer(w, old.add(HASH), new.add(HASH), 0) {
+        return -5;
+    }
+    let (mut from, mut to, e) = (*new.add(HASH) as *const [u64; 4], *new.add(HASH) as *mut [u64; 4], *new.add(HASH + 1) as *const [u64; 4]);
+    while from != e {
+        let h = *(from as *const u64);
+        if h != hashes[0] && h != hashes[1] {
+            if from != to as *const [u64; 4] {
+                copy(from, to, 1);
+            }
+            to = to.add(1);
+        }
+        from = from.add(1);
+    }
+    *new.add(HASH + 1) = to as usize;
+    (*w).new = new;
+    0
+}
+/// On the main thread, one frame: the game's own loaders of its start fill both tables again. They would empty them first; so they get
+/// new, empty ones, and the old ones stay as they are, for whoever still points into them.
+unsafe fn tracks(w: *mut Work, content: usize) -> i32 {
+    let st = (*w).state;
+    let (s, at) = ((*st).slide, &*(*st).at);
+    let maps = [(at.tracks + s) as *mut usize, (at.containers + s) as *mut usize]; // (std::map: head, size)
+    let (nodes, load) = ([0x98usize, 0x128], [at.new_tracks, at.new_containers]);
+    let mut out = 0;
+    let mut heads = [0usize; 2];
+    let mut i = 0;
+    while i < 2 {
+        if try_call(at.alloc + s, *nodes.get_unchecked(i), 0, 0, 0, &mut out) == 0 || out == 0 {
+            return -13;
+        }
+        let h = out as *mut usize;
+        *h = out;
+        *h.add(1) = out;
+        *h.add(2) = out;
+        *(h.add(3) as *mut u16) = 0x101; // (black, nobody's)
+        *heads.get_unchecked_mut(i) = out;
+        i += 1;
+    }
+    write_volatile(&mut (*st).cur, (*w).new as usize);
+    let was = [*maps[0], *maps[0].add(1), *maps[1], *maps[1].add(1)];
+    let mut ok = true;
+    i = 0;
+    while i < 2 {
+        let m = *maps.get_unchecked(i);
+        write_volatile(m.add(1), 0);
+        write_volatile(m, *heads.get_unchecked(i));
+        ok = ok && step(st, i, *load.get_unchecked(i), content, 0, 0, 0, &mut out) && read_volatile(m.add(1)) != 0;
+        i += 1;
+    }
+    (*w).n = *maps[1].add(1);
+    if ok {
+        return 1;
+    }
+    write_volatile(maps[0], was[0]);
+    write_volatile(maps[0].add(1), was[1]);
+    write_volatile(maps[1], was[2]);
+    write_volatile(maps[1].add(1), was[3]);
+    -13
 }
 
 extern "C" fn thread(w: *mut Work) -> u32 {
     unsafe {
         call!((*w).k[K::Prio as usize], call!((*w).k[K::Me as usize]), usize::MAX);
-        let r = build(w);
+        let r = if (*w).kind == 0 {
+            build(w)
+        } else if (*w).kind == b't' as u16 {
+            build_tables(w)
+        } else {
+            0
+        };
         let st = (*w).state;
         (*st).fail = r;
         write_volatile(&mut (*st).stage, 2);
@@ -618,9 +753,16 @@ pub unsafe fn tick(client: usize, st: *mut State) {
                 *(*sh).took.get_unchecked_mut(i) = 0;
                 i += 1;
             }
-            (*w).len = path_ok((*w).path.as_ptr(), (content + 8) as *const usize);
+            (*w).docs = (content + 8) as *const usize;
+            (*w).kind = if (*w).path[0] == b'*' as u16 { (*w).path[1] } else { 0 };
+            (*w).n = 0;
             (*st).quiet = 0;
-            if (*w).len == 0 {
+            if (*w).kind == 0 {
+                (*w).len = path_ok((*w).path.as_ptr(), (*w).docs);
+                if (*w).len == 0 {
+                    return end(st, -1);
+                }
+            } else if (*w).kind != b'g' as u16 && (*w).kind != b't' as u16 {
                 return end(st, -1);
             }
             (*w).fs = if (*st).cur != 0 { (*st).cur as Fs } else { *(content as *const usize) as Fs };
@@ -638,7 +780,13 @@ pub unsafe fn tick(client: usize, st: *mut State) {
             if (*st).fail != 0 {
                 return end(st, (*st).fail);
             }
-            (*(*st).shared).step = 2;
+            let sh = (*st).shared;
+            // nobody waits for it any more
+            if read_volatile(&(*sh).done) == (*st).ids || read_volatile(&(*sh).asked) != (*st).ids {
+                (*st).stage = 0;
+                return;
+            }
+            (*sh).step = 2;
             if !idle(client, at) {
                 (*st).quiet = 0;
                 return;
@@ -647,7 +795,10 @@ pub unsafe fn tick(client: usize, st: *mut State) {
             if (*st).quiet < 60 {
                 return;
             }
-            (*(*st).shared).step = 3;
+            (*sh).step = 3;
+            if (*(*st).work).kind != 0 {
+                return end(st, if (*(*st).work).kind == b't' as u16 { tracks((*st).work, of(at.content)) } else { 1 });
+            }
             let r = tables((*st).work, of(at.content));
             if r < 0 && r != -8 {
                 return end(st, r);
@@ -680,7 +831,7 @@ pub unsafe fn tick(client: usize, st: *mut State) {
         _ => {}
     }
 }
-/// The answer. What was refused leaves nothing to wait for.
+/// The answer.
 unsafe fn end(st: *mut State, r: i32) {
     let (w, sh, at) = ((*st).work, (*st).shared, &*(*st).at);
     let t = &(*sh).took;
@@ -697,7 +848,11 @@ unsafe fn end(st: *mut State, r: i32) {
     (*sh).files = (*w).n as u32;
     (*sh).cars = *((at.n_cars + (*st).slide) as *const usize) as u32;
     (*sh).result = r;
-    let refused = r < 0 && r > -8 || r == -11;
+    if (*w).kind != 0 {
+        (*sh).cars = *((at.tracks + (*st).slide + 8) as *const usize) as u32;
+    }
+    // what was refused, and what was not a car, leaves nothing to wait for
+    let refused = r < 0 && r > -8 || r <= -11 || (*w).kind != 0;
     (*sh).step = if refused { 5 } else { 4 };
     write_volatile(&mut (*sh).done, (*st).ids);
     (*st).stage = if refused { 0 } else { 5 };

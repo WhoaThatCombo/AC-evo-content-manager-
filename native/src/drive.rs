@@ -888,7 +888,7 @@ fn mods_changed_since(start: i64) -> bool {
     // moved here with its old dates is missed: then the game does not find the
     // car, and is started anew for that)
     // (the lists cannot change while the game runs, but do right before it starts)
-    has_new(&mods) || lists.is_some_and(|l| since(&l, start))
+    has_new(&mods) || crate::liveadd::track_failed() || lists.is_some_and(|l| since(&l, start))
 }
 
 /// The running game's log and when that game started.
@@ -953,7 +953,7 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
             // new cars go in here, in the garage
             let t = Instant::now();
             while crate::liveadd::pending() && t.elapsed() < Duration::from_secs(25) {
-                set(json!({"phase": "leaving_session", "hint": "putting the new car into the game"}));
+                set(json!({"phase": "leaving_session", "hint": "putting what is new into the game"}));
                 sleep(0.3)?;
             }
             gameui::forget_joins();
