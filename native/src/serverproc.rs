@@ -271,6 +271,13 @@ fn note_players(log: &str, on: &mut HashSet<String>) {
     }
 }
 
+/// Players on our running server at this TCP port. None: no such server of ours.
+pub fn players_on(tcp_port: i64) -> Option<usize> {
+    profiles::load().iter().filter(|p| tcp_port != 0 && iv(p, "tcp_port", 0) == tcp_port)
+        .map(status).find(|s| s["running"] == true)
+        .and_then(|s| s["clients"].as_u64()).map(|n| n as usize)
+}
+
 pub fn status(profile: &Value) -> Value {
     let mut st = json!({"running": false, "pid": null, "clients": null, "log_age": null});
     let id = sv(profile, "id");

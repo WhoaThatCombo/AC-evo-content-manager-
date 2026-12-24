@@ -148,6 +148,10 @@ fn advertise_ip(peer: Option<SocketAddr>, lb: &Map<String, Value>) -> String {
 }
 
 async fn live_players(lb: &Map<String, Value>) -> usize {
+    let tcp = lb_i(lb, "tcp_port", 0);
+    if let Ok(Some(n)) = tokio::task::spawn_blocking(move || crate::serverproc::players_on(tcp)).await {
+        return n;
+    }
     let port = lb_i(lb, "http_port", 0);
     let url = if port != 0 { format!("http://127.0.0.1:{port}/") } else { env("SERVER_HTTP", "http://127.0.0.1:8080/") };
     let Ok(c) = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(2)).build() else { return 0 };
