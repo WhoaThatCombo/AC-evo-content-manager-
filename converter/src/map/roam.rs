@@ -67,7 +67,7 @@ pub struct Done {
 }
 
 /// Put it all into the scene. `line`: the road of a base track.
-pub fn add(p: &Project, rs: &Roads, line: Option<&Line>, g: &Ground, b: &mut SceneBuilder) -> Done {
+pub fn add(p: &Project, rs: &Roads, line: Option<&Line>, g: &Ground, game: Option<&crate::io::kspkg::Pkg>, b: &mut SceneBuilder) -> Done {
     let mut d = Done::default();
     let track = b.track.clone();
     // ---- traffic
@@ -100,11 +100,18 @@ pub fn add(p: &Project, rs: &Roads, line: Option<&Line>, g: &Ground, b: &mut Sce
     let cars: Vec<Parked> = p.of_kind("parked_car").map(|o| Parked { pos: o.pos, yaw: o.yaw, model: o.s("model").unwrap_or("").into() }).collect();
     let mut roads: Vec<RoadLine> = rs.roads.iter().map(|r| RoadLine { line: r.line.iter().map(|s| (s.pos, s.half)).collect(), closed: r.closed }).collect();
     roads.extend(line.map(|l| RoadLine { line: l.samples.iter().map(|s| (s.pos, s.sides[0].max(s.sides[1]).max(2.0))).collect(), closed: l.closed }));
-    if persons.is_empty() && crowds.is_empty() && cars.is_empty() {
+    let figures: Vec<people::Figure> = p.of_kind("figure").map(|o| people::Figure { mesh: o.s("mesh").unwrap_or("").into(), pos: o.pos, yaw: o.yaw, scale: o.f("scale").unwrap_or(1.0) }).collect();
+    if persons.is_empty() && crowds.is_empty() && cars.is_empty() && figures.is_empty() {
         return d;
     }
     let mut w = people::place(&track, &persons, &crowds, &cars, p.crowd.density, &roads, &ground);
     d.notes.append(&mut w.notes);
+    let (mut more, n, mut notes) = people::figures(&track, &figures, &|m| game.map_or(true, |g| g.find(m).is_some()));
+    w.people.append(&mut more);
+    d.notes.append(&mut notes);
+    if n > 0 {
+        d.report.push(format!("{n} other figure(s)"));
+    }
     // the cars are hit as this map's own wall surface
     for (_, e) in &mut w.cars {
         e.actor.1.set_str(3, props::WALL);

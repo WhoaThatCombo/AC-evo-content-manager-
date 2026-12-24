@@ -82,7 +82,9 @@ pub fn surface_of(r: &BuiltRoad) -> &'static str {
 pub fn kerbs(roads: &Roads, ri: usize) -> Vec<Kerb> {
     let r = &roads.roads[ri];
     let mut want: Vec<[bool; 2]> = r.line.iter().map(|s| [r.edge(s, true) == Edge::Kerb, r.edge(s, false) == Edge::Kerb]).collect();
-    if r.race && !r.pit {
+    // (`kerbs` "own": only where a point says so)
+    let own = r.def.extra.get("kerbs").and_then(|x| x.as_str()) == Some("own");
+    if r.race && !r.pit && !own {
         let n = r.line.len();
         let mut i = 0;
         let bent = |s: &Station| s.curv.abs() > 1.0 / KERB_R;

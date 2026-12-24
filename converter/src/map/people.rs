@@ -153,6 +153,66 @@ pub struct Person {
     pub pose: Pose,
 }
 
+/// One of the game's figures put down as it is: not on the ground, not
+/// turned to a road (cows, the tube man, deer; people of a walkway).
+#[derive(Clone, Debug)]
+pub struct Figure {
+    pub mesh: String,
+    pub pos: [f32; 3],
+    /// degrees, 0 = +z
+    pub yaw: f32,
+    pub scale: f32,
+}
+
+/// What becomes of the figures: entities for [`CONTAINER`], how many, notes.
+/// As stock places cows (eifel) and the tube man (kyalami, sebring): an
+/// ISMesh without a collider, whose mesh names its own movement. `has`: is
+/// the mesh in the game's files? (a scene naming one that is not there does
+/// not load).
+pub fn figures(track: &str, list: &[Figure], has: &dyn Fn(&str) -> bool) -> (Vec<(u64, Entity)>, usize, Vec<String>) {
+    let mut sets: BTreeMap<(String, i32, i32), Vec<Inst>> = BTreeMap::new();
+    let (mut count, mut birds) = (0, 0);
+    let mut unknown: Vec<String> = Vec::new();
+    for f in list {
+        let m = f.mesh.replace('/', "\\");
+        let low = m.to_lowercase();
+        // the birds' meshes hold no movement: stock flies them along a
+        // spline (f142), an ISMesh of one hangs still in the air
+        if low.contains("\\pigeons\\") {
+            birds += 1;
+            continue;
+        }
+        if !low.starts_with("content\\characters\\") || !low.ends_with(".mesh") || low.contains("..") || !has(&m) {
+            if !unknown.contains(&m) {
+                unknown.push(m);
+            }
+            continue;
+        }
+        if !f.pos.iter().chain([&f.yaw, &f.scale]).all(|v| v.is_finite()) {
+            continue;
+        }
+        let k = (m, (f.pos[0] / TILE).floor() as i32, (f.pos[2] / TILE).floor() as i32);
+        sets.entry(k).or_default().push(Inst { pos: f.pos, rot: [0.0, f.yaw, 0.0], scale: [f.scale.clamp(0.05, 20.0); 3] });
+        count += 1;
+    }
+    let mut ids = Ids::new(track);
+    let out = sets.iter().map(|((mesh, x, z), inst)| {
+        let stem = mesh.rsplit('\\').next().unwrap_or("");
+        let stem = stem.get(..stem.len() - 5).unwrap_or(stem);
+        let mut e = ismesh(&format!("figure_{stem}_{x}_{z}"), mesh, inst, 450.0, 3.0);
+        e.distance_override = None;
+        (ids.unique("ISMesh", &e.name), e)
+    }).collect();
+    let mut notes = Vec::new();
+    if birds > 0 {
+        notes.push(format!("{birds} bird figure(s) left out: the game only moves them along a path, they would hang still in the air"));
+    }
+    if !unknown.is_empty() {
+        notes.push(format!("figures left out, the game has no such mesh: {}", unknown.join(", ")));
+    }
+    (out, count, notes)
+}
+
 #[derive(Clone, Debug)]
 pub struct Crowd {
     /// outline
@@ -476,5 +536,18 @@ mod tests {
         let c = e.actor.1.sub(10).unwrap();
         assert!(c.varint(1) == Some(3) && c.str(7).unwrap().ends_with("vw_golf_collider.mesh"));
         assert_eq!(e.actor.1.str(3).as_deref(), Some("wall"));
+    }
+
+    #[test]
+    fn figures_stand_where_they_are_put() {
+        let cow = "content\\characters\\npc_characters\\Animated_various\\cattle\\anim_mesh\\cow_standing.mesh";
+        let f = |mesh: &str, y: f32| Figure { mesh: mesh.into(), pos: [5.0, y, 7.0], yaw: 30.0, scale: 0.41 };
+        let list = [f(cow, 12.0), f(cow, 3.0), f("content\\cars\\x.mesh", 0.0), f("content\\characters\\none.mesh", 0.0), f("content\\characters\\npc_characters\\Animated_various\\pigeons\\bird\\bird_anim.mesh", 20.0)];
+        let (e, n, notes) = figures("t", &list, &|m| !m.contains("none"));
+        assert_eq!((e.len(), n, notes.len()), (1, 2, 2), "{notes:?}");
+        assert_eq!(e[0].1.actor.0, 105);
+        // no collider, the game's own mesh
+        assert!(e[0].1.actor.1.str(3).is_none());
+        assert_eq!(e[0].1.actor.1.str(1).as_deref(), Some(cow));
     }
 }

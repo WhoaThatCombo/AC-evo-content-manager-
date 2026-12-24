@@ -140,7 +140,7 @@ def circuit():
     row("fence", [(-470, -330), (-470, 330), (380, 420), (470, 200), (470, -330)])
     row("banner", [(-6, -317), (50, -317)][::-1])
     prop("billboard_1", 352, -330, -40.0)
-    prop("billboard_3", 118, 90, 200.0)
+    prop("billboard_3", 92, 96, 230.0)
     prop("billboard_7", -200, 330, 180.0)
     for x in (-250, -170, -90, -10, 70):
         prop("floodlight", x, -345, 0.0)

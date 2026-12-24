@@ -134,7 +134,7 @@ fn start(template: &str) -> Result<Make> {
                     q.prop("marshal_post", x, z, a);
                     q.put("person", x + 2.2, z + 2.0, a, json!({"pose": "marshal"}));
                 }
-                for (a, x, z, y) in [("billboard_1", 352.0f32, -330.0f32, -40.0f32), ("billboard_3", 118.0, 90.0, 200.0), ("billboard_7", -200.0, 330.0, 180.0)] {
+                for (a, x, z, y) in [("billboard_1", 352.0f32, -330.0f32, -40.0f32), ("billboard_3", 92.0, 96.0, 230.0), ("billboard_7", -200.0, 330.0, 180.0)] {
                     q.prop(a, x, z, y);
                 }
                 for x in [-250.0f32, -170.0, -90.0, -10.0, 70.0] {
@@ -394,7 +394,7 @@ fn city(m: &mut Make) {
         }
     }
     q.along("ew10", "bus_stop", 76.0, 77.0, 9.0, 3.4, true, true);
-    for (x, z, a) in [(30.0f32, 8.2f32, 180.0f32), (-20.0, -8.6, 0.0), (9.0, 40.0, -90.0), (-150.0, 8.4, 180.0), (188.0, 60.0, -90.0), (60.0, 188.2, 180.0)] {
+    for (x, z, a) in [(30.0f32, 8.2f32, 180.0f32), (-34.0, -8.6, 0.0), (9.0, 40.0, -90.0), (-150.0, 8.4, 180.0), (188.0, 60.0, -90.0), (60.0, 188.2, 180.0)] {
         q.put("person", x, z, a, json!({"pose": "stand"}));
         q.put("person", x + 0.9, z + 0.5, a + 160.0, json!({"pose": "stand"}));
     }
@@ -633,6 +633,29 @@ mod tests {
             assert!(g.h.iter().all(|h| h.is_finite()));
             let r = crate::map::roads::build(&p);
             assert_eq!(r.roads.len(), p.roads.len(), "{t}");
+            // nothing solid stands on a road, nor on the pit lane that a
+            // build lays by itself
+            let mut full = p.clone();
+            crate::map::auto::pits(&mut full);
+            crate::map::auto::roundabouts(&mut full);
+            let r = crate::map::roads::build(&full);
+            let ix = crate::map::roads::Index::new(&r, 20.0);
+            let mut on = Vec::new();
+            for o in full.objects.iter().filter(|o| ["prop", "person", "parked_car", "building"].contains(&o.kind.as_str())) {
+                let a = o.s("asset").unwrap_or(&o.kind);
+                // (over the road, or put there for driving round)
+                if ["start_gantry", "cone", "drain", "manhole"].iter().any(|x| a.starts_with(x)) {
+                    continue;
+                }
+                let x = v::left_of(v::heading(o.yaw));
+                let wide = if a.starts_with("billboard") { 4.2 } else { 0.0 };
+                for q in [-wide, 0.0, wide].map(|w| v::mad(o.pos, x, w)) {
+                    if let Some(n) = ix.near(q[0], q[2]).into_iter().find(|n| n.out < 0.0 && (n.y - q[1]).abs() < 4.0) {
+                        on.push(format!("{t}: {a} at {q:?} stands on road {:?} ({:.1} m in)", n.road.map(|i| &r.roads[i].id), -n.out));
+                    }
+                }
+            }
+            assert!(on.is_empty(), "{}", on.join("\n"));
             for o in &p.objects {
                 for a in o.strings("assets").into_iter().chain(o.s("asset").map(String::from)) {
                     assert!(crate::map::library::list().iter().any(|x| x.0 == a), "{t}: {a}");

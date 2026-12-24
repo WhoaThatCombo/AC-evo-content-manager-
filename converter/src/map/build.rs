@@ -473,7 +473,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     }
     let things = props::write(&puts, &shapes, &store, &mut b, &[lstem.clone()])?;
     notes.extend(shapes.notes.iter().cloned());
-    let life = roam::add(&p, &rs, None, &g, &mut b);
+    let life = roam::add(&p, &rs, None, &g, game.map(|x| x.0), &mut b);
     notes.extend(life.notes.iter().cloned());
     report.extend(life.report.iter().cloned());
     if puts.iter().any(|q| q.solid) || life.walls {
