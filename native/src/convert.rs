@@ -1446,6 +1446,7 @@ pub fn start(body: &Value) -> Value {
             let gone: Vec<String> = if retired.is_empty() { vec![] } else { replace.iter().filter(|o| in_game("cars", o).is_empty()).cloned().collect() };
             crate::install::mods_changed(&gone, &[]);
             if placed.iter().any(|p| p["to"] == "game") {
+                crate::liveadd::offer(vec![id.clone()]);
                 // stale saved cameras / mirrors would override the new car's
                 let mut ids = vec![id.clone()];
                 ids.extend(replace.iter().cloned());

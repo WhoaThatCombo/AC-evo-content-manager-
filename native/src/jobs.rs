@@ -152,7 +152,7 @@ pub fn install_content(body: &Value) -> Value {
     }
     let n = need.len();
     spawn_job(move || {
-        contentsync::install_files_with(&need, &acemods, &JOB, &reg);
+        let got = contentsync::install_files_with(&need, &acemods, &JOB, &reg);
         let err = JOB.lock().unwrap().get("_error").and_then(|e| e.as_str()).map(String::from);
         if let Some(e) = err {
             logs::warn(format!("content install failed: {e}"));
@@ -169,6 +169,7 @@ pub fn install_content(body: &Value) -> Value {
         }
         // ⚠ THE hook that makes downloaded content show up without a restart
         install::after_content_change();
+        crate::liveadd::offer(got.iter().filter_map(|p| p.strip_prefix("mods/")?.strip_suffix(".kspkg")).map(String::from).collect());
         let extra = sv(&status(), "warning");
         update(json!({"state": "done", "detail": format!("{n} file(s) installed{}", if extra.is_empty() { String::new() } else { format!(" — {extra}") })}));
     });

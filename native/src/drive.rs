@@ -872,13 +872,17 @@ fn close_running_game() -> Result<(), Cancelled> {
 /// Anything put into the mods folder since `start` (epoch seconds)? The game
 /// reads its packages once, as it starts.
 fn mods_changed_since(start: i64) -> bool {
-    let newer = |p: &Path| std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(false, |d| d.as_secs() as i64 > start - 2);
+    // (a copied file keeps the time of its original, but is made now)
+    let newer = |p: &Path| std::fs::metadata(p).map_or(false, |m| [m.modified(), m.created()].into_iter().flatten()
+        .any(|t| t.duration_since(UNIX_EPOCH).map_or(false, |d| d.as_secs() as i64 > start - 2)));
     let mods = PathBuf::from(crate::mods::mods_dir());
     let tracks = PathBuf::from(crate::trackimport::tracks_dir());
-    newer(&mods) || newer(&tracks)
-        || [&mods, &tracks].into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten()
-            .any(|e| newer(&e.path()) && (e.path().is_dir() || e.file_name().to_string_lossy().to_lowercase().ends_with(".kspkg")))
+    let has_new = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        // (cars given to the running game are no reason for a new start)
+        newer(&e.path()) && if dir == tracks { e.path().is_dir() } else { n.to_lowercase().ends_with(".kspkg") && !crate::liveadd::in_or_coming(&n) }
+    });
+    (newer(&mods) && !crate::liveadd::any()) || newer(&tracks) || has_new(&mods) || has_new(&tracks)
 }
 
 /// The running game's log and when that game started.
@@ -936,6 +940,12 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
         }
         if gameui::home_ready(&boot) && boot.contains("|car|") {
             // what the last session left in the log's memory belongs to it
+            // new cars go in here, in the garage
+            let t = Instant::now();
+            while crate::liveadd::pending() && t.elapsed() < Duration::from_secs(25) {
+                set(json!({"phase": "leaving_session", "hint": "putting the new car into the game"}));
+                sleep(0.3)?;
+            }
             gameui::flush_log();
             sleep(0.5)?;
             let at = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);

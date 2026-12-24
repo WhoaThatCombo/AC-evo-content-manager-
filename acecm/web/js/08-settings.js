@@ -171,7 +171,7 @@ async function settingsPage() {
   boot.innerHTML = '<h2>Faster start</h2>'
     + '<div class="tiny dim" style="margin-bottom:10px">Small changes to '
     + 'the game\'s program file. ACECM keeps a copy of it and puts them back '
-    + 'after a game update. Close the game before you switch the first two.</div>';
+    + 'after a game update. Close the game before you switch the first three.</div>';
   const mods = [
     ['fast', 'Start the game faster',
       'The game reads your mods once and no longer waits for its shaders. '
@@ -179,6 +179,10 @@ async function settingsPage() {
     ['skip', 'Drive goes straight to the track',
       'Drive starts or joins from the loading screen. The menu opens when '
       + 'you leave the session, or when a server turns you away.'],
+    ['live', 'Add new cars while the game runs',
+      'A car you convert or install goes into the running game, once you are '
+      + 'in the garage. Open the car list again to see it. A car that is '
+      + 'already in the game still needs a restart to change.'],
   ];
   const mboxes = {};
   for (const [id, name, about] of mods) {
@@ -217,7 +221,7 @@ async function settingsPage() {
     }
   });
 
-  // (no change to the game's file, so it works without the two above)
+  // (no change to the game's file, so it works without the three above)
   const klab = el('label', 'ctl');
   const kbox = el('input');
   kbox.type = 'checkbox';

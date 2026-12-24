@@ -417,7 +417,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/trackdeploy" | "/api/tracks/missing" | "/api/splines"
             | "/api/share/auto" | "/api/browser/local" | "/api/lobby"
             | "/api/profiles" | "/api/server/status" | "/api/server/log"
-            | "/api/startmods" | "/api/freeroam/map" | "/api/maps" | "/api/maps/preview" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
+            | "/api/startmods" | "/api/liveadd" | "/api/freeroam/map" | "/api/maps" | "/api/maps/preview" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
             | "/api/browser" | "/api/drive/status"
             | "/api/registry/list" | "/api/registry/manifest" | "/api/registry/file" | "/api/registry/pack" | "/api/registry/acemod"
             | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" | "/api/browser/needs"
@@ -438,7 +438,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/trackdeploy/deploy" | "/api/trackdeploy/restore"
             | "/api/trackdeploy/redeclare" | "/api/trackdeploy/redeclare_client"
             | "/api/profiles/save" | "/api/profiles/delete" | "/api/server/start" | "/api/server/stop"
-            | "/api/backend/start" | "/api/backend/stop" | "/api/backend/redirect" | "/api/startmods" | "/api/join"
+            | "/api/backend/start" | "/api/backend/stop" | "/api/backend/redirect" | "/api/startmods" | "/api/liveadd" | "/api/join"
             | "/api/app/quit" | "/api/drive" | "/api/drive/cancel" | "/api/drive/capture"
             | "/api/drive/list" | "/api/backend/ensure" | "/api/game/launch"
             | "/api/browser/install" | "/api/browser/scan" | "/api/tracks/restore" | "/api/push/send"
@@ -1244,11 +1244,17 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         }
         // what a map offers for free roam ("" is Eifel)
         (false, "/api/freeroam/map") => { let t = q_get(&query, "track").unwrap_or_default(); json_resp(200, &blocking(move || crate::freeroam::map_info(&t)).await) }
-        // the two mods of the game's exe that make it start faster
+        // the mods of the game's exe: a faster start, cars while it runs
         (false, "/api/startmods") => json_resp(200, &blocking(crate::startpatch::state).await),
         (true, "/api/startmods") => {
             let (which, on) = (bs("mod"), bb("on"));
             json_resp(200, &blocking(move || crate::startpatch::choose(&which, on)).await)
+        }
+        // a car into the running game
+        (false, "/api/liveadd") => json_resp(200, &blocking(crate::liveadd::status).await),
+        (true, "/api/liveadd") => {
+            let name = bs("name");
+            json_resp(200, &blocking(move || crate::liveadd::add(&name)).await)
         }
         (true, "/api/join") => {
             let id = body.get("id").cloned().unwrap_or(Value::Null);
@@ -1275,6 +1281,20 @@ pub fn empty() -> Body {
 
 #[cfg(test)]
 mod tests {
+    /// Every route with code is in `ported` too, or nobody can reach it.
+    #[test]
+    fn no_route_is_forgotten() {
+        use super::Method;
+        let src = include_str!("api.rs");
+        let src = &src[..src.find("mod tests").unwrap()];
+        for (what, m) in [("(true, \"/api/", Method::POST), ("(false, \"/api/", Method::GET)] {
+            for part in src.split(what).skip(1) {
+                let path = format!("/api/{}", &part[..part.find('"').unwrap()]);
+                assert!(super::ported(&m, &path), "{m} {path}");
+            }
+        }
+    }
+
     #[test]
     fn unc_paths_refused() {
         for p in [r"\\attacker\x", "//attacker/x", r"\\?\C:\x", r"\\.\pipe\x", r"\/host\x", " \\\\host\\x"] {

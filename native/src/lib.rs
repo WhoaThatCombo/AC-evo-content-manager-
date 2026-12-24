@@ -43,6 +43,7 @@ pub mod jsoncache;
 pub mod kspkg;
 pub mod launch;
 pub mod kspkg_write;
+pub mod liveadd;
 pub mod livery;
 pub mod lobbybackend;
 pub mod lobbyproxy;
