@@ -1,0 +1,293 @@
+//! The Track editor page: the player's map projects, the editor (evoview
+//! --edit), building a map with the converter and installing it.
+//!
+//! A project is a folder with a map.json (format "acecm-map", evoview
+//! docs/TRACK_EDITOR.md) in Documents\ACECM maps. ACECM reads only its head
+//! and never changes a project it did not just make. A built map is a track
+//! folder with a declaration, as the converter writes one, and goes in and out
+//! of the game the same way.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value};
+
+use crate::convert::{begin_install, check, converter, game_content, prepare_work, run_converter, valid_id, why_failed, Job, JobEnd, JOB};
+use crate::converttrack::{converted_here, install_built};
+use crate::{logs, procs, trackimport, viewer};
+
+/// Documents\ACECM maps (the Documents folder may be moved, e.g. to OneDrive).
+pub fn root() -> PathBuf {
+    if let Ok(d) = std::env::var("ACECM_MAPS") {
+        return PathBuf::from(d);
+    }
+    documents().join("ACECM maps")
+}
+
+#[cfg(windows)]
+fn documents() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+        .and_then(|k| k.get_value::<String, _>("Personal")).ok()
+        .map(|p| PathBuf::from(p.replace("%USERPROFILE%", &home)))
+        .filter(|p| p.is_dir()).unwrap_or_else(|| Path::new(&home).join("Documents"))
+}
+
+#[cfg(not(windows))]
+fn documents() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Documents")
+}
+
+fn out_dir() -> PathBuf {
+    crate::paths::data().join("maps_built")
+}
+
+fn head(dir: &Path) -> Option<Value> {
+    let v: Value = serde_json::from_slice(&std::fs::read(dir.join("map.json")).ok()?).ok()?;
+    (v["format"] == "acecm-map").then_some(v)
+}
+
+fn folder_ok(f: &str) -> bool {
+    !f.is_empty() && f.len() <= 80 && !f.starts_with('.') && f.trim() == f
+        && !f.chars().any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
+}
+
+/// The project folder called `f`, if there is one.
+fn project(f: &str) -> Result<(PathBuf, Value), String> {
+    if !folder_ok(f) {
+        return Err("no such map".into());
+    }
+    let d = root().join(f);
+    let h = head(&d).ok_or_else(|| format!("{} is not a map project", d.display()))?;
+    Ok((d, h))
+}
+
+fn secs(p: &Path) -> u64 {
+    p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Can this evoview edit, and this converter build maps?
+fn able() -> (bool, bool) {
+    let ed = viewer::viewer_exe().is_some_and(|e| crate::evodrive::exe_has(Path::new(&e), "--edit"));
+    let bu = converter().is_some_and(|c| crate::evodrive::exe_has(&c, "acecm-map"));
+    (ed, bu)
+}
+
+/// GET /api/maps
+pub fn list() -> Value {
+    let mut maps: Vec<Value> = std::fs::read_dir(root()).into_iter().flatten().flatten().filter_map(|e| {
+        let d = e.path();
+        let h = head(&d)?;
+        let id = h["id"].as_str().unwrap_or("").to_string();
+        let n = |k: &str| h[k].as_array().map_or(0, |a| a.len());
+        let built = out_dir().join(&id).join("ui").join("track_decl.json");
+        let edited = secs(&d.join("map.json"));
+        Some(json!({"folder": e.file_name().to_string_lossy(), "id": id, "name": h["name"], "author": h["author"],
+                    "base": if h["base"]["kind"] == "track" { h["base"]["folder"].clone() } else { json!("") },
+                    "roads": n("roads"), "objects": n("objects"), "edited": edited,
+                    "built": built.is_file(), "stale": built.is_file() && secs(&built) < edited,
+                    "installed": !id.is_empty() && converted_here(&id).is_some(),
+                    "preview": d.join("preview.png").is_file()}))
+    }).collect();
+    maps.sort_by_key(|m| std::cmp::Reverse(m["edited"].as_u64()));
+    let (editor, builder) = able();
+    // maps to start from: the installed ones that are not the game's own
+    let bases: Vec<Value> = trackimport::track_map(false).iter()
+        .filter(|(_, f)| f.as_str().is_some_and(|f| Path::new(&trackimport::tracks_dir()).join(f).join(format!("{f}.scene")).is_file()))
+        .map(|(n, f)| json!({"name": n, "folder": f})).collect();
+    json!({"ok": true, "root": root().to_string_lossy(), "maps": maps, "bases": bases, "editor": editor, "builder": builder,
+           "templates": [["empty", "Empty land"], ["circuit", "Small circuit"], ["touge", "Mountain road"], ["drift", "Drift lot"],
+                         ["straight", "Drag strip"], ["island", "Island to drive around"]]})
+}
+
+/// "My Map!" -> "my_map", free among the projects, the built and the
+/// installed tracks.
+fn new_id(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() { s.push(c) } else if !s.ends_with('_') && !s.is_empty() { s.push('_') }
+    }
+    let s = s.trim_matches('_').trim_start_matches(|c: char| c.is_ascii_digit() || c == '_').to_string();
+    let s = if s.len() < 3 { format!("map_{s}").trim_end_matches('_').to_string() } else { s };
+    let base: String = s.chars().take(13).collect::<String>().trim_end_matches('_').to_string();
+    let used: Vec<String> = list()["maps"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default();
+    let free = |i: &str| !used.iter().any(|u| u == i) && !Path::new(&trackimport::tracks_dir()).join(i).exists()
+        && !crate::convert::is_stock("tracks", i);
+    if free(&base) {
+        return base;
+    }
+    (2..1000).map(|n| format!("{base}_{n}")).find(|i| free(i)).unwrap_or(base)
+}
+
+/// POST /api/maps/new {name, template? | base?}
+pub fn create(body: &Value) -> Value {
+    let fail = |e: String| json!({"ok": false, "error": e});
+    // (the game's own tables hold the name; a "|" in a car's crashed it)
+    let name: String = body["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control() && !r#"\/|<>":*?"#.contains(*c)).collect();
+    let name = name.trim_matches(['.', ' ']).to_string();
+    if name.is_empty() || name.chars().count() > 40 {
+        return fail("give the map a name (up to 40 letters)".into());
+    }
+    let folder = name.clone();
+    if !folder_ok(&folder) {
+        return fail("that name cannot be used as a folder name".into());
+    }
+    let dir = root().join(&folder);
+    if dir.exists() {
+        return fail(format!("there is a map called \"{folder}\" already"));
+    }
+    let id = new_id(&name);
+    let base = body["base"].as_str().unwrap_or("");
+    if !base.is_empty() && !(folder_ok(base) && Path::new(&trackimport::tracks_dir()).join(base).join(format!("{base}.scene")).is_file()) {
+        return fail(format!("the map to start from ({base}) is not installed"));
+    }
+    let template = body["template"].as_str().filter(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).unwrap_or("empty");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return fail(format!("{}: {e}", dir.display()));
+    }
+    // the builder knows the templates; without it the editor opens a bare map
+    let from_builder = base.is_empty() && able().1 && converter().is_some_and(|_| {
+        let args = ["map", "new", &dir.to_string_lossy(), "--name", &name, "--id", &id, "--template", template].map(String::from);
+        crate::convert::query(&args).is_ok() && head(&dir).is_some()
+    });
+    if !from_builder {
+        let v = json!({"format": "acecm-map", "version": 1, "id": id, "name": name, "author": "",
+                       "base": if base.is_empty() { json!({"kind": "new"}) } else { json!({"kind": "track", "folder": base}) },
+                       "template": template, "roads": [], "junctions": [], "objects": [], "removed": []});
+        if let Err(e) = crate::safefs::write_atomic(&dir.join("map.json"), serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes()) {
+            return fail(e.to_string());
+        }
+    }
+    logs::info(format!("map editor: new map {id} in {}", dir.display()));
+    json!({"ok": true, "folder": folder, "id": id})
+}
+
+/// POST /api/maps/open {folder, replace?}: the editor.
+pub fn open(body: &Value) -> Value {
+    let (dir, h) = match project(body["folder"].as_str().unwrap_or("")) { Ok(x) => x, Err(e) => return json!({"ok": false, "error": e}) };
+    let Some(exe) = viewer::viewer_exe() else { return json!({"ok": false, "error": "evoview is not here - it comes with ACECM" }) };
+    if !able().0 {
+        return json!({"ok": false, "error": "this evoview cannot edit maps yet - update ACECM"});
+    }
+    let pkg = game_content();
+    if !pkg.is_file() {
+        return json!({"ok": false, "error": "Assetto Corsa EVO's content.kspkg was not found - set the game folder in Settings"});
+    }
+    let mut env = vec![];
+    if let Some(c) = converter().filter(|_| able().1) {
+        env.push(("EVOVIEW_MAP_BUILDER".to_string(), c.to_string_lossy().into_owned()));
+    }
+    crate::evodrive::spawn(&exe, vec![pkg.to_string_lossy().into_owned(), "--edit".into(), dir.to_string_lossy().into_owned()], env,
+                           format!("track editor: {}", h["name"].as_str().unwrap_or("")), vec![], body["replace"] == true)
+}
+
+/// POST /api/maps/build {folder, install}: a job of the converter's kind
+/// (GET /api/convert/status shows it).
+pub fn build(body: &Value) -> Value {
+    let fail = |e: String| json!({"ok": false, "error": e});
+    let (dir, h) = match project(body["folder"].as_str().unwrap_or("")) { Ok(x) => x, Err(e) => return fail(e) };
+    let install = body["install"] != false;
+    let id = h["id"].as_str().unwrap_or("").to_string();
+    if !valid_id("tracks", &id) || crate::convert::is_stock("tracks", &id) {
+        return fail(format!("the map's id \"{id}\" cannot be used: 3 to 16 characters of a-z, 0-9 and _, starting with a letter"));
+    }
+    let Some(conv) = converter().filter(|_| able().1) else { return fail("this version of ACECM cannot build maps yet".into()) };
+    if install && procs::game_running() {
+        return fail("Close the game first: installing a map changes files the game keeps open.".into());
+    }
+    if !game_content().is_file() {
+        return fail("Assetto Corsa EVO's content.kspkg was not found - set the game folder in Settings".into());
+    }
+    let out = out_dir();
+    if let Err(e) = prepare_work(&out, 2 << 30) {
+        return fail(e);
+    }
+    {
+        let mut j = JOB.lock().unwrap();
+        if j.state == "running" {
+            return fail(format!("already working on {}", j.car));
+        }
+        if crate::convertclean::CLEANING.load(std::sync::atomic::Ordering::SeqCst) {
+            return fail("old files are being deleted - try again in a moment".into());
+        }
+        *j = Job::running(format!("map:{id}"), id.clone());
+    }
+    let args: Vec<String> = ["map", "build", &dir.to_string_lossy(), &out.to_string_lossy()].map(String::from).to_vec();
+    logs::info(format!("map editor: building {id}"));
+    std::thread::spawn(move || {
+        let _end = JobEnd;
+        let Some((code, secs, mut cancelled)) = run_converter(&conv, &args, &out) else { return };
+        let built = out.join(&id);
+        let mut res = Map::new();
+        let mut ok = code == 0 && built.join("ui").join("track_decl.json").is_file() && !cancelled;
+        if ok {
+            let c = check(&conv, &["check-track".into(), built.to_string_lossy().into_owned(), game_content().to_string_lossy().into_owned()]);
+            if c["ok"] != true {
+                ok = false;
+                res.insert("error".into(), json!("the built map failed the check - not installed (see Details)"));
+            }
+            res.insert("check".into(), c);
+            if !begin_install() {
+                (ok, cancelled) = (false, true);
+            }
+        }
+        res.insert("built".into(), json!(ok));
+        if ok && install {
+            match install_built(&built, &id, &[]) {
+                Ok((v, _)) => { res.insert("installed".into(), json!([v])); }
+                Err(e) => { ok = false; res.insert("error".into(), json!(e)); }
+            }
+        } else if !ok {
+            let e = if cancelled { "cancelled".to_string() } else { why_failed(code, &JOB.lock().unwrap().lines) };
+            res.entry("error").or_insert_with(|| json!(e));
+        }
+        res.insert("ok".into(), json!(ok));
+        res.insert("secs".into(), json!((secs * 10.0).round() / 10.0));
+        logs::info(format!("map editor: {id}: ok={ok} {secs:.0} s"));
+        let mut j = JOB.lock().unwrap();
+        j.state = if ok { "done" } else if cancelled { "cancelled" } else { "error" };
+        j.secs = secs;
+        j.result = Value::Object(res);
+    });
+    json!({"ok": true, "started": true, "id": h["id"]})
+}
+
+/// POST /api/maps/remove {folder}: the project goes to `_removed` beside the
+/// others, never away for good.
+pub fn remove(body: &Value) -> Value {
+    let (dir, _) = match project(body["folder"].as_str().unwrap_or("")) { Ok(x) => x, Err(e) => return json!({"ok": false, "error": e}) };
+    let bin = root().join("_removed");
+    let to = bin.join(format!("{} {}", dir.file_name().unwrap_or_default().to_string_lossy(), crate::convert::now()));
+    match std::fs::create_dir_all(&bin).and_then(|_| std::fs::rename(&dir, &to)) {
+        Ok(_) => json!({"ok": true, "kept": to.to_string_lossy()}),
+        Err(e) => json!({"ok": false, "error": format!("could not move the map: {e} (is it open in the editor?)")}),
+    }
+}
+
+/// GET /api/maps/preview?folder=
+pub fn preview(folder: &str) -> Option<PathBuf> {
+    project(folder).ok().map(|(d, _)| d.join("preview.png")).filter(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_make_ids() {
+        for (n, id) in [("My Map!", "my_map"), ("24h", "map_h"), ("Übungsplatz Süd", "bungsplatz_s"), ("--", "map")] {
+            let i = new_id(n);
+            assert!(i == id || i.starts_with(id), "{n}: {i}");
+            assert!(valid_id("tracks", &i), "{n}: {i}");
+        }
+        assert!(new_id("a very long name for a map").len() <= 16);
+    }
+
+    #[test]
+    fn projects_are_kept_inside_their_folder() {
+        for bad in ["", "..", "a/b", r"a\b", "x:", " x", ".git"] {
+            assert!(!folder_ok(bad), "{bad:?}");
+        }
+        assert!(folder_ok("My Map (2)"));
+    }
+}

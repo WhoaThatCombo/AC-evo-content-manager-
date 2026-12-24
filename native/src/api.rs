@@ -414,7 +414,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/trackdeploy" | "/api/tracks/missing" | "/api/splines"
             | "/api/share/auto" | "/api/browser/local" | "/api/lobby"
             | "/api/profiles" | "/api/server/status" | "/api/server/log"
-            | "/api/startmods" | "/api/freeroam/map" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
+            | "/api/startmods" | "/api/freeroam/map" | "/api/maps" | "/api/maps/preview" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
             | "/api/browser" | "/api/drive/status"
             | "/api/registry/list" | "/api/registry/manifest" | "/api/registry/file" | "/api/registry/pack" | "/api/registry/acemod"
             | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" | "/api/browser/needs"
@@ -455,6 +455,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/install/run" | "/api/install/remove" | "/api/update/apply" | "/api/app/restart"
             | "/api/app/show" | "/api/server_shortcut"
             | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/uninstall" | "/api/convert/cleanup"
+            | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/remove"
             | "/api/convert/track_start" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
             | "/api/evoview/profile" | "/api/evoview/launch" | "/api/evoview/stop" | "/api/evoview/bind"
             | "/api/evoview/ffb" | "/api/evoview/wheel_setup" | "/api/evoview/host" | "/api/evoview/host_stop"
@@ -588,6 +589,19 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (true, "/api/convert/track_open") if !auth::is_loopback(&peer) => json_resp(403, &json!({"ok": false, "error": "only on the PC running ACECM"})),
         (true, "/api/convert/track_open") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::open(&b)).await) }
         (true, "/api/convert/track_start") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::start(&b)).await) }
+        // the Track editor page
+        (false, "/api/maps") => json_resp(200, &blocking(crate::mapeditor::list).await),
+        (false, "/api/maps/preview") => {
+            let f = q_get(&query, "folder").unwrap_or_default();
+            match tokio::task::spawn_blocking(move || crate::mapeditor::preview(&f)).await.ok().flatten() {
+                Some(p) => png(&p),
+                None => json_resp(404, &json!({"ok": false})),
+            }
+        }
+        (true, "/api/maps/new") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::create(&b)).await) }
+        (true, "/api/maps/open") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::open(&b)).await) }
+        (true, "/api/maps/build") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::build(&b)).await) }
+        (true, "/api/maps/remove") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::remove(&b)).await) }
         (true, "/api/convert/track_install") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::install_api(&b)).await) }
         (true, "/api/convert/track_uninstall") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::uninstall(&b)).await) }
         (true, "/api/convert/uninstall") => { let b = body.clone(); json_resp(200, &blocking(move || crate::convert::uninstall(&b)).await) }

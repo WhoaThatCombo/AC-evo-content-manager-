@@ -55,9 +55,43 @@ fn places(scene: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// Where a map lets you start: its pit places, then its grid.
+fn f32s(field: u64, v: f64) -> Vec<u8> {
+    let mut o = varint((field << 3) | 5);
+    o.extend((v as f32).to_le_bytes());
+    o
+}
+
+/// A place's transform as a scene stores it, from [x, y, z, yaw].
+fn transform(p: &[f64]) -> Vec<u8> {
+    let v = |a: [f64; 3]| -> Vec<u8> { a.iter().enumerate().flat_map(|(i, x)| f32s(i as u64 + 1, *x)).collect() };
+    let mut o = emit_bytes(1, &v([p[0], p[1], p[2]]));
+    o.extend(emit_bytes(2, &v([0.0, p[3], 0.0])));
+    o.extend(emit_bytes(3, &v([1.0, 1.0, 1.0])));
+    o
+}
+
+/// The places the map's maker named (ui\freeroam.json, written by the map
+/// builder): {"places": [{"name", "spots": [[x, y, z, yaw], ...]}]}
+fn named(display: &str, dir: &Path) -> Vec<Group> {
+    let Some(v) = std::fs::read(dir.join("ui").join("freeroam.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return vec![] };
+    let mut out: Vec<Group> = vec![];
+    for p in v["places"].as_array().into_iter().flatten().take(100) {
+        let name: String = p["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
+        let places: Vec<Vec<u8>> = p["spots"].as_array().into_iter().flatten().take(500)
+            .filter_map(|s| s.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()))
+            .filter(|s| s.len() == 4 && s.iter().all(|x| x.is_finite() && x.abs() < 1e6)).map(|s| transform(&s)).collect();
+        let name = format!("{display} - {name}");
+        if !places.is_empty() && !name.ends_with("- ") && !out.iter().any(|g| g.name == name) {
+            out.push(Group { name, places });
+        }
+    }
+    out
+}
+
+/// Where a map lets you start: the places its maker named, its pit places,
+/// then its grid.
 pub fn groups(display: &str, t: &trackdeploy::TrackFolder) -> Vec<Group> {
-    let mut out = vec![];
+    let mut out = named(display, &Path::new(&trackimport::tracks_dir()).join(&t.own_folder));
     for (what, prefix) in [("Pit lane", r"\containers\spawnpoints_pitlane"), ("Start grid", r"\containers\spawnpoints_grid")] {
         let found: Vec<_> = t.files.iter().filter(|(k, _)| k.to_lowercase().contains(prefix)).map(|(_, b)| places(b)).collect();
         // (several layouts: the one with the most places)
@@ -95,8 +129,8 @@ fn with_groups(table: &[u8], display: &str, gs: &[Group]) -> Result<Vec<u8>, Str
     let ours = format!("{display} - ");
     let rows: Vec<Vec<u8>> = gs.iter().map(group_row).collect();
     tracktables::replace_rows_exact(table, &|r| {
-        let n = group_name(r);
-        n.starts_with(&ours) && (n.ends_with("Pit lane") || n.ends_with("Start grid"))
+        // (of an earlier set-up too, whatever the places were called then)
+        group_name(r).starts_with(&ours)
     }, &rows)
 }
 
@@ -344,6 +378,21 @@ mod tests {
         assert_eq!(number_in(&once, "My Map - Start grid"), Some(1));
         assert_eq!(number_in(&once, "Nowhere"), None);
         assert!(once.len() > other.len());
+    }
+
+    #[test]
+    fn a_maker_names_places() {
+        let d = std::env::temp_dir().join(format!("acecm_fr_{}", std::process::id()));
+        std::fs::create_dir_all(d.join("ui")).unwrap();
+        std::fs::write(d.join("ui").join("freeroam.json"),
+            r#"{"places": [{"name": "Harbour", "spots": [[1, 2, 3, 90], [4, 5, 6]]}, {"name": "", "spots": [[1, 2, 3, 4]]}, {"name": "Empty", "spots": []}]}"#).unwrap();
+        let g = named("My Map", &d);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(g.iter().map(|g| (g.name.as_str(), g.places.len())).collect::<Vec<_>>(), [("My Map - Harbour", 1)]);
+        // the same bytes a scene holds: position, then rotation about y
+        let t = crate::pb::walk(&g[0].places[0]).unwrap();
+        assert_eq!(t.iter().map(|f| f.num).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(crate::pb::walk(t[1].val.bytes()).unwrap()[1].val.bytes(), 90f32.to_le_bytes());
     }
 
     #[test]

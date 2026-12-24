@@ -2242,6 +2242,13 @@ async function drivePage() {
     if (via === 'local' && !sel.local_id) {
       toast('Pick one of your ACECM servers first', true); return;
     }
+    // a map you do not have: say so before the game tries to load it
+    if (via === 'server') {
+      const s = serverOf();
+      if (s && driveLocal && driveLocal.track_map && !ownTrack(s)
+          && !await ask(`This server runs "${s.track}", and no map of that name is installed here.\n\n`
+            + 'If you have it under another name, go on. If not, use Get content on the server first.', 'Join anyway')) return;
+    }
     driveBtn.disabled = true;
     driveBtn.textContent = 'Starting…';
     const r = await api('drive', {

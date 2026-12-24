@@ -47,6 +47,7 @@ pub mod livery;
 pub mod lobbybackend;
 pub mod lobbyproxy;
 pub mod lobby;
+pub mod mapeditor;
 pub mod lobbyfetch;
 pub mod logs;
 pub mod misc;

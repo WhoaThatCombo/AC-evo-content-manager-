@@ -13,6 +13,7 @@ const PAGES = {
   logs: ['Logs', 'What ACECM did, and every error in full', logsPage],
   settings: ['Settings', 'Paths and ports', settingsPage],
   convert: ['Convert', 'Assetto Corsa cars and tracks into EVO mods', convertPage],
+  maps: ['Track editor', 'Make your own maps and change the ones you have', mapsPage],
   // evoview's driving mode (14d-evoview.js): its own section, not on Home
   evodrive: ['evoview', 'Drive evoview on any track, with any car', evoDrivePage],
   evoonline: ['evoview online', 'Host and join evoview servers: AC1 and EVO cars and tracks', evoOnlinePage],
@@ -37,6 +38,7 @@ const SECTIONS = [
   { id: 'content', label: 'Content', pages: [['content', 'Install & share'],
                                              ['tracks', 'Tracks']] },
   { id: 'convert', label: 'Convert', pages: [['convert', 'Cars & tracks']] },
+  { id: 'maps', label: 'Track editor', pages: [['maps', 'Your maps']] },
   { id: 'evoview', label: 'evoview', pages: [['evodrive', 'Drive'], ['evoonline', 'Online'],
                                              ['evocontrols', 'Controls'],
                                              ['evographics', 'Graphics'],
@@ -58,6 +60,8 @@ const SECTION_ICON = {
   settings: _ico('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/>'
     + '<circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
   convert: _ico('<path d="M4 7h12l-3-3M20 17H8l3 3"/>'),
+  // a road winding to a flag
+  maps: _ico('<path d="M5 21c0-5 9-4 9-9s-6-4-6-8"/><path d="M15 21V11l5 2.5-5 2.5"/>'),
   // a gauge: evoview is where you drive
   evoview: _ico('<path d="M4.5 17.5a8.5 8.5 0 1 1 15 0"/><path d="M12 14l4.5-5"/>'
     + '<circle cx="12" cy="14" r="1.6"/><path d="M7.5 8.5 8.6 9.6M12 5.5V7"/>'),
