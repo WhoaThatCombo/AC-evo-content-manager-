@@ -136,6 +136,16 @@ fn converter(repo: &Path) -> Option<PathBuf> {
     }
     // after the clean-up above, which drops this build's own target dir
     cmd.env("CARGO_TARGET_DIR", &target);
+    // a build that ships (build.py): the folders of this PC do not go into the
+    // exe. ACECM_REMAP: from=to|from=to. As --config they are added to the
+    // converter's own flags instead of taking their place
+    println!("cargo:rerun-if-env-changed=ACECM_REMAP");
+    if let Ok(m) = std::env::var("ACECM_REMAP") {
+        let flags: Vec<String> = m.split('|').filter(|x| !x.is_empty()).map(|x| format!("'--remap-path-prefix={x}'")).collect();
+        for t in ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"] {
+            cmd.arg("--config").arg(format!("target.{t}.rustflags=[{}]", flags.join(", ")));
+        }
+    }
     match cmd.status() {
         Ok(s) if s.success() => {}
         Ok(s) => panic!("building the converter (converter/) failed: {s}"),
