@@ -1,7 +1,7 @@
 //! Three small mods of the game's exe, both found by the shape of the code (the
 //! addresses move with every update) and refused when anything differs:
 //!
-//! * `fast`: a start waits a lot for nothing. Five parts, each on its own:
+//! * `fast`: a start waits a lot for nothing. Seven parts, each on its own:
 //!   - the package sort: at boot the game reads the file table of
 //!     content.kspkg and of every mod package, and after EACH one sorts its
 //!     two path lists, 180,000 entries, again: 44 s with 47 car mods. Sorted
@@ -18,6 +18,10 @@
 //!     that are there first: that waited 2 s for one long job.
 //!   - Streamline (DLSS), 2 s of checking its files, starts on a thread beside
 //!     the reading of the packages. Should that fail, it starts as before.
+//!   - the names of the mod cars' sounds: FMOD makes the game wait 21 ms for
+//!     each car; now once for all.
+//!   - the files of all cars are looked for on a thread, 1 to 4 s, while the
+//!     sound starts.
 //! * `skip`: started with `-url=<anything>`, the game shows its loading screen
 //!   where it would open the menu, once. Drive then joins a server from there
 //!   and the menu is never seen. (`-url` does nothing else but skip the intro;
@@ -134,7 +138,7 @@ impl Image {
                 if e == 0 {
                     break;
                 }
-                if e >> 63 == 0 && self.text(d, self.base + e + 2) == name.as_bytes() {
+                if e >> 63 == 0 && at(e + 2).and_then(|o| d.get(o..o + name.len() + 1)).is_some_and(|b| b.starts_with(name.as_bytes()) && b[name.len()] == 0) {
                     return Ok(self.base + slots + 8 * k as u64);
                 }
             }
@@ -683,6 +687,153 @@ fn early(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
     ])
 }
 
+/// Where the parts keep what they must remember, in the spare zeroes: `early`
+/// has 0 to 108, `live` 200 to 280.
+const SOUNDS_FLAG: u64 = 0x110;
+const CARS_DATA: u64 = 0x120;
+
+/// The names of the mod cars' sounds: FMOD lets the game wait 21 ms for every
+/// car's list, one after the other. Now it is told not to wait, and after the
+/// last car the game waits for all of them at once; then each gets its id and
+/// its names from the game's own functions, in the same order.
+fn sounds(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    // the loader of a bank (audio, &path, ..) calls loadBankMemory(system,
+    // bytes, length, copy them, flags = 0, &entry.bank), and at its end has the
+    // names of the bank read (audio, bank)
+    let fmod = only(d, im, "48 8d 7e 30 48 89 7c 24 28 c7 44 24 20 00 00 00 00 45 33 c9 45 8b c5 48 8b d3 49 8b 4f 78 e8 ?4 48 8d 5e 38 85 c0", "the bank loader")? + 30;
+    let names = only(d, im, "48 8b 17 49 8b cf e8 ?4 8b 03 e9 ?4", "the bank's names")? + 6;
+    if !(fmod..fmod + 0x300).contains(&names) {
+        return Err("the bank's names: elsewhere".into());
+    }
+    let names = im.rel(d, names + 1);
+    // the loop over the cars' sfx/master_bank.strings.bank, and the bank after it
+    let each = only(d, im, "48 8d 4c 24 70 e8 ?4 c5 f8 10 00 c5 f8 11 85 ?4 4c 8d 8d ?4 45 33 c0 48 8d 95 ?4 49 8b cf e8 ?4 90 48 8d 8d ?4 e8 ?4 90 48 8d 8d ?4 e8 ?4 90 48 8d 8d ?4 e8 ?4 48 83 c3 20 48 3b df", "the loop over the sounds")? + 42;
+    let next = memchr::memmem::find(&d[each..each + 0x140], b"\x45\x33\xc0\x48\x8d\x15").map(|i| each + i).filter(|o| im.text(d, im.rel(d, o + 6)) == b"content/sfx/master_bank.bank")
+        .ok_or("the bank after the cars' ones: another")?;
+    let last = memchr::memmem::find(&d[next..next + 0x40], b"\x49\x8b\xcf\xe8").map(|i| next + i + 3).ok_or("the bank after the cars' ones: other code")?;
+    let (mut load, mut real) = (im.rel(d, each + 1), im.rel(d, fmod + 1));
+    let mine = "48 8d 05 ?4 c6 00 01 e9";
+    let have = im.starts(d, load, mine).then_some(load);
+    if let Some(o) = have.and_then(|h| im.off(h)) {
+        load = im.rel(d, o + 11);
+        real = im.rel(d, o + 36);
+    } else if im.rel(d, last + 1) != load {
+        return Err("the bank after the cars' ones: another loader".into());
+    }
+    if !im.off(im.call(d, each + 1)).is_some_and(|o| have.is_some() || (o..o + 0x1000).contains(&fmod)) {
+        return Err("the loop over the sounds: another loader".into());
+    }
+    let flag = im.spare.0 + SOUNDS_FLAG;
+    if flag + 1 > im.spare.1 {
+        return Err("no room for data".into());
+    }
+    let (flush, state, id) = (im.import(d, "?flushCommands@System@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ")?,
+        im.import(d, "?getLoadingState@Bank@Studio@FMOD@@QEBA?AW4FMOD_RESULT@@PEAW4FMOD_STUDIO_LOADING_STATE@@@Z")?,
+        im.import(d, "?getID@Bank@Studio@FMOD@@QEBA?AW4FMOD_RESULT@@PEAUFMOD_GUID@@@Z")?);
+    let (samples, unload, sleep) = (im.import(d, "?loadSampleData@Bank@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ")?,
+        im.import(d, "?unload@Bank@Studio@FMOD@@QEAA?AW4FMOD_RESULT@@XZ")?, im.import(d, "Sleep")?);
+    let k = place(d, im, have, |k| {
+        // a car's bank: note it, and on to the loader. (No frame of its own
+        // here, so that an error of the game's finds its way)
+        k.go("48 8d 05", flag).hex("c6 00 01").go("e9", load);
+        // ... which says so to FMOD: flags = 1, do not wait
+        k.label("fmod").go("48 8d 05", flag).hex("80 38 00 74 08 c7 44 24 28 01 00 00 00").go("e9", real);
+
+        // the bank after them (rcx = audio, rdx, r8, r9): first wait until FMOD
+        // has done all it was told
+        k.label("all").hex("48 83 ec 78 48 89 4c 24 38 48 89 54 24 40 4c 89 44 24 48 4c 89 4c 24 50 48 89 5c 24 58 48 89 74 24 60");
+        k.go("48 8d 05", flag).hex("c6 00 00 48 8b 49 78").go("ff 15", flush);
+        // the list of banks, audio+130: next, .., +30 id, +40 bank, +48 state
+        k.hex("48 8b 44 24 38 48 8b b0 30 01 00 00 48 8b 1e");
+        k.label("bank").hex("48 3b de").to("0f 84", "end");
+        // "loaded", but without its id: one of ours
+        k.hex("83 7b 48 02").to("0f 85", "next").hex("48 8b 43 30 48 0b 43 38").to("0f 85", "next");
+        k.label("wait").hex("c7 44 24 30 02 00 00 00 48 8d 54 24 30 48 8b 4b 40").go("ff 15", state).hex("85 c0").to("0f 85", "broken");
+        k.hex("83 7c 24 30 02").to("0f 85", "ready").hex("b9 01 00 00 00").go("ff 15", sleep).to("e9", "wait");
+        // its id, its samples (a list of names has none), its names, as the loader does it
+        k.label("ready").hex("83 7c 24 30 03").to("0f 85", "broken");
+        k.hex("48 8d 53 30 48 8b 4b 40").go("ff 15", id).hex("48 8b 4b 40").go("ff 15", samples);
+        k.hex("48 8b 4c 24 38 48 8b 53 40").go("e8", names).to("e9", "next");
+        // broken: FMOD forgets it, and state 4, as the loader says it
+        k.label("broken").hex("48 8b 4b 40").go("ff 15", unload).hex("c7 43 48 04 00 00 00 48 c7 43 40 00 00 00 00");
+        k.label("next").hex("48 8b 1b").to("e9", "bank");
+        k.label("end").hex("48 8b 4c 24 38 48 8b 54 24 40 4c 8b 44 24 48 4c 8b 4c 24 50 48 8b 5c 24 58 48 8b 74 24 60 48 83 c4 78").go("e9", load);
+    })?;
+    Ok(vec![
+        Site { off: each, old: call(im, each, load), new: call(im, each, k.at) },
+        Site { off: fmod, old: call(im, fmod, real), new: call(im, fmod, k.addr("fmod")) },
+        Site { off: last, old: call(im, last, load), new: call(im, last, k.addr("all")) },
+        k.site(im)?,
+    ])
+}
+
+/// The cars' data: the game looks for all files of all cars and gives them to
+/// the loading threads; only the looking stands in the way of the start. It
+/// goes to a thread of its own, and the start goes on with the sound. It waits
+/// for that thread before the first frame: what comes there asks whether the
+/// loading threads are done with the list, and must see all of it. (Reading a
+/// file is the loading threads' work, as before: an error there is kept in the
+/// list. An error in the looking itself ends the start, as it always did.)
+fn cars(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    // look(list, files, &folder); the folder "content\cars" was made before it
+    let look = only(d, im, "48 8d 15 ?4 48 8d 8d ?4 e8 ?4 90 48 8b 96 b8 12 00 00 4c 8d 85 ?4 48 8b 12 48 8b cb e8 ?4 90 48 8d 8d ?4 e8 ?4", "the cars' data")?;
+    if im.text(d, im.rel(d, look + 3)) != b"content\\cars" {
+        return Err("the cars' data: another folder".into());
+    }
+    let look = look + 40;
+    // the game's client: made by the function with that call, then run
+    let made = only(d, im, "48 8d 8d ?4 e8 ?4 ?? ?? ?? ?? ?? ?? ?? ?? 48 89 44 24 50 c6 44 24 60 00 44 89 7c 24 64 48 8d 05 ?4 48 89 44 24 58", "the end of the boot")?;
+    let boot = im.call(d, made + 8);
+    if !(boot..boot + 0x2000).contains(&im.at(look)) {
+        return Err("the end of the boot: another one".into());
+    }
+    let done = made + 12;
+    let mine = "48 83 ec 38 4c 8d 15 ?4 49 89 0a";
+    let mut real = im.rel(d, look + 1);
+    let have = im.starts(d, real, mine).then_some(real);
+    let (thread, wait, close) = (im.import(d, "_beginthreadex")?, im.import(d, "WaitForSingleObject")?, im.import(d, "CloseHandle")?);
+    if let Some(o) = have.and_then(|h| im.off(h)) {
+        // (its last bytes: call look; xor eax, eax; add rsp, 28; ret)
+        let t = o + CARS_CALL;
+        real = im.rel(d, t);
+    }
+    let (block, handle) = (im.spare.0 + CARS_DATA, im.spare.0 + CARS_DATA + 0x30);
+    if handle + 8 > im.spare.1 {
+        return Err("no room for data".into());
+    }
+    let lea = [&[0x90, 0x48, 0x8d, 0x85], &d[made + 3..made + 7]].concat();
+    let k = place(d, im, have, |k| {
+        // the block: list, files, the folder (a string of 32 bytes: 16, its
+        // length, its room)
+        k.hex("48 83 ec 38").go("4c 8d 15", block).hex("49 89 0a 49 89 52 08 48 89 4c 24 40 48 89 54 24 48 4c 89 44 24 50");
+        k.hex("c4 c1 78 10 00 c4 c1 78 10 48 10 c4 c1 78 11 42 10 c4 c1 78 11 4a 20");
+        // _beginthreadex(0, 0, thread, 0, 0, 0)
+        k.hex("33 c9 33 d2").to("4c 8d 05", "thread").hex("45 33 c9 48 89 4c 24 20 48 89 4c 24 28").go("ff 15", thread).go("48 89 05", handle);
+        k.hex("48 8b 4c 24 40 48 8b 54 24 48 4c 8b 44 24 50 48 83 c4 38 48 85 c0").to("0f 84", "here");
+        // the folder belongs to the thread: the caller's is empty now
+        k.hex("33 c0 66 41 89 00 49 89 40 10 49 c7 40 18 07 00 00 00 c3");
+        k.label("here").go("e9", real);
+
+        // after the boot, in its caller: wait, once
+        k.label("done").go("48 8b 0d", handle).hex("48 85 c9").to("0f 84", "go");
+        k.hex("ba ff ff ff ff").go("ff 15", wait).go("48 8b 0d", handle).go("ff 15", close).hex("33 c0").go("48 89 05", handle);
+        k.label("go").put(&lea).go("e9", im.at(done + 8));
+
+        k.label("thread").hex("48 83 ec 28").go("48 8d 05", block).hex("48 8b 08 48 8b 50 08 4c 8d 40 10");
+        k.go("e8", real).hex("33 c0 48 83 c4 28 c3");
+    })?;
+    if k.b.len() != CARS_CALL + 4 + 7 {
+        return Err("the cars' data: a mistake in the new code".into());
+    }
+    Ok(vec![
+        Site { off: look, old: call(im, look, real), new: call(im, look, k.at) },
+        Site { off: done, old: lea.clone(), new: jump(im, done, k.addr("done"), 8) },
+        k.site(im)?,
+    ])
+}
+/// Where in that code the address of the game's function stands.
+const CARS_CALL: usize = 230;
+
 /// The code of `live` as live/make.py built it: five u32 (its length, its entry,
 /// its data block, how many unwind entries, how many fixes), those, the code.
 const LIVE: &[u8] = include_bytes!("../live/live.bin");
@@ -1012,7 +1163,7 @@ type Part = fn(&[u8], &Image) -> Result<Vec<Site>, String>;
 /// left out; the others still help.
 fn parts(m: Mod) -> &'static [Part] {
     match m {
-        Mod::Fast => &[fast, tables, pipelines, threads, early],
+        Mod::Fast => &[fast, tables, pipelines, threads, early, sounds, cars],
         Mod::Skip => &[skip, stay],
         Mod::Live => &[live],
     }
@@ -1181,6 +1332,10 @@ mod tests {
                 assert!(change(&now, m, false).unwrap().is_none(), "{m:?} is in already");
                 now = change(&now, m, true).unwrap().unwrap();
                 assert!(change(&now, m, true).unwrap().is_none(), "{m:?} not seen as in");
+                let im = Image::read(&now).unwrap();
+                for (i, p) in parts(m).iter().enumerate() {
+                    assert_eq!(p(&now, &im).and_then(|s| applied(&now, &s)), Ok(true), "{m:?}, part {i}");
+                }
             }
             if let Ok(p) = std::env::var("ACECM_TEST_OUT") {
                 std::fs::write(p, &now).unwrap();
@@ -1246,7 +1401,8 @@ mod tests {
     /// (ACECM_TEST_EXE as above, more than one with ; between.)
     #[test]
     fn parts_go_in_and_out_in_any_order() {
-        const ALL: [(&str, Part); 8] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip), ("live", live), ("stay", stay)];
+        const ALL: [(&str, Part); 10] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip), ("live", live), ("stay", stay), ("sounds", sounds), ("cars", cars)];
+        const FAST: [usize; 7] = [0, 1, 2, 3, 4, 8, 9];
         for p in std::env::var("ACECM_TEST_EXE").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
             let d = std::fs::read(p).unwrap();
             let im = Image::read(&d).unwrap();
@@ -1259,7 +1415,7 @@ mod tests {
                 assert_eq!(applied(now, &s), Ok(on), "{from}: {} after", ALL[i].0);
             };
             // no two parts change the same bytes, all in at once
-            for i in 0..8 {
+            for i in 0..10 {
                 flip(&mut now, i, true, "all");
             }
             let mut took: Vec<(usize, usize)> = ALL.iter().flat_map(|(_, p)| p(&now, &im).unwrap()).map(|s| (s.off, s.off + s.new.len())).collect();
@@ -1267,7 +1423,7 @@ mod tests {
             assert!(took.windows(2).all(|w| w[0].1 <= w[1].0), "two parts at the same place");
             now = d.clone();
             // in one order, out in another
-            let orders = [[0, 1, 2, 3, 4, 5, 6, 7], [7, 6, 5, 4, 3, 2, 1, 0], [3, 0, 6, 4, 7, 5, 2, 1], [4, 3, 5, 1, 6, 0, 2, 7], [2, 7, 5, 1, 4, 3, 0, 6], [1, 6, 4, 0, 2, 5, 3, 7]];
+            let orders = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4, 3, 2, 1, 0], [3, 0, 8, 6, 4, 9, 7, 5, 2, 1], [9, 4, 3, 5, 1, 6, 8, 0, 2, 7], [2, 7, 5, 1, 4, 9, 3, 0, 6, 8], [8, 1, 6, 4, 0, 2, 9, 5, 3, 7]];
             for (n, o) in orders.iter().enumerate() {
                 for i in *o {
                     flip(&mut now, i, true, "in");
@@ -1281,20 +1437,20 @@ mod tests {
             for i in [0, 3, 4] {
                 flip(&mut now, i, true, "mixed");
             }
-            for (i, on) in [(3, false), (5, true), (3, true), (6, true), (0, false), (2, true), (0, true), (6, false), (4, false), (1, true), (4, true), (6, true)] {
+            for (i, on) in [(3, false), (5, true), (9, true), (3, true), (6, true), (0, false), (8, true), (2, true), (0, true), (6, false), (4, false), (9, false), (1, true), (4, true), (6, true)] {
                 flip(&mut now, i, on, "mixed");
             }
-            for i in 0..7 {
+            for i in [0, 1, 2, 3, 4, 5, 6, 8] {
                 flip(&mut now, i, false, "mixed out");
             }
             assert!(now == d, "mixed: not the original again");
             // what older ACECMs made: the switch puts in what is missing
-            for have in [&[0][..], &[0, 1], &[0, 5], &[5, 0], &[3]] {
+            for have in [&[0][..], &[0, 1], &[0, 5], &[5, 0], &[3], &[0, 1, 2, 3, 4], &[9, 5]] {
                 for i in have {
                     flip(&mut now, *i, true, "older");
                 }
                 now = change(&now, Mod::Fast, true).unwrap().unwrap();
-                assert!(ALL[..5].iter().all(|(_, p)| applied(&now, &p(&now, &im).unwrap()) == Ok(true)));
+                assert!(FAST.iter().all(|i| applied(&now, &ALL[*i].1(&now, &im).unwrap()) == Ok(true)));
                 now = change(&now, Mod::Fast, false).unwrap().unwrap();
                 if have.contains(&5) {
                     flip(&mut now, 5, false, "older");
