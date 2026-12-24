@@ -556,7 +556,7 @@ pub fn start(mode: &str) -> Value {
         if !procs::alive(pid) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(50));
     }
     // ⚠ never leave a late child running after calling it a failure
     if let Some(m) = PROCS.lock().unwrap().as_mut() {

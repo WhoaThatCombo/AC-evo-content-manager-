@@ -159,16 +159,43 @@ fn client_launch_cmd(exe: &str, args: &[String]) -> Result<Vec<String>, String> 
     Err("direct launch under Proton is not ported yet".into())
 }
 
-fn spawn(argv: &[String], cwd: &str, env: &[(String, String)]) -> std::io::Result<()> {
+fn spawn(argv: &[String], cwd: &str, env: &[(String, String)]) -> std::io::Result<std::process::Child> {
     let mut c = std::process::Command::new(&argv[0]);
     c.args(&argv[1..]).current_dir(cwd);
     for (k, v) in env {
         c.env(k, v);
     }
-    let r = c.spawn().map(|_| ());
+    let r = c.spawn();
     // the caller polls for this process next (snapshot cache)
     procs::invalidate_snapshot();
     r
+}
+
+/// Is the exe we started still there once Steam had its say? ⚠ The refusal
+/// comes after steam_api initialises, seconds in, so this waits - but only
+/// until the answer is known: its own UI answering is long past that check,
+/// and an exe that has ended was refused. ⚠ Then 3 s more: Steam may start a
+/// copy of its own, which counts.
+fn stayed(child: &mut std::process::Child, limit: Duration) -> bool {
+    let t0 = Instant::now();
+    let mut ended: Option<Instant> = None;
+    while t0.elapsed() < limit && !ended.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
+        if ended.is_none() {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                ended = Some(Instant::now());
+            } else if crate::gameui::listening() {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    procs::invalidate_snapshot();
+    procs::game_running()
+}
+
+/// Will the next start be our own (not handed to Steam)?
+pub fn goes_direct() -> bool {
+    !is_elevated() && !refusal_holds(config::load().get("direct_launch_refused"), &exe_stamp(&backend::game_exe()), now_secs())
 }
 
 /// Start the client, rewriting the exe first so Steam cannot skip us.
@@ -304,11 +331,8 @@ pub fn launch_game(extra_args: &[String]) -> Value {
             Ok(c) => {
                 cmd = c;
                 match spawn(&cmd, &cwd, &env) {
-                    Ok(()) => {
-                        // ⚠ wait, then check it is STILL there: the refusal
-                        // comes after steam_api initialises
-                        std::thread::sleep(Duration::from_secs(if cfg!(windows) { 8 } else { 25 }));
-                        if procs::game_running() {
+                    Ok(mut child) => {
+                        if stayed(&mut child, Duration::from_secs(if cfg!(windows) { 8 } else { 25 })) {
                             via = "exe".into();
                             tried_direct = json!("ok");
                         } else {

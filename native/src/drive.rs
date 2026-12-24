@@ -785,7 +785,7 @@ fn wait_server(prof: &Value, seconds: f64) -> Result<Value, Cancelled> {
         if truthy(last.get("tcp_open")) {
             return Ok(last);
         }
-        sleep(0.8)?;
+        sleep(0.3)?;
     }
     last["tcp_open"] = json!(port_open(tcp));
     Ok(last)
@@ -834,9 +834,12 @@ fn close_running_game() -> Result<(), Cancelled> {
     let q = gameui::quit_game();
     logs::info(format!("drive: closing the running game first: {q}"));
     let t0 = Instant::now();
-    while game_running() && t0.elapsed() < Duration::from_secs(20) {
-        sleep(1.0)?;
+    // (the processes themselves, not the 1.5 s old list of them)
+    let pids = procs::pids_named(&["AssettoCorsaEVO"]);
+    while pids.iter().any(|p| procs::alive(*p)) && t0.elapsed() < Duration::from_secs(20) {
+        sleep(0.2)?;
     }
+    procs::invalidate_snapshot();
     if game_running() {
         for pid in procs::pids_named(&["AssettoCorsaEVO"]) {
             procs::kill(pid);
@@ -845,10 +848,12 @@ fn close_running_game() -> Result<(), Cancelled> {
     }
     let t1 = Instant::now();
     while game_running() && t1.elapsed() < Duration::from_secs(10) {
-        sleep(0.5)?;
+        sleep(0.2)?;
+        procs::invalidate_snapshot();
     }
-    // Steam needs a moment to see the old instance gone before it launches again
-    sleep(3.0)?;
+    // Steam needs a moment to see the old instance gone before IT launches
+    // again; our own start only needs the game's files let go of
+    sleep(if launch::goes_direct() { 1.0 } else { 3.0 })?;
     Ok(())
 }
 
