@@ -169,13 +169,13 @@ async function settingsPage() {
   // ---- faster start ------------------------------------------------------
   const boot = el('div', 'card');
   boot.innerHTML = '<h2>Faster start</h2>'
-    + '<div class="tiny dim" style="margin-bottom:10px">Two small changes to '
+    + '<div class="tiny dim" style="margin-bottom:10px">Small changes to '
     + 'the game\'s program file. ACECM keeps a copy of it and puts them back '
     + 'after a game update. Close the game first.</div>';
   const mods = [
-    ['fast', 'Read mods once at start',
-      'The game sorts its whole file list again for every installed mod. '
-      + 'Sorting it once saves about 35 seconds with 47 car mods.'],
+    ['fast', 'Start the game faster',
+      'The game reads your mods once and no longer waits for its shaders. '
+      + 'Saves about 50 seconds with 47 car mods, less with fewer.'],
     ['skip', 'Drive goes straight to the track',
       'Drive starts or joins from the loading screen. The menu opens when '
       + 'you leave the session, or when a server turns you away.'],
