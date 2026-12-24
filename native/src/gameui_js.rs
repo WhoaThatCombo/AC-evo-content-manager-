@@ -254,6 +254,11 @@ pub const MINIMAP: &str = r###"
   if (!P.__acecmLoad) P.__acecmLoad = P.load;
   P.load = function(p){ return P.__acecmLoad.call(this, !p || /eifel\.terrainchart$/.test(p) ? path : p); };
   window.__acecmChart = path;
+  /* as after a resize: with the size it knows it would not load at all */
+  el.lastCanvasSize = null;
+  el.tileElements = [];
+  el.tileMap = {};
+  if (el.mapTiles) el.mapTiles.textContent = '';
   try { el.initMap(false, function(){ if (el.centerOnPlayer) el.centerOnPlayer(); }); } catch (x) { return 'fail:' + x; }
   return 'set';
 })
