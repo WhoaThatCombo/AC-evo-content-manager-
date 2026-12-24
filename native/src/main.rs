@@ -250,8 +250,12 @@ fn main() {
     });
     // fill the Convert page's car / track list caches once the window is up,
     // so the first visit is as quick as the second (cold tracks list: ~0.5 s)
+    // - for those who convert: it opens every AC1 car and starts the converter
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(3));
+        if !acecm::convert::used() {
+            return;
+        }
         let _ = acecm::convert::cars();
         let _ = acecm::converttrack::tracks();
     });

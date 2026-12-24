@@ -24,7 +24,7 @@ pub(crate) fn has_layouts(dir: &Path) -> bool {
 pub(crate) fn layouts(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().filter(|e| {
         let n = e.file_name().to_string_lossy().to_lowercase();
-        e.path().is_dir() && n != "ui" && n != "skins" && e.path().join("data").join("surfaces.ini").is_file()
+        n != "ui" && n != "skins" && crate::convert::is_dir_entry(e) && e.path().join("data").join("surfaces.ini").is_file()
     }).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     v.sort();
     v
@@ -75,14 +75,15 @@ pub fn tracks() -> Value {
             }
             let mut t = ui_track(p, ls.first().map(|x| x.as_str()));
             t.insert("layouts".into(), json!(ls));
-            t.insert("protected".into(), json!(used_kn5s(p).iter().any(|k| kn5_protected(k))));
-            t.insert("encrypted".into(), json!(used_kn5s(p).iter().any(|k| crate::convert::kn5_marked(k))));
+            let used = used_kn5_stamps(p);
+            t.insert("protected".into(), json!(used.iter().any(|(k, st)| crate::convert::kn5_protected_at(k, *st))));
+            t.insert("encrypted".into(), json!(used.iter().any(|(k, st)| crate::convert::kn5_marked_at(k, *st))));
             Some(t)
         }) else { continue };
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut t = base;
         t.insert("folder".into(), json!(folder));
-        if crate::convert::from_extra("tracks", &p) {
+        if !p.starts_with(&root) {
             t.insert("from".into(), json!(p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
         }
         let key = format!("track:{folder}");
@@ -136,7 +137,17 @@ pub fn image(folder: &str, layout: &str, outline: bool) -> Option<PathBuf> {
 /// else <folder>.kn5). Spare copies kept in sub-folders ("Enhanced Version")
 /// don't count towards a track being locked.
 pub(crate) fn used_kn5s(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = Vec::new();
+    used_kn5_stamps(dir).into_iter().map(|k| k.0).collect()
+}
+
+/// ... with each one's stamp. Most are in the track's own folder, whose
+/// listing has them (a big track names hundreds, and asking each opens it).
+fn used_kn5_stamps(dir: &Path) -> Vec<(PathBuf, (u64, u64))> {
+    use crate::convert::stamp_of;
+    let own: std::collections::HashMap<String, (u64, u64)> = crate::convert::car_kn5_stamps(dir).into_iter()
+        .filter_map(|(p, st)| Some((p.file_name()?.to_string_lossy().to_lowercase(), st))).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut v: Vec<(PathBuf, (u64, u64))> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_lowercase();
@@ -149,19 +160,24 @@ pub(crate) fn used_kn5s(dir: &Path) -> Vec<PathBuf> {
                 if !k.trim().eq_ignore_ascii_case("file") {
                     continue;
                 }
-                let p = dir.join(val.trim().replace('\\', "/"));
-                if p.is_file() && !v.contains(&p) {
-                    v.push(p);
+                let val = val.trim().replace('\\', "/");
+                let p = dir.join(&val);
+                if !seen.insert(p.clone()) {
+                    continue;
+                }
+                let st = own.get(&val.to_lowercase()).copied().or_else(|| stamp_of(&p).filter(|_| p.is_file()));
+                if let Some(st) = st {
+                    v.push((p, st));
                 }
             }
         }
     }
     if v.is_empty() {
         let own = dir.join(format!("{}.kn5", dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
-        if own.is_file() {
-            v.push(own);
+        if let Some(st) = stamp_of(&own).filter(|_| own.is_file()) {
+            v.push((own, st));
         } else {
-            return track_kn5s(dir);
+            return track_kn5s(dir).into_iter().filter_map(|p| stamp_of(&p).map(|st| (p, st))).collect();
         }
     }
     v
@@ -173,7 +189,7 @@ fn track_kn5s(dir: &Path) -> Vec<PathBuf> {
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() {
+            if crate::convert::is_dir_entry(&e) {
                 // skins / ui / extension / ai / data never hold models and can
                 // hold hundreds of files (the panel waited on them)
                 let n = e.file_name().to_string_lossy().to_lowercase();

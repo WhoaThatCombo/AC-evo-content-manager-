@@ -571,6 +571,11 @@ pub(crate) fn default_ids(kind: &str, folders: &[String]) -> std::collections::H
     folders.iter().filter_map(|f| c.get(&key(f)).map(|id| (f.clone(), id.clone()))).collect()
 }
 
+/// Has anything been converted here yet?
+pub fn used() -> bool {
+    !history().is_empty()
+}
+
 /// Earlier conversions of the same AC1 source in a mods folder
 /// (`aceconv legacy-id`): [{id, strength, path, why}], strongest first.
 /// strength 2 = it names the same source folder, 1 = the same display name.
@@ -811,7 +816,7 @@ static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(|| {
     Mutex::new(Locks { rev, map, dirty: false })
 });
 
-fn stamp_of(p: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stamp_of(p: &Path) -> Option<(u64, u64)> {
     let md = std::fs::metadata(p).ok()?;
     Some((md.len(), md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
 }
@@ -848,7 +853,10 @@ pub(crate) fn locks_flush() {
 
 /// Does the file carry CSP's protection marker (at the start or the end)?
 pub(crate) fn kn5_marked(p: &Path) -> bool {
-    let Some(stamp) = stamp_of(p) else { return false };
+    stamp_of(p).is_some_and(|stamp| kn5_marked_at(p, stamp))
+}
+
+pub(crate) fn kn5_marked_at(p: &Path, stamp: (u64, u64)) -> bool {
     lock_cached(format!("m|{}", p.display()), stamp, || {
         // ⚠ the marker is at the START of some files and at the END of others
         use std::io::{Read, Seek, SeekFrom};
@@ -883,38 +891,58 @@ fn converter_locked(cmd: &str, p: &Path) -> Option<bool> {
 /// open the car (its real model, found the way the converter finds it): an
 /// unused leftover like template.kn5 doesn't lock it.
 pub(crate) fn car_protected(dir: &Path) -> bool {
-    let kn5s = car_kn5s(dir);
-    if !kn5s.iter().any(|k| kn5_marked(k)) {
-        return false;
+    car_locks(dir).1
+}
+
+/// (encrypted by its author, and locked for the converter too)
+fn car_locks(dir: &Path) -> (bool, bool) {
+    let kn5s = car_kn5_stamps(dir);
+    if !kn5s.iter().any(|(k, st)| kn5_marked_at(k, *st)) {
+        return (false, false);
     }
     // the car's stamp: every kn5 and data.acd, so any change re-checks it
     let mut stamp = (0u64, 0u64);
-    for p in kn5s.iter().cloned().chain(std::iter::once(dir.join("data.acd"))) {
-        if let Some((l, t)) = stamp_of(&p) {
-            stamp = (stamp.0.wrapping_add(l), stamp.1.max(t));
-        }
+    for (l, t) in kn5s.iter().map(|k| k.1).chain(stamp_of(&dir.join("data.acd"))) {
+        stamp = (stamp.0.wrapping_add(l), stamp.1.max(t));
     }
-    lock_cached(format!("c|{}", dir.display()), stamp, || converter_locked("car-lock", dir))
+    (true, lock_cached(format!("c|{}", dir.display()), stamp, || converter_locked("car-lock", dir)))
 }
 
 /// One kn5 (track models): marked by CSP and not decryptable by the converter.
 pub(crate) fn kn5_protected(p: &Path) -> bool {
-    if !kn5_marked(p) {
-        return false;
-    }
-    let Some(stamp) = stamp_of(p) else { return false };
-    lock_cached(format!("f|{}", p.display()), stamp, || converter_locked("kn5-lock", p))
+    stamp_of(p).is_some_and(|stamp| kn5_protected_at(p, stamp))
+}
+
+pub(crate) fn kn5_protected_at(p: &Path, stamp: (u64, u64)) -> bool {
+    kn5_marked_at(p, stamp) && lock_cached(format!("f|{}", p.display()), stamp, || converter_locked("kn5-lock", p))
 }
 
 /// Locked by its author (any kn5 carries CSP's marker), whether or not the
 /// converter can decrypt it: not ours to hand out.
 pub(crate) fn car_encrypted(dir: &Path) -> bool {
-    car_kn5s(dir).iter().any(|k| kn5_marked(k))
+    car_kn5_stamps(dir).iter().any(|(k, st)| kn5_marked_at(k, *st))
 }
 
 pub(crate) fn car_kn5s(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir).map(|r| r.flatten().map(|f| f.path())
-        .filter(|p| p.is_file() && p.extension().map(|x| x.eq_ignore_ascii_case("kn5")).unwrap_or(false)).collect()).unwrap_or_default()
+    car_kn5_stamps(dir).into_iter().map(|k| k.0).collect()
+}
+
+/// A car's kn5 files with their stamp_of(). ⚠ Out of the directory listing:
+/// asking each file opens it, and 400 cars with hundreds of files each made
+/// that 230,000 opens for one list.
+pub(crate) fn car_kn5_stamps(dir: &Path) -> Vec<(PathBuf, (u64, u64))> {
+    std::fs::read_dir(dir).map(|r| r.flatten().filter_map(|e| {
+        let p = e.path();
+        if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("kn5")) {
+            return None;
+        }
+        let t = e.file_type().ok()?;
+        if !t.is_file() {
+            return if t.is_symlink() && p.is_file() { stamp_of(&p).map(|s| (p, s)) } else { None };
+        }
+        let md = e.metadata().ok()?;
+        Some((p, (md.len(), md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0))))
+    }).collect()).unwrap_or_default()
 }
 
 /// Per-folder list entries, rebuilt only when the folder's time changes: the
@@ -1002,10 +1030,20 @@ pub(crate) fn extra_dirs() -> Vec<PathBuf> {
 }
 
 fn subdirs(d: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(d).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+    let mut v: Vec<PathBuf> = std::fs::read_dir(d).map(|r| r.flatten().filter(is_dir_entry).map(|e| e.path()).collect())
         .unwrap_or_default();
     v.sort();
     v
+}
+
+/// Is this directory entry a folder? From the listing itself: only a link
+/// has to be opened to see what it leads to.
+pub(crate) fn is_dir_entry(e: &std::fs::DirEntry) -> bool {
+    match e.file_type() {
+        Ok(t) if t.is_symlink() => e.path().is_dir(),
+        Ok(t) => t.is_dir(),
+        Err(_) => e.path().is_dir(),
+    }
 }
 
 /// The cars / tracks inside one extra folder, which may be a mod itself, a
@@ -1154,11 +1192,6 @@ pub(crate) fn source_item(kind: &str, folder: &str) -> Option<PathBuf> {
         && is_source_item(kind, p))
 }
 
-/// Is `p` outside the AC1 install (came from an extra folder)?
-pub(crate) fn from_extra(kind: &str, p: &Path) -> bool {
-    !p.starts_with(Path::new(&s(&settings(), "ac1_root")).join("content").join(kind))
-}
-
 /// POST /api/pick_folder: the Windows folder picker, on THIS machine.
 pub fn pick_folder(start: &str) -> Value {
     #[cfg(windows)]
@@ -1210,14 +1243,16 @@ pub fn cars() -> Value {
                 return None;
             }
             let mut c = ui_car(p);
-            c.insert("protected".into(), json!(car_protected(p)));
-            c.insert("encrypted".into(), json!(car_encrypted(p)));
+            let (encrypted, protected) = car_locks(p);
+            c.insert("protected".into(), json!(protected));
+            c.insert("encrypted".into(), json!(encrypted));
             Some(c)
         }) else { continue };
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut c = base;
         c.insert("folder".into(), json!(folder));
-        if from_extra("cars", &p) {
+        // (not from_extra: it asks for the settings, once per car)
+        if !p.starts_with(&root) {
             c.insert("from".into(), json!(p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()));
         }
         c.insert("last".into(), last_of(&hist, &folder, "cars"));
