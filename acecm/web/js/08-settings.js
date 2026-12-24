@@ -178,7 +178,9 @@ async function settingsPage() {
       + 'With 47 car mods it starts in about 30 seconds instead of 80.'],
     ['skip', 'Drive goes straight to the track',
       'Drive starts or joins from the loading screen. The menu opens when '
-      + 'you leave the session, or when a server turns you away.'],
+      + 'you leave the session, or when a server turns you away. The '
+      + 'game also no longer hides its menu when you do nothing for 40 '
+      + 'seconds.'],
     ['live', 'Add new cars while the game runs',
       'A car you convert or install goes into the running game, once you are '
       + 'in the garage. Open the car list again to see it. A car that is '

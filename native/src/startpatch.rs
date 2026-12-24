@@ -24,7 +24,8 @@
 //!   where it would open the menu, once. Drive then joins a server from there
 //!   and the menu is never seen. (`-url` does nothing else but skip the intro;
 //!   it is one of the few options a release build lets through.) Without the
-//!   option nothing changes.
+//!   option nothing changes. And the page of the game stays when nobody
+//!   touches it for 40 s, see `stay`.
 //!
 //! * `live`: a car can be added while the game runs (liveadd.rs, live/).
 //!
@@ -424,6 +425,20 @@ fn skip(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
         Site { off: b, old: second.b, new: jump(im, b, cb, 7) },
         Site { off: ob, old: vec![0xcc; kb.b.len()], new: kb.b },
     ])
+}
+
+/// After 40 s without mouse, keyboard or wheel the garage and the pits hide
+/// the game's page ("shown" = 0) and show the car from all sides, until the
+/// next input. Who hides it is the scene: when the next one is loaded in the
+/// meantime, nobody shows the page again, and menu or HUD are gone for good
+/// (a hidden page also stands still, so Drive takes the menu for stuck).
+/// ACECM changes scenes without anybody at the game's own mouse, so: the page
+/// stays. The cameras still go round.
+fn stay(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    // hidden = 1; ui->show(page 0, shown, 0)
+    let s = only(d, im, "c6 83 ?4 01 4c 89 74 24 20 4c 89 74 24 28 48 8b 8b ?4 48 8b 01 45 33 c9 ?? ?? ?? 48 8d 54 24 20 ff 50 58 e9", "hiding the page")?;
+    // xor r8d, r8d -> mov r8b, 1
+    Ok(vec![Site { off: s + 30, old: vec![0x45, 0x33, 0xc0], new: vec![0x41, 0xb0, 0x01] }])
 }
 
 /// The table of a package, 256 KB at a time until an empty entry. (Entry:
@@ -899,7 +914,7 @@ type Part = fn(&[u8], &Image) -> Result<Vec<Site>, String>;
 fn parts(m: Mod) -> &'static [Part] {
     match m {
         Mod::Fast => &[fast, tables, pipelines, threads, early],
-        Mod::Skip => &[skip],
+        Mod::Skip => &[skip, stay],
         Mod::Live => &[live],
     }
 }
@@ -1100,7 +1115,8 @@ mod tests {
         }
         if let Ok(p) = std::env::var("ACECM_TEST_EXE_DONE") {
             let d = std::fs::read(p).unwrap();
-            assert!(change(&d, Mod::Skip, true).unwrap().is_none(), "Skip not seen as in");
+            let im = Image::read(&d).unwrap();
+            assert!(applied(&d, &skip(&d, &im).unwrap()) == Ok(true), "Skip not seen as in");
             // made before there was a second part: that one goes in, the first is seen
             let more = change(&d, Mod::Fast, true).unwrap().unwrap();
             assert!(state_of(&more, Mod::Fast)["applied"] == true && state_of(&d, Mod::Fast)["applied"] == false);
@@ -1116,7 +1132,7 @@ mod tests {
     /// (ACECM_TEST_EXE as above, more than one with ; between.)
     #[test]
     fn parts_go_in_and_out_in_any_order() {
-        const ALL: [(&str, Part); 7] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip), ("live", live)];
+        const ALL: [(&str, Part); 8] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip), ("live", live), ("stay", stay)];
         for p in std::env::var("ACECM_TEST_EXE").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
             let d = std::fs::read(p).unwrap();
             let im = Image::read(&d).unwrap();
@@ -1129,7 +1145,7 @@ mod tests {
                 assert_eq!(applied(now, &s), Ok(on), "{from}: {} after", ALL[i].0);
             };
             // no two parts change the same bytes, all in at once
-            for i in 0..7 {
+            for i in 0..8 {
                 flip(&mut now, i, true, "all");
             }
             let mut took: Vec<(usize, usize)> = ALL.iter().flat_map(|(_, p)| p(&now, &im).unwrap()).map(|s| (s.off, s.off + s.new.len())).collect();
@@ -1137,7 +1153,7 @@ mod tests {
             assert!(took.windows(2).all(|w| w[0].1 <= w[1].0), "two parts at the same place");
             now = d.clone();
             // in one order, out in another
-            let orders = [[0, 1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1, 0], [3, 0, 6, 4, 5, 2, 1], [4, 3, 5, 1, 6, 0, 2], [2, 5, 1, 4, 3, 0, 6], [1, 6, 4, 0, 2, 5, 3]];
+            let orders = [[0, 1, 2, 3, 4, 5, 6, 7], [7, 6, 5, 4, 3, 2, 1, 0], [3, 0, 6, 4, 7, 5, 2, 1], [4, 3, 5, 1, 6, 0, 2, 7], [2, 7, 5, 1, 4, 3, 0, 6], [1, 6, 4, 0, 2, 5, 3, 7]];
             for (n, o) in orders.iter().enumerate() {
                 for i in *o {
                     flip(&mut now, i, true, "in");
