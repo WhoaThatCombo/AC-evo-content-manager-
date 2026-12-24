@@ -168,12 +168,15 @@ label.f span{color:var(--dim)}
 }
 
 /* ---- RGB: the accent cycles through the colour wheel -----------------
-   ⚠ No JS timer: the accent colours themselves are animated on :root, and
-   everything that uses var(--accent) follows. They are REGISTERED as
-   <color> so the browser can interpolate them - and animated directly,
-   because deriving them from an animated --hue with hsl(var(--hue) ...)
-   froze at hue 0 in Chromium (dependent var()s are not recomputed per
-   frame). Honours reduced motion by slowing right down. */
+   The accent colours themselves are animated on :root, and everything that
+   uses var(--accent) follows. They are REGISTERED as <color> so the browser
+   can interpolate them - and animated directly, because deriving them from
+   an animated --hue with hsl(var(--hue) ...) froze at hue 0 in Chromium
+   (dependent var()s are not recomputed per frame). Honours reduced motion
+   by slowing right down.
+   ⚠ PAUSED here and stepped by rgbStep() (01-core.js): left running, the
+   browser restyled every element on the page 60 times a second for as long
+   as the window was open, a third of a core, also behind the game. */
 @property --accent {syntax:"<color>";inherits:true;initial-value:#ff6b35}
 @property --accent2{syntax:"<color>";inherits:true;initial-value:#c9522a}
 @property --accent3{syntax:"<color>";inherits:true;initial-value:#ffb347}
@@ -184,7 +187,7 @@ label.f span{color:var(--dim)}
   50%    {--accent:#4de1ff;--accent2:#2a8ba8;--accent3:#5c7cff}
   66.7%  {--accent:#5c7cff;--accent2:#3448b8;--accent3:#e04dff}
   83.3%  {--accent:#e04dff;--accent2:#9330b0;--accent3:#ff4d4d}}
-:root[data-theme="rgb"]{--on-accent:#111;animation:acecm-rgb 10s linear infinite}
+:root[data-theme="rgb"]{--on-accent:#111;animation:acecm-rgb 10s linear infinite paused}
 @media (prefers-reduced-motion:reduce){
   :root[data-theme="rgb"]{animation-duration:60s}}
 

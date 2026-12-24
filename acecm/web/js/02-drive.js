@@ -143,8 +143,16 @@ async function drivePage() {
   defaultServer();
   const aiModes = d.ai_modes || ['INSTANT_RACE', 'RACE_WEEKEND'];
 
+  // ⚠ looked up by id: the server list asks for the name of every car of
+  // every server, 35,000 times per repaint
+  let carMap = null, carMapOf = null;
   function carOf(id) {
-    return (d.cars || []).find(c => c.id === id) || null;
+    if (carMapOf !== d.cars) {
+      carMapOf = d.cars;
+      carMap = new Map();
+      for (const c of d.cars || []) if (!carMap.has(c.id)) carMap.set(c.id, c);
+    }
+    return carMap.get(id) || null;
   }
   function trackOf(idx) {
     return (d.tracks || []).find(t => t.index === idx) || null;

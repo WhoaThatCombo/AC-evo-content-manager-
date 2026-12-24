@@ -47,5 +47,12 @@ async function logsPage() {
   refresh.onclick = pull;
   pick.onchange = pull;
   await pull();
-  logTimer = setInterval(() => { if (logFollow) pull(); }, 3000);
+  // ⚠ ends with the page: each visit used to leave one more timer reading
+  // the log every 3 s for as long as the app ran
+  clearInterval(logTimer);
+  if (!pre.isConnected) return;
+  const mine = logTimer = setInterval(() => {
+    if (!pre.isConnected) { clearInterval(mine); return; }
+    if (logFollow && !document.hidden) pull();
+  }, 3000);
 }

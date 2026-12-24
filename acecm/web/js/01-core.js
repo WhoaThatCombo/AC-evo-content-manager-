@@ -81,6 +81,24 @@ async function api(path, body) {
     clearTimeout(t);
   }
 }
+/* ---- the RGB theme's colours -------------------------------------------
+   Moves the paused animation of redesign.css on, by the clock: smoothly
+   while you use the window, slower while another one is in front, slower
+   still while the game runs. Nothing runs with any other theme, or hidden. */
+let _rgbT = null;
+function rgbStep() {
+  clearTimeout(_rgbT);
+  const root = document.documentElement;
+  if (root.dataset.theme !== 'rgb') { root.style.animationDelay = ''; return; }
+  if (document.hidden) return;
+  const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const loop = calm ? 60000 : 10000;
+  root.style.animationDelay = '-' + (Date.now() % loop) + 'ms';
+  const game = live.snap && live.snap.drive && live.snap.drive.game_running;
+  _rgbT = setTimeout(rgbStep, game ? 1000 : calm || !document.hasFocus() ? 250 : 80);
+}
+['focus', 'blur'].forEach(e => addEventListener(e, () => rgbStep()));
+document.addEventListener('visibilitychange', () => rgbStep());
 let toastT;
 function toast(msg, bad) {
   const t = $('#toast');
