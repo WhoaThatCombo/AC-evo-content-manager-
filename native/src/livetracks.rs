@@ -132,6 +132,7 @@ mod tests {
         roam(&name, &places).unwrap();
         roam("", &[]).unwrap();
         assert!(roam(&name, b"broken").is_err());
+        assert!(roam("Not There", &places).unwrap_err().contains("does not know"));
         assert!(!loose()[0].with_file_name("freeroam_spawns.table").exists());
         // built again: only the files, the game knows it
         std::fs::write(built.join("again.txt"), "2").unwrap();

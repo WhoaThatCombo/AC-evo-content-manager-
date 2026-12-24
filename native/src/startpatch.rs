@@ -14,10 +14,8 @@
 //!   - the pipelines (shaders) of the last session, about 700, are built by the
 //!     loading threads while the start stands still, 14 s on most starts. They
 //!     get threads of their own, of lower priority, and the start goes on.
-//!   - the loading threads get the render threads' cores from the beginning,
-//!     what the game itself does during every load. And where it "sets the
-//!     threads" to the number they have already, it no longer ends them all
-//!     and starts new ones: that waited 2 s for one long job.
+//!   - where the game gives a load more threads, it no longer ends the ones
+//!     that are there first: that waited 2 s for one long job.
 //!   - Streamline (DLSS), 2 s of checking its files, starts on a thread beside
 //!     the reading of the packages. Should that fail, it starts as before.
 //! * `skip`: started with `-url=<anything>`, the game shows its loading screen
@@ -536,8 +534,52 @@ fn boot(d: &[u8], im: &Image) -> Result<usize, String> {
     Ok(f)
 }
 
-/// More loading threads until the first load has ended.
+/// "Set the threads" of a pool: end them all, start others. Ending them waits
+/// for what they are doing: two seconds at the first load, where the digests
+/// for the online check are being computed. So: as many threads as there are
+/// already? Nothing to do. More? Only the new ones are started.
 fn threads(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    let mine = "48 8b 81 50 01 00 00 48 2b 81 48 01 00 00 48 8b 13 4c 8b 43 08 48 d1 e8 0f 84";
+    let mut sets = Vec::new();
+    for v in every(d, im, "48 89 5c 24 08 57 48 83 ec 20 48 8b da 48 8b f9 e8 ?4 48 8b d3 48 8b cf 48 8b 5c 24 30 48 83 c4 20 5f e9") {
+        let mut end = im.rel(d, v + 17);
+        let have = im.starts(d, end, mine).then_some(end);
+        if have.is_some() {
+            end = im.rel(d, im.off(end).ok_or("bad cave")? + 26);
+        }
+        if ends_threads(d, im, end) {
+            sets.push((v + 16, end, im.rel(d, v + 38), have));
+        }
+    }
+    let [(set, end, start, have)] = sets[..] else { return Err(format!("the pool's threads: found {} times", sets.len())) };
+    let k = place(d, im, have, |k| {
+        // rcx = the pool, its threads (16 bytes each) from +148 to +150; rbx =
+        // the new list of cores (8 bytes each). rax = 8 for each thread
+        k.hex(mine.trim_end_matches(" 0f 84")).go("0f 84", end);
+        // rdx = the first core without a thread, r8 = the end of the list
+        k.hex("48 03 d0 49 3b d0").go("0f 87", end).to("0f 84", "leave");
+        // start { rdx, r8, r8 }
+        k.hex("48 83 ec 38 48 89 54 24 20 4c 89 44 24 28 4c 89 44 24 30 48 8d 54 24 20").go("e8", start).hex("48 83 c4 38");
+        // out of the caller too, which would start them all
+        k.label("leave").hex("48 83 c4 08 48 8b 5c 24 30 48 83 c4 20 5f c3");
+    })?;
+    Ok(vec![Site { off: set, old: call(im, set, end), new: call(im, set, k.at) }, k.site(im)?])
+}
+
+/// Is this (behind its thunk) the function that ends a pool's threads? It goes
+/// through the list of them, +148..+150.
+fn ends_threads(d: &[u8], im: &Image, f: u64) -> bool {
+    let Some(o) = im.off(f) else { return false };
+    let at = if d[o] == 0xe9 { im.off(im.rel(d, o + 1)) } else { Some(o) };
+    at.and_then(|o| d.get(o..o + 0x100)).is_some_and(|b| memchr::memmem::find(b, b"\x48\x8b\x9f\x48\x01\0\0\x48\x8b\xb7\x50\x01\0\0").is_some())
+}
+
+/// `threads` as ACECM had it first, only to take it out: it also gave the
+/// loading threads the cores of the render threads from the beginning. With
+/// `pipelines` beside them that made the start longer: loading threads without
+/// work ask for some all the time, and the many of them got in the way of the
+/// few that had some (the cars' data took 4 to 10 s, not 3).
+fn old_threads(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
     let f = boot(d, im)?;
     let (enter, make) = (f + 19, im.rel(d, f + 31));
     // where the file system goes, [rbp+x]: the reading of content.kspkg next
@@ -555,12 +597,7 @@ fn threads(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
         if im.starts(d, end, old) {
             end = im.rel(d, im.off(end).ok_or("bad cave")? + 29);
         }
-        // (the function that ends them, behind its thunk, goes through the
-        // pool's list of threads, +148..+150)
-        let Some(o) = im.off(end) else { continue };
-        let at = if d[o] == 0xe9 { im.off(im.rel(d, o + 1)) } else { Some(o) };
-        let Some(b) = at.and_then(|o| d.get(o..o + 0x100)) else { continue };
-        if memchr::memmem::find(b, b"\x48\x8b\x9f\x48\x01\0\0\x48\x8b\xb7\x50\x01\0\0").is_some() {
+        if ends_threads(d, im, end) {
             sets.push((v + 16, end));
         }
     }
@@ -653,7 +690,7 @@ const LIVE: &[u8] = include_bytes!("../live/live.bin");
 /// unwind entries. An ACECM with other code takes this one out by it. ⚠ The
 /// places of the jumps (JUMPS) must stay where they are for that.
 const LIVE_HEAD: &[u8] = b"ACECMcar";
-const LIVE_VERSION: u32 = 4; // ⚠ one more with every new live.bin
+const LIVE_VERSION: u32 = 5; // ⚠ one more with every new live.bin
 const LIVE_CODE: u64 = 0x120;
 /// "every frame", then the four readers; each: where, and its jump at the end.
 const JUMPS: [(u64, u64); 5] = [(0x20, 53), (0x60, 14), (0x80, 14), (0xa0, 14), (0xc0, 14)];
@@ -945,8 +982,22 @@ fn live_sites(d: &[u8], im: &Image, have: Option<(u64, u32, usize, usize)>, as_i
     Ok(out)
 }
 
-/// The exe without the code of `live` that another ACECM has put in; None:
-/// there is none.
+/// The exe without what an earlier ACECM has put in and this one makes
+/// otherwise; None: there is nothing of it.
+fn without_old(d: &[u8], im: &Image, m: Mod) -> Option<Vec<u8>> {
+    match m {
+        Mod::Live => without_old_live(d, im),
+        Mod::Fast => {
+            let s = old_threads(d, im).ok().filter(|s| applied(d, s) == Ok(true))?;
+            let mut out = d.to_vec();
+            write(&mut out, &s, false);
+            Some(out)
+        }
+        Mod::Skip => None,
+    }
+}
+
+/// ... the code of `live` with another version.
 fn without_old_live(d: &[u8], im: &Image) -> Option<Vec<u8>> {
     let have = live_in(d, im).filter(|h| h.1 != LIVE_VERSION)?;
     let s = live_sites(d, im, Some(have), true).ok().filter(|s| applied(d, s) == Ok(true))?;
@@ -989,7 +1040,7 @@ fn write(d: &mut [u8], s: &[Site], on: bool) {
 /// The exe with the mod put in or taken out; None: it already is so.
 fn change(d: &[u8], m: Mod, on: bool) -> Result<Option<Vec<u8>>, String> {
     let im = Image::read(d).ok_or("not a 64-bit exe")?;
-    let mut out = if m == Mod::Live { without_old_live(d, &im) } else { None }.unwrap_or_else(|| d.to_vec());
+    let mut out = without_old(d, &im, m).unwrap_or_else(|| d.to_vec());
     let (mut works, mut why) = (0, String::new());
     for p in parts(m) {
         // (found in what the parts before it left: each takes its own room)
@@ -1008,7 +1059,7 @@ fn change(d: &[u8], m: Mod, on: bool) -> Result<Option<Vec<u8>>, String> {
 /// Applied: every part that this version can take is in.
 fn state_of(d: &[u8], m: Mod) -> Value {
     let Some(im) = Image::read(d) else { return json!({"applied": false, "available": false, "error": "not a 64-bit exe"}) };
-    let old = if m == Mod::Live { without_old_live(d, &im) } else { None };
+    let old = without_old(d, &im, m);
     let d = old.as_deref().unwrap_or(d);
     let all: Vec<_> = parts(m).iter().map(|p| p(d, &im).and_then(|s| applied(d, &s))).collect();
     let on: Vec<bool> = all.iter().filter_map(|r| r.as_ref().ok().copied()).collect();
@@ -1034,7 +1085,7 @@ pub fn state() -> Value {
         }
     }
     // (what an ACECM with fewer parts saw does not count)
-    let what = format!("startmods {} {LIVE_VERSION}", MODS.iter().map(|m| parts(m.0).len()).sum::<usize>());
+    let what = format!("startmods {} {LIVE_VERSION} 2", MODS.iter().map(|m| parts(m.0).len()).sum::<usize>());
     let seen = backend::exe_facts(&what, &exe, |d| Value::Object(MODS.iter().map(|m| (m.1.to_string(), state_of(d, m.0))).collect()));
     let Ok(v) = seen else { return json!({"error": "cannot read the game exe"}) };
     if let Some(k) = key {
@@ -1178,7 +1229,10 @@ mod tests {
         if let Ok(p) = std::env::var("ACECM_TEST_EXE_LIVE") {
             let old = std::fs::read(p).unwrap();
             assert!(state_of(&old, Mod::Live) == json!({"applied": false, "available": true}));
-            let mut now = change(&old, Mod::Live, true).unwrap().unwrap();
+            // (and `threads` as it was at first)
+            assert!(state_of(&old, Mod::Fast) == json!({"applied": false, "available": true}));
+            let mut now = change(&change(&old, Mod::Live, true).unwrap().unwrap(), Mod::Fast, true).unwrap().unwrap();
+            assert!(state_of(&now, Mod::Fast)["applied"] == true);
             assert!(state_of(&now, Mod::Live)["applied"] == true);
             for (m, ..) in MODS {
                 now = change(&now, m, false).unwrap().unwrap();
@@ -1247,6 +1301,14 @@ mod tests {
                 }
                 assert!(now == d, "from {have:?}: not the original again");
             }
+            // `threads` as it was at first
+            let s = old_threads(&now, &im).unwrap();
+            write(&mut now, &s, true);
+            assert!(state_of(&now, Mod::Fast)["applied"] == false && threads(&now, &im).is_err());
+            now = change(&now, Mod::Fast, true).unwrap().unwrap();
+            assert!(old_threads(&now, &im).is_err() && state_of(&now, Mod::Fast)["applied"] == true);
+            now = change(&now, Mod::Fast, false).unwrap().unwrap();
+            assert!(now == d, "from the first `threads`: not the original again");
             // a part that does not fit stays out, and is not half in
             let s = pipelines(&d, &im).unwrap();
             now[s[0].off] = 0x49;

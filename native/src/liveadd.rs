@@ -224,6 +224,7 @@ pub fn roam(name: &str) -> Result<(), String> {
     match r {
         1 => Ok(()),
         -1 => Err(format!("the running game has the start parts of an earlier ACECM. {NO}")),
+        -15 => Err(format!("the running game does not know this map. {NO}")),
         _ => Err(format!("the game could not read the map's start places. {NO}")),
     }
 }

@@ -755,6 +755,10 @@ unsafe fn roam(w: *mut Work, content: usize, now: u64) -> i32 {
     if (*w).len == 0 {
         return 1;
     }
+    // a map that is not in its lists would be the end of the game
+    if !listed(w, at.tracks + s, 0x50, 0) || !listed(w, at.containers + s, 0xe8, 0xe0) {
+        return -15;
+    }
     let mut out = 0;
     if r.room == 0 {
         if try_call(at.alloc + s, 256, 0, 0, 0, &mut out) == 0 || out == 0 {
@@ -792,6 +796,50 @@ unsafe fn roam(w: *mut Work, content: usize, now: u64) -> i32 {
     write_volatile(name, r.room);
     r.until = now + 60000;
     1
+}
+/// Is the map in `car` in this table (a std::map: +0 left, +8 parent, +10 right, +19 none)? Its name is the text that the pointer at
+/// `name` leads to; `event` != 0: only an entry with "Freeroam" there.
+unsafe fn listed(w: *const Work, map: usize, name: usize, event: usize) -> bool {
+    let at = |n: usize, o: usize| *((n + o) as *const usize);
+    let none = |n: usize| *((n + 0x19) as *const u8) != 0;
+    let text = |n: usize| (if at(n, 24) > 15 { at(n, 0) } else { n } as *const u8, at(n, 16));
+    let roam: [u8; 8] = *b"Freeroam";
+    let mut n = at(at(map, 0), 0);
+    while !none(n) {
+        let (p, len) = text(at(n, name));
+        let mut i = 0;
+        while i < len && i < (*w).len && *p.add(i) as u16 == *(*w).car.get_unchecked(i) {
+            i += 1;
+        }
+        if i == len && i == (*w).len {
+            if event == 0 {
+                return true;
+            }
+            let (p, len) = text(at(n, event));
+            i = 0;
+            while len == 8 && i < 8 && *p.add(i) == *roam.get_unchecked(i) {
+                i += 1;
+            }
+            if i == 8 {
+                return true;
+            }
+        }
+        // the next one
+        if !none(at(n, 0x10)) {
+            n = at(n, 0x10);
+            while !none(at(n, 0)) {
+                n = at(n, 0);
+            }
+        } else {
+            let mut up = at(n, 8);
+            while !none(up) && n == at(up, 0x10) {
+                n = up;
+                up = at(up, 8);
+            }
+            n = up;
+        }
+    }
+    false
 }
 unsafe fn eifel(w: *mut Work) {
     let r = &mut (*w).roam;

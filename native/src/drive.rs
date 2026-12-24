@@ -1368,11 +1368,9 @@ fn run_roam(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         "experience": one_of("fr_experience", &["Easy", "Realistic"], "Realistic"),
         "collisions": pick.get("fr_collisions").map_or(true, |v| truthy(Some(v))),
     });
-    // (asked again only by a page that is not there yet: never two starts)
-    let said = match when_ready(|| gameui::open_world(&want))? {
-        Ok(r) => val_str(&r),
-        Err(e) => format!("fail:{e}"),
-    };
+    // (asked again only by a page that is not there yet, not after an error:
+    // the start may have closed the page. Never two starts)
+    let said = when_ready(|| Ok(gameui::open_world(&want).unwrap_or_else(|e| json!({"value": format!("fail:{e}")}))))?.map(|r| val_str(&r)).unwrap_or_default();
     logs::info(format!("drive free roam{}: {said}", if map.is_empty() { String::new() } else { format!(" on {map}") }));
     if !said.starts_with("started") {
         if own.is_some() {
