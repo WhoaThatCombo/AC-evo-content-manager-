@@ -55,7 +55,7 @@ const EVO_KNOBS = [
   { id: 'tod', pages: ['drive'], group: 'Session', env: 'EVOVIEW_TOD', kind: 'select',
     label: 'Time of day', options: [['', 'Default light'], ['07:00', '07:00 morning'],
       ['10:00', '10:00'], ['13:00', '13:00 midday'], ['16:00', '16:00 afternoon'],
-      ['18:30', '18:30 golden hour'], ['20:00', '20:00 dusk'], ['22:00', '22:00 night']],
+      ['18:30', '18:30 low sun'], ['20:00', '20:00 dusk'], ['22:00', '22:00 night']],
     hint: 'O / U move the clock 15 min while driving (Shift: 1 h), ; runs it.' },
   { id: 'weather', pages: ['drive'], group: 'Session', kind: 'select', label: 'Weather',
     options: [{ v: '', label: 'Dry' },
