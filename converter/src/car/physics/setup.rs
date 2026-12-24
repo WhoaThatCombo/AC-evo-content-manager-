@@ -6,8 +6,11 @@
 //!   (units converted: AC1 differential locks, brake bias and brake power
 //!   are percent; EVO's diff locks are 0..1). Everything else is fixed at
 //!   the car's value (min = max), as on stock road cars.
-//! - Ranges and steps are clamped to the game-wide envelope read off all 81
-//!   stock `.carsetuplimits` (`ENVELOPE`, measured with examples/setupenv.rs).
+//! - Ranges are AC1's own, wider than any stock car's too; only what no car
+//!   can have is cut off (`ENVELOPE`). The levels the game counts (ABS, TC,
+//!   turbo, power, diff locks, steering ratio) keep to the stock cars', and so
+//!   do the smallest steps (all 81 stock `.carsetuplimits`, measured with
+//!   examples/setupenv.rs).
 //! - Ride height: the setup's `front/rear_target_height` (mm) is the ride
 //!   height at the car.ini pickup points (PICKUP_FRONT/REAR_HEIGHT below
 //!   the CoG) over the tyres' contacts at AC1's rest (suspension.rs: the
@@ -55,28 +58,32 @@ use crate::ac1::ini::Ini;
 use crate::io::pb::{Msg, Val};
 use crate::source::Geometry;
 
-/// (item, min, max, smallest step): the game-wide envelope of the 81 stock
-/// `.carsetuplimits`, measured by examples/setupenv.rs
-/// (tools/setupenv_stock.tsv): min / max over the limits in use (modifiable
-/// ranges and fixed values), the smallest step of a modifiable limit.
+/// (item, min, max, smallest step). The step is the smallest of a modifiable
+/// limit in the 81 stock `.carsetuplimits` (examples/setupenv.rs,
+/// tools/setupenv_stock.tsv), and so are min and max of abs, diff,
+/// steer_ratio, tc, torque_multiplier and turbo. The others only keep
+/// nonsense out: AC1's own range counts (stock: arbs to 130000, bump_rate
+/// 10000, camber -6 .. 1.5, damper 26500, front_bias 48 .. 90, fuel 150,
+/// preload 300, pressure 13 .. 45, target_height 30 .. 190, toe +-0.5,
+/// wheel_rate 400000).
 const ENVELOPE: [(&str, f64, f64, f64); 17] = [
     ("abs", 0.0, 11.0, 1.0),
-    ("arbs", 0.0, 130000.0, 1.0),
-    ("bump_rate", 0.0, 10000.0, 100.0),
-    ("camber", -6.0, 1.5, 0.01),
-    ("damper", 0.0, 26500.0, 1.0),
+    ("arbs", 0.0, 2e6, 1.0),
+    ("bump_rate", 0.0, 1e6, 100.0),
+    ("camber", -20.0, 20.0, 0.01),
+    ("damper", 0.0, 2e5, 1.0),
     ("diff", 0.0, 1.0, 0.01),
-    ("front_bias", 48.0, 90.0, 0.1),
-    ("fuel", 0.0, 150.0, 1.0),
-    ("preload", 0.0, 300.0, 1.0),
-    ("pressure", 13.0, 45.0, 0.1),
+    ("front_bias", 0.0, 100.0, 0.1),
+    ("fuel", 0.0, 1000.0, 1.0),
+    ("preload", 0.0, 5000.0, 1.0),
+    ("pressure", 5.0, 100.0, 0.1),
     ("steer_ratio", -18.0, 20.0, 0.5),
-    ("target_height", 30.0, 190.0, 0.5),
+    ("target_height", 5.0, 500.0, 0.5),
     ("tc", 0.0, 12.0, 1.0),
-    ("toe", -0.5, 0.5, 0.01),
+    ("toe", -5.0, 5.0, 0.01),
     ("torque_multiplier", 75.0, 110.0, 1.0),
     ("turbo", 0.0, 100.0, 10.0),
-    ("wheel_rate", 0.0, 400000.0, 1.0),
+    ("wheel_rate", 0.0, 2e6, 1.0),
 ];
 
 fn env(item: &str) -> (f64, f64, f64) {
@@ -522,6 +529,17 @@ mod tests {
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol
+    }
+
+    #[test]
+    fn ranges_are_ac1s_own() {
+        // wider than any stock car's (camber -6 .. 1.5, wheel rate 400000)
+        let r = |item: &str, v: f64, x: (f64, f64, f64)| { let m = lim(item, v, Some(x)); (pbx::rf(&m, 2).unwrap(), pbx::rf(&m, 3).unwrap()) };
+        assert_eq!(r("camber", -3.0, (-10.0, 5.0, 0.1)), (-10.0, 5.0));
+        assert_eq!(r("wheel_rate", 200000.0, (50000.0, 900000.0, 1000.0)), (50000.0, 900000.0));
+        assert_eq!(r("pressure", 26.0, (5.0, 60.0, 1.0)), (5.0, 60.0));
+        // what the game counts keeps to its own levels
+        assert_eq!(r("tc", 3.0, (0.0, 40.0, 1.0)), (0.0, 12.0));
     }
 
     #[test]

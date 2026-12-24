@@ -42,8 +42,53 @@ use crate::io::pb::{Msg, Val};
 /// prototypes 1 .. 3.
 const MAX_CDA: f64 = 20.0;
 
+/// The gains (CL, CD) a car's own CSP script gives wing `n` while it drives
+/// (`ac.setWingGain(n, cl, cd)` with plain numbers).
+fn script_gain<'a>(scripts: impl Iterator<Item = &'a str>, n: usize) -> Option<(f64, f64)> {
+    for s in scripts {
+        for call in s.split("setWingGain").skip(1) {
+            let Some(args) = call.trim_start().strip_prefix('(').and_then(|r| r.split(')').next()) else { continue };
+            let v: Vec<f64> = args.split(',').map_while(|x| x.trim().parse().ok()).collect();
+            if let [w, cl, cd] = v[..] {
+                if w == n as f64 && cl.abs() <= 10.0 && (0.0..=10.0).contains(&cd) {
+                    return Some((cl, cd));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The nohesi_* cars stand still by a wing: WING_0 has CL_GAIN / CD_GAIN 750
+/// (CD.A ~500 m2, top speed ~30 km/h), and their script gives it the gains
+/// they drive with. EVO does not run it, so the wing gets them here. Of the
+/// 78: 54 set 1 and 1, 21 1.429, one 1.1; two set the drag to 0 and would
+/// have next to no air resistance, their curve as it is (gain 1) is a car's
+/// (0.6 .. 0.7 m2).
+fn free_wings(a: &mut Ini, scripts: &[String]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (sec, n) in a.with_prefix("WING_").filter_map(|(s, _)| Some((s.to_string(), s[5..].parse::<usize>().ok()?))).collect::<Vec<_>>() {
+        let area = a.num(&sec, "CHORD").unwrap_or(1.0) * a.num(&sec, "SPAN").unwrap_or(1.0);
+        let gain = a.num(&sec, "CD_GAIN").unwrap_or(0.0);
+        // (no wing of a car that drives: 100 times its own area)
+        if gain * area.abs() < 100.0 {
+            continue;
+        }
+        if let Some((cl, cd)) = script_gain(scripts.iter().map(|s| s.as_str()), n) {
+            let cd = if cd > 0.0 { cd } else { 1.0 };
+            a.put(&sec, &[("CL_GAIN", cl.to_string()), ("CD_GAIN", cd.to_string())]);
+            notes.push(format!("physics: aero.ini [{sec}] CD_GAIN {gain} holds the car until its script sets the gains; it has those now: CL {cl}, CD {cd}"));
+        }
+    }
+    notes
+}
+
 pub fn write(c: &mut Ctx) -> Result<()> {
-    let a = c.ini("aero.ini").clone();
+    let mut a = c.ini("aero.ini").clone();
+    let scripts: Vec<String> = c.car.data.iter().filter(|(k, _)| k.starts_with("script") && k.ends_with(".lua")).map(|(_, v)| v.to_string()).collect();
+    for s in free_wings(&mut a, &scripts) {
+        c.note(s);
+    }
     let tmpl = c.cd.sub(12).and_then(|x| x.subs(3).into_iter().next()).unwrap_or_default();
     let mut wings: Vec<(Msg, bool)> = Vec::new();
     // the horizontal wings in f12.f3 order: (section, NAME, ANGLE)
@@ -481,6 +526,28 @@ mod tests {
     use super::*;
 
     /// what the game keeps of the aero: the files wings_path names
+    #[test]
+    fn a_locked_wing_gets_the_scripts_gains() {
+        // nohesi_*: WING_0 at 750, the script sets (0, 1, 1) to drive
+        let ini = "[WING_0]\nCHORD=1.2\nSPAN=1.8\nCL_GAIN=750\nCD_GAIN=750\n[WING_1]\nCHORD=1\nSPAN=1\nCD_GAIN=1.4\n";
+        let mut a = crate::ac1::ini::parse(ini);
+        let lock = "if ok then ac.setWingGain(0, 1, 1) else ac.setWingGain(0, n, n) end".to_string();
+        assert_eq!(free_wings(&mut a, &[lock.clone()]).len(), 1);
+        assert_eq!((a.num("WING_0", "CL_GAIN"), a.num("WING_0", "CD_GAIN"), a.num("WING_1", "CD_GAIN")), (Some(1.0), Some(1.0), Some(1.4)));
+        // no drag at all: the curve as it is; its own number otherwise
+        for (script, cd) in [("ac.setWingGain(0,1,0)", 1.0), ("ac.setWingGain(0,1.429,1.429)", 1.429)] {
+            let mut a = crate::ac1::ini::parse(ini);
+            free_wings(&mut a, &[script.to_string()]);
+            assert_eq!(a.num("WING_0", "CD_GAIN"), Some(cd));
+        }
+        // no script, another wing's gains, a wing a car can have: as it was
+        for (ini, s) in [(ini, ""), (ini, "ac.setWingGain(1, 1, 1)"), ("[WING_0]\nCHORD=1\nSPAN=2\nCD_GAIN=3\n", lock.as_str())] {
+            let mut a = crate::ac1::ini::parse(ini);
+            let was = a.num("WING_0", "CD_GAIN");
+            assert!(free_wings(&mut a, &[s.to_string()]).is_empty() && a.num("WING_0", "CD_GAIN") == was);
+        }
+    }
+
     #[test]
     fn fins_are_named_in_wings_path() {
         let w = |name: &str, vertical: bool| {
