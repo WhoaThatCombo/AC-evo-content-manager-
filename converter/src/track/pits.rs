@@ -39,8 +39,9 @@
 //!   over the line for 50 to 240 m: the game then takes every car that goes
 //!   by for one entering the pits, and its AI drives in and stays there
 //!   (seen in a race: seven of seven cars after one lap).
-//! - Polygons: both edges sampled every 5 m, Douglas-Peucker at 0.5 m,
-//!   at most 24 corners.
+//! - Nor may a place of the starting grid lie in one.
+//! - Polygons: both edges sampled every 5 m, Douglas-Peucker at 0.5 m, more
+//!   where that leaves over 24 corners.
 //! - Safety-car line 2: across the ideal line where the pit lane rejoins
 //!   it, the ideal line's kerb width + 2 m each side, 1 m deep.
 
@@ -135,11 +136,40 @@ fn dp(pts: &[[f32; 3]], tol: f32) -> Vec<[f32; 3]> {
     pts.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect()
 }
 
-fn cap(v: Vec<[f32; 3]>, n: usize) -> Vec<[f32; 3]> {
-    if v.len() <= n || n < 2 {
-        return v;
+/// At most `n` points of a line, those that matter most for its shape
+/// (every k-th one cut a corner of black_cat's main zone to 0.4 m beside
+/// the racing line).
+fn thin(v: &[[f32; 3]], n: usize) -> Vec<[f32; 3]> {
+    let mut tol = 0.5;
+    loop {
+        let l = dp(v, tol);
+        if l.len() <= n.max(2) {
+            return l;
+        }
+        tol *= 1.2;
     }
-    (0..n).map(|k| v[k * (v.len() - 1) / (n - 1)]).collect()
+}
+
+/// How near points come to an outline (m), 0 = one is inside; points on
+/// another level do not count.
+pub fn nearest_to(poly: &[[f32; 3]], pts: &[[f32; 3]]) -> f32 {
+    if !inside(poly, pts).is_empty() {
+        return 0.0;
+    }
+    let n = poly.len();
+    let mut best = f32::INFINITY;
+    for q in pts {
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+            let l = (dx * dx + dz * dz).max(1e-9);
+            let t = (((q[0] - a[0]) * dx + (q[2] - a[2]) * dz) / l).clamp(0.0, 1.0);
+            if (a[1] + t * (b[1] - a[1]) - q[1]).abs() < OVER {
+                best = best.min((q[0] - a[0] - t * dx).hypot(q[2] - a[2] - t * dz));
+            }
+        }
+    }
+    best
 }
 
 /// A strip polygon over samples a..=b of `line` (left edge forward, right
@@ -158,17 +188,109 @@ pub fn strip(line: &Line, a: usize, b: usize, width: &dyn Fn(&ai::Sample) -> [f3
         l.push([s.pos[0] + x[0] * w[0], s.pos[1], s.pos[2] + x[2] * w[0]]);
         r.push([s.pos[0] - x[0] * w[1], s.pos[1], s.pos[2] - x[2] * w[1]]);
     }
-    let l = dp(&l, 0.5);
-    let mut r = dp(&r, 0.5);
     let half = MAX_CORNERS / 2;
-    let mut out = cap(l, half);
+    let mut out = thin(&l, half);
+    let mut r = thin(&r, half);
     r.reverse();
-    out.extend(cap(r, half));
+    out.extend(r);
     out
 }
 
+/// The outlines of the entry, main and exit zones round the lane, clear of
+/// the racing line and of the places on the `grid`. `main` = the lane's
+/// samples under the limiter.
+pub fn outlines(pit: &Line, ideal: &Line, main: (usize, usize), grid: &[[f32; 3]]) -> Vec<(String, Vec<[f32; 3]>)> {
+    let n = pit.samples.len();
+    let mut best: (f32, Vec<(String, Vec<[f32; 3]>)>) = (-1.0, Vec::new());
+    for clear in [2.6f32, 3.6, 5.0] {
+        // how far a zone may reach to each side of a sample: None = the lane
+        // is still too near to the racing line to have one
+        let reach = |s: &ai::Sample| -> Option<[f32; 2]> {
+            let mut w = [(s.walls[0] - 0.2).clamp(2.5, 7.0), (s.walls[1] - 0.2).clamp(2.5, 7.0)];
+            let x = ai::left_of(s.fwd);
+            // cars that stand between the lane and the line (black_cat long)
+            for q in grid.iter().filter(|q| (q[1] - s.pos[1]).abs() < OVER) {
+                let to = [q[0] - s.pos[0], q[2] - s.pos[2]];
+                let across = x[0] * to[0] + x[2] * to[1];
+                if (to[0].hypot(to[1]).powi(2) - across * across).max(0.0).sqrt() < 6.0 {
+                    let side = if across > 0.0 { 0 } else { 1 };
+                    w[side] = w[side].min(across.abs() - (clear - 1.4));
+                }
+            }
+            let (k, d) = ideal.nearest(s.pos);
+            let q = &ideal.samples[k];
+            if (q.pos[1] - s.pos[1]).abs() > OVER {
+                return (w[0].min(w[1]) >= 0.8).then_some(w);
+            }
+            let to = [q.pos[0] - s.pos[0], 0.0, q.pos[2] - s.pos[2]];
+            let side = if x[0] * to[0] + x[2] * to[2] > 0.0 { 0 } else { 1 };
+            // the track's edge towards the pits, where there is one between
+            let y = ai::left_of(q.fwd);
+            let edge = q.sides[if y[0] * to[0] + y[2] * to[2] < 0.0 { 0 } else { 1 }];
+            let gap = d - edge;
+            w[side] = w[side].min(if gap >= 1.2 { gap.min(d - clear) } else { d - clear });
+            (w[0].min(w[1]) >= 0.8).then_some(w)
+        };
+        let ok: Vec<bool> = pit.samples.iter().map(|s| reach(s).is_some()).collect();
+        // the entry from the last sample too near on, the exit up to the
+        // first one
+        let first = (0..main.0).rev().find(|&i| !ok[i]).map_or(0, |i| i + 1).min(main.0 - 1);
+        let last = (main.1..n).find(|&i| !ok[i]).map_or(n - 1, |i| i - 1).max(main.1 + 1);
+        let width = |s: &ai::Sample| reach(s).unwrap_or([0.6, 0.6]);
+        let polygons: Vec<(String, Vec<[f32; 3]>)> = [("pitlane_entry", (first, main.0)), ("pitlane_main", main), ("pitlane_exit", (main.1, last))].into_iter().map(|(name, (a, b))| (name.to_string(), strip(pit, a, b, &width, 5.0))).collect();
+        let line: Vec<[f32; 3]> = ideal.samples.iter().map(|s| s.pos).collect();
+        // cars do not keep to the line exactly: 1.5 m beside it (stock comes
+        // as near as 0.9 m)
+        let free = polygons.iter().map(|(_, p)| if inside(p, grid).is_empty() { nearest_to(p, &line) } else { 0.0 }).fold(f32::INFINITY, f32::min);
+        if free > best.0 {
+            best = (free, polygons);
+        }
+        if free >= 1.5 {
+            break;
+        }
+    }
+    best.1
+}
+
+/// Flag the lane's samples under the limiter, and only those. On every stock
+/// pit lane that has a main zone over it and flags at all (29 of them) they
+/// are the points in the zone and the one after it; ours were all flagged,
+/// from the racing line on ("pit-limit zone points 0..294" in the game's
+/// log, of 318).
+pub fn limit(pit: &mut Line, main: (usize, usize)) {
+    for (i, s) in pit.samples.iter_mut().enumerate() {
+        s.pit = i >= main.0 && i <= main.1;
+    }
+}
+
+/// The lane's samples under a main zone. Those [`zones`] laid begin and end
+/// with a line across the lane right at a sample; for others it is the
+/// samples inside and the one after them.
+pub fn under(pit: &Line, main: &[[f32; 3]]) -> Option<(usize, usize)> {
+    let on = |a: [f32; 3], b: [f32; 3]| -> Option<usize> {
+        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+        let l = dx * dx + dz * dz;
+        pit.samples.iter().position(|s| {
+            let (x, z) = (s.pos[0] - a[0], s.pos[2] - a[2]);
+            let t = if l > 0.0 { ((x * dx + z * dz) / l).clamp(0.0, 1.0) } else { 0.0 };
+            (x - t * dx).hypot(z - t * dz) < 0.02 && (s.pos[1] - a[1]).abs() < OVER
+        })
+    };
+    let n = main.len();
+    if n < 4 {
+        return None;
+    }
+    if let Some(a) = on(main[n - 1], main[0]) {
+        if let Some(b) = (0..n - 1).filter_map(|i| on(main[i], main[i + 1])).filter(|b| *b > a).max() {
+            return Some((a, b));
+        }
+    }
+    let l = inside(main, &pit.samples.iter().map(|s| s.pos).collect::<Vec<_>>());
+    Some((*l.first()?, (l.last()? + 1).min(pit.samples.len() - 1)))
+}
+
 /// Mark the pit samples of the main zone and lay out the polygons.
-pub fn zones(pit: &mut Line, ideal: &Line, kinds: &[Kind]) -> Zones {
+pub fn zones(pit: &mut Line, ideal: &Line, kinds: &[Kind], grid: &[[f32; 3]]) -> Zones {
     let n = pit.samples.len();
     let mut z = Zones::default();
     if n < 4 {
@@ -198,41 +320,8 @@ pub fn zones(pit: &mut Line, ideal: &Line, kinds: &[Kind]) -> Zones {
     z.main = (ms, me);
     z.exit = (me, n - 1);
     z.main_length = pit.samples[me].dist - pit.samples[ms].dist;
-    for s in &mut pit.samples[ms..=me] {
-        s.pit = true;
-    }
-    for clear in [2.6f32, 3.6, 5.0] {
-        // how far a zone may reach to each side of a sample: None = the lane
-        // is still too near to the racing line to have one
-        let reach = |s: &ai::Sample| -> Option<[f32; 2]> {
-            let mut w = [(s.walls[0] - 0.2).clamp(2.5, 7.0), (s.walls[1] - 0.2).clamp(2.5, 7.0)];
-            let (k, d) = ideal.nearest(s.pos);
-            let q = &ideal.samples[k];
-            if (q.pos[1] - s.pos[1]).abs() > OVER {
-                return Some(w);
-            }
-            let x = ai::left_of(s.fwd);
-            let to = [q.pos[0] - s.pos[0], 0.0, q.pos[2] - s.pos[2]];
-            let side = if x[0] * to[0] + x[2] * to[2] > 0.0 { 0 } else { 1 };
-            // the track's edge towards the pits, where there is one between
-            let y = ai::left_of(q.fwd);
-            let edge = q.sides[if y[0] * to[0] + y[2] * to[2] < 0.0 { 0 } else { 1 }];
-            let gap = d - edge;
-            w[side] = w[side].min(if gap >= 1.2 { gap.min(d - clear) } else { d - clear });
-            (w[side] >= 0.8).then_some(w)
-        };
-        let ok: Vec<bool> = pit.samples.iter().map(|s| reach(s).is_some()).collect();
-        // the entry from the last sample too near on, the exit up to the
-        // first one
-        let first = (0..z.main.0).rev().find(|&i| !ok[i]).map_or(0, |i| i + 1).min(z.main.0 - 1);
-        let last = (z.main.1..n).find(|&i| !ok[i]).map_or(n - 1, |i| i - 1).max(z.main.1 + 1);
-        let width = |s: &ai::Sample| reach(s).unwrap_or([0.6, 0.6]);
-        z.polygons = [("pitlane_entry", (first, z.main.0)), ("pitlane_main", z.main), ("pitlane_exit", (z.main.1, last))].into_iter().map(|(name, (a, b))| (name.to_string(), strip(pit, a, b, &width, 5.0))).collect();
-        let line: Vec<[f32; 3]> = ideal.samples.iter().map(|s| s.pos).collect();
-        if z.polygons.iter().all(|(_, p)| inside(p, &line).is_empty()) {
-            break;
-        }
-    }
+    limit(pit, z.main);
+    z.polygons = outlines(pit, ideal, z.main, grid);
     // safety-car line 2 where the pit lane rejoins the ideal line
     let (k, _) = ideal.nearest(pit.samples[n - 1].pos);
     let s = &ideal.samples[k];
@@ -356,7 +445,10 @@ mod tests {
         let pts: Vec<[f32; 3]> = (0..100).map(|i| [i as f32, 0.0, 0.0]).collect();
         assert_eq!(dp(&pts, 0.5).len(), 2);
         let wig: Vec<[f32; 3]> = (0..100).map(|i| [i as f32, 0.0, if i % 2 == 0 { 0.0 } else { 3.0 }]).collect();
-        assert_eq!(cap(dp(&wig, 0.5), 12).len(), 12);
+        assert!((2..=12).contains(&thin(&wig, 12).len()));
+        // the one corner stays
+        let bend: Vec<[f32; 3]> = (0..100).map(|i| [i as f32, 0.0, (i as f32 - 61.0).max(0.0)]).collect();
+        assert_eq!(thin(&bend, 3)[1], [61.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -376,14 +468,20 @@ mod tests {
         let t = trim(&pit, &ideal);
         assert!((160.0..200.0).contains(&t[0][0]) && (600.0..640.0).contains(&t[t.len() - 1][0]), "{:?} {:?}", t[0], t[t.len() - 1]);
         let mut pl = ai::build(&t, false, ai::PIT_STEP, &g, &[Kind::Road], true, None);
-        let z = zones(&mut pl, &ideal, &[Kind::Road]);
+        // (one place beside the lane, where the zone would be)
+        let grid = [[300.0, 0.0, 8.0], [320.0, 0.0, 4.0]];
+        let z = zones(&mut pl, &ideal, &[Kind::Road], &grid);
+        assert!(z.polygons.iter().all(|(_, p)| inside(p, &grid).is_empty()));
         assert_eq!(z.polygons.len(), 3);
         assert!(z.polygons.iter().all(|(_, p)| p.len() >= 4 && p.len() <= MAX_CORNERS));
         // no car on the racing line is in the pits
         let line: Vec<[f32; 3]> = ideal.samples.iter().map(|s| s.pos).collect();
         assert!(z.polygons.iter().all(|(_, p)| inside(p, &line).is_empty()));
         assert_eq!(inside(&[[0.0; 3], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0], [0.0, 0.0, 4.0]], &[[1.0, 0.5, 1.0], [5.0, 0.0, 1.0], [1.0, 9.0, 1.0]]), vec![0]);
-        assert!(pl.samples.iter().filter(|s| s.pit).count() > 50);
+        // the limiter: the main zone's stretch, no more, and found again
+        assert!(z.main.1 - z.main.0 > 50 && z.main.0 > 10 && z.main.1 < pl.samples.len() - 10);
+        assert!(pl.samples.iter().enumerate().all(|(i, s)| s.pit == (z.main.0..=z.main.1).contains(&i)));
+        assert_eq!(under(&pl, &z.polygons[1].1), Some(z.main));
         let mut b = SceneBuilder::new("t");
         assert_eq!(write(&mut b, "x", &z).as_deref(), Some("pitlane_zones_x"));
         assert_eq!(b.containers["pitlane_zones_x"].scene.entities.len(), 4);

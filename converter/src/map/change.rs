@@ -166,7 +166,7 @@ fn layouts(dir: &Path, files: &[String], main: &Scene) -> (Vec<Lay>, Option<serd
         let (lo, k) = ([f.f32(2).unwrap_or(0.0), f.f32(3).unwrap_or(0.0)], f.f32(4)?);
         Some((lo, [lo[0] + k - f.f32(5).unwrap_or(0.0), lo[1] + k - f.f32(6).unwrap_or(0.0)]))
     };
-    if let Some(j) = j.as_ref().filter(|j| j["format"] == "aceconv-track-decl-1") {
+    if let Some(j) = j.as_ref().filter(|j| j["format"] == declare::FORMAT) {
         let s = |v: &serde_json::Value| v.as_str().map(String::from);
         let l: Vec<Lay> = j["layouts"].as_array().into_iter().flatten().enumerate().filter_map(|(i, l)| {
             let c = &l["containers"];
@@ -465,7 +465,7 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     let kinds = build::kinds();
     if p.of_kind("pit_zone").next().is_some() {
         if let Some(l) = &line {
-            let (_, z) = starts::pit_lane(&p, &Default::default(), l, &g, &kinds, &mut notes);
+            let (_, z) = starts::pit_lane(&p, &Default::default(), l, &g, &kinds, &[], &mut notes);
             if let Some(c) = z.and_then(|z| pits::write(&mut b, stem, &z)) {
                 lays[li].decl.extra.retain(|x| !x.to_lowercase().starts_with("pitlane_zones"));
                 lays[li].decl.extra.push(c);

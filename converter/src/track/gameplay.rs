@@ -53,7 +53,7 @@ fn closed_of(a: &crate::ac1::ai::AiLine) -> bool {
 /// Lines, control points and pit zones of layout `li`. `start` (a grid
 /// slot: position, forward) seeds a traced centre line when the layout has
 /// no AC1 fast lane.
-pub fn lines(scan: &Scan, li: usize, g: &Ground, kinds: &[Kind], start: Option<([f32; 3], [f32; 3])>) -> Play {
+pub fn lines(scan: &Scan, li: usize, g: &Ground, kinds: &[Kind], start: Option<([f32; 3], [f32; 3])>, grid: &[[f32; 3]]) -> Play {
     let l = &scan.layouts[li];
     let mut p = Play::default();
     let fast = l.fast_lane.as_ref().filter(|a| a.points.len() > 8);
@@ -96,7 +96,7 @@ pub fn lines(scan: &Scan, li: usize, g: &Ground, kinds: &[Kind], start: Option<(
             p.ideal = Some(ideal);
             return p;
         }
-        let z = pits::zones(&mut pit, &ideal, kinds);
+        let z = pits::zones(&mut pit, &ideal, kinds, grid);
         p.report.push(format!("  layout {:?}: pit lane {:.0} m (AC1 {:.0} m), limiter zone {:.0} m ({}), start / end {:.1} / {:.1} m off the ideal line",
             l.name, pit.length, pl.length(), z.main_length, if z.main_from_surfaces { "IS_PITLANE surfaces" } else { "where the lane leaves the track" },
             ideal.nearest(pit.samples[0].pos).1, ideal.nearest(pit.samples[pit.samples.len() - 1].pos).1));

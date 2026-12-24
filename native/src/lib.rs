@@ -79,6 +79,7 @@ pub mod splines;
 pub mod thumbs;
 pub mod trackdeploy;
 pub mod trackimport;
+pub mod trackrepair;
 pub mod tracktables;
 pub mod viewer;
 pub mod web;

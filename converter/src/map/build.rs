@@ -201,9 +201,10 @@ pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V
     }
     let pts = lines::racing(&q, 1.35f32.min(q.half.iter().fold(9.0f32, |a, b| a.min(*b)) * 0.6));
     let ideal = ai::build(&pts, q.closed, ai::IDEAL_STEP, &g, &ks, false, None);
-    let (_, zones) = starts::pit_lane(&p, &rs, &ideal, &g, &ks, &mut Vec::new());
     let sp = starts::make(&p, Some(&q), &rs, &g);
-    Ok((ideal.samples.iter().map(|s| s.pos).collect(), zones.map(|z| z.polygons).unwrap_or_default(), sp.grid.iter().map(|s| s.pos).collect()))
+    let grid: Vec<V3> = sp.grid.iter().map(|s| s.pos).collect();
+    let (_, zones) = starts::pit_lane(&p, &rs, &ideal, &g, &ks, &grid, &mut Vec::new());
+    Ok((ideal.samples.iter().map(|s| s.pos).collect(), zones.map(|z| z.polygons).unwrap_or_default(), grid))
 }
 
 struct Mesh {
@@ -286,6 +287,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
             q.rotate(i);
         }
     }
+    let sp = starts::make(&p, path.as_ref(), &rs, &g);
     let mut play = Play::default();
     if let Some(q) = &path {
         let margin = 1.35f32.min(q.half.iter().fold(9.0f32, |a, b| a.min(*b)) * 0.6);
@@ -296,7 +298,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
             notes.push(format!("{:.0} % of the racing line has no road under it", (1.0 - ideal.snapped) * 100.0));
         }
         play.cps = ai::control_points(&ideal);
-        let (pit, zones) = starts::pit_lane(&p, &rs, &ideal, &g, &ks, &mut notes);
+        let (pit, zones) = starts::pit_lane(&p, &rs, &ideal, &g, &ks, &sp.grid.iter().map(|s| s.pos).collect::<Vec<_>>(), &mut notes);
         play.pit = pit;
         play.zones = zones;
         play.ideal = Some(ideal);
@@ -318,7 +320,6 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
         play.ideal = Some(line);
         notes.push("no road for a racing line: free driving only, no lap times (the game gets a small round line as a stand-in)".into());
     }
-    let sp = starts::make(&p, path.as_ref(), &rs, &g);
     notes.extend(sp.notes.iter().cloned());
     report.push(format!("{} grid, {} pit, {} hotlap place(s), {} timing line(s)", sp.grid.len(), sp.pits.len(), sp.hotlap.len(), sp.gates.len()));
 

@@ -430,7 +430,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
         }
         // ---- gameplay: AI splines, pit lane, dynamic track
         let start = sp.grid.first().map(|s| (s.pos, s.fwd));
-        let mut play = super::gameplay::lines(&scan, li, &g, &kinds, start);
+        let mut play = super::gameplay::lines(&scan, li, &g, &kinds, start, &sp.grid.iter().map(|s| s.pos).collect::<Vec<_>>());
         if let Some(ideal) = play.ideal.as_ref() {
             if spawns::regrid_on_traced(&mut sp, ideal, &g) {
                 notes.push(format!("layout {:?}: {}", l.name, sp.notes.last().unwrap()));

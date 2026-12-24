@@ -157,7 +157,11 @@ async function convertPage() {
   const KIND = T ? 'tracks' : 'cars';
   cvPick = cvPicks[cvMode];
   // the first list of a big library checks every model file: not in 12 s on a slow disk
+  const wait = el('div', 'tiny dim', 'Looking through your Assetto Corsa folder. The very first time this can take a minute.');
+  const say = setTimeout(() => root.append(wait), 500);
   const [info, raw] = await Promise.all([api('convert'), apiLong(T ? 'convert/tracks' : 'convert/cars')]);
+  clearTimeout(say);
+  wait.remove();
   const cars = { ok: raw.ok, error: raw.error, cars: T ? (raw.tracks || []) : (raw.cars || []) };
   const noun = T ? 'track' : 'car';
   const st = info.settings || {}, have = info.present || {};
@@ -176,6 +180,30 @@ async function convertPage() {
       : 'The game is running. You can convert, but the car only shows up after a game restart, '
         + 'a car the game has open can\'t be replaced, and its saved cameras are only reset with the game closed.'));
   }
+
+  // ---- tracks of an older ACECM that can be mended where they are
+  const mend = el('div');
+  root.append(mend);
+  const paintMend = async () => {
+    const r = await api('convert/repair');
+    if (!mend.isConnected) return;
+    if (r && !r.done) { setTimeout(paintMend, 2500); return; }
+    const l = (r && r.tracks) || [];
+    mend.innerHTML = '';
+    if (!l.length) return;
+    const b = el('div', 'cv-banner', `<b>${l.length === 1 ? 'One track' : l.length + ' tracks'} can be repaired</b> `
+      + 'without converting again: ' + l.map(t => `${esc(t.name)} (${esc(t.faults.join(', '))})`).join('; ') + '. ');
+    const go = el('button', 'sm', 'Repair');
+    go.onclick = async () => {
+      go.disabled = true;
+      const x = await apiLong('convert/repair', {}, 120000);
+      toast(x && x.ok ? (x.mended === 1 ? 'Repaired' : x.mended + ' tracks repaired') : ((x && x.error) || 'could not repair'), !(x && x.ok));
+      paintMend();
+    };
+    b.append(go);
+    mend.append(b);
+  };
+  if (T) paintMend();
 
   // ---- 1. pick a car
   const modes = el('div', 'seg');

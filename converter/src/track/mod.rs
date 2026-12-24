@@ -25,6 +25,7 @@ pub mod materials;
 pub mod meshes;
 pub mod pigment;
 pub mod pits;
+pub mod repair;
 pub mod scan;
 pub mod scene;
 pub mod spawns;

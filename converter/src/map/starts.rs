@@ -198,7 +198,7 @@ fn gates(p: &Project, path: &Path, g: &Ground) -> Vec<Gate> {
 }
 
 /// The pit lane: its AI line and its zones. `ideal` is the racing line.
-pub fn pit_lane(p: &Project, roads: &Roads, ideal: &Line, g: &Ground, kinds: &[crate::track::classes::Kind], notes: &mut Vec<String>) -> (Option<Line>, Option<pits::Zones>) {
+pub fn pit_lane(p: &Project, roads: &Roads, ideal: &Line, g: &Ground, kinds: &[crate::track::classes::Kind], grid: &[V3], notes: &mut Vec<String>) -> (Option<Line>, Option<pits::Zones>) {
     let mut zones = None;
     let mut line = None;
     if let Some(r) = roads.roads.iter().find(|r| r.pit) {
@@ -219,13 +219,19 @@ pub fn pit_lane(p: &Project, roads: &Roads, ideal: &Line, g: &Ground, kinds: &[c
             if ends.0 > 20.0 || ends.1 > 20.0 {
                 notes.push(format!("the pit lane does not join the track (its ends are {:.0} and {:.0} m away): the AI will not use it", ends.0, ends.1));
             } else {
-                zones = Some(pits::zones(&mut l, ideal, kinds));
+                zones = Some(pits::zones(&mut l, ideal, kinds, grid));
                 line = Some(l);
             }
         }
     }
     if let Some(z) = own_pit_zones(p) {
         let sc = zones.as_ref().and_then(|z: &pits::Zones| z.sc_line.clone());
+        // the limiter's stretch of the lane follows the zone that was drawn
+        if let (Some(l), Some(m)) = (&mut line, z.polygons.iter().find(|p| p.0 == "pitlane_main")) {
+            if let Some(r) = pits::under(l, &m.1) {
+                pits::limit(l, r);
+            }
+        }
         zones = Some(pits::Zones { sc_line: sc, ..z });
     }
     (line, zones)

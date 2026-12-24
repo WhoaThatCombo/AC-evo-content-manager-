@@ -430,7 +430,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/patches" | "/api/patches/inspect"
             | "/api/state" | "/api/install" | "/api/overview" | "/api/update/check" | "/api/update/status"
             | "/api/convert" | "/api/convert/cars" | "/api/convert/status" | "/api/convert/tracks"
-            | "/api/convert/track_info" | "/api/convert/earlier" | "/api/convert/leftovers"
+            | "/api/convert/track_info" | "/api/convert/earlier" | "/api/convert/repair" | "/api/convert/leftovers"
             | "/api/evoview/catalog" | "/api/evoview/caps" | "/api/evoview/setups" | "/api/evoview/state"
             | "/api/evoview/controls" | "/api/evoview/replays" | "/api/evoview/places" | "/api/evoview/host_state"
             | "/api/evoview/discover"),
@@ -459,7 +459,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/app/show" | "/api/server_shortcut"
             | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/uninstall" | "/api/convert/cleanup"
             | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/remove"
-            | "/api/convert/track_start" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
+            | "/api/convert/track_start" | "/api/convert/repair" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
             | "/api/evoview/profile" | "/api/evoview/launch" | "/api/evoview/stop" | "/api/evoview/bind"
             | "/api/evoview/ffb" | "/api/evoview/wheel_setup" | "/api/evoview/host" | "/api/evoview/host_stop"
             | "/api/evoview/server_info" | "/api/evoview/host_admin"
@@ -588,6 +588,8 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             let (k, f) = (q_get(&query, "kind").unwrap_or_default(), q_get(&query, "folder").unwrap_or_default());
             json_resp(200, &blocking(move || crate::convert::earlier_api(&k, &f)).await)
         }
+        (false, "/api/convert/repair") => json_resp(200, &blocking(crate::trackrepair::state).await),
+        (true, "/api/convert/repair") => json_resp(200, &blocking(crate::trackrepair::mend).await),
         (false, "/api/convert/tracks") => json_resp(200, &blocking(crate::converttrack::tracks).await),
         (false, "/api/convert/track_info") => {
             let (t, src) = (q_get(&query, "track").unwrap_or_default(), q_get(&query, "source").unwrap_or_default());

@@ -1126,7 +1126,8 @@ fn check_albedo(dir: &Path, files: &BTreeMap<String, Vec<u8>>, game: &Game, r: &
 /// Does a material's render state (what the engine and its depth pass go by)
 /// say the same as the shader's variables of the same names? Every stock
 /// track material does (over 370 cut-out ones read): variable `blendMode` 2
-/// or 4 comes with f2 = 1 or 4, variable `cullMode` equals f6. With f2
+/// or 4 comes with f2 = 1 or 4 (or 2, blended: imola's white lines, the
+/// fence3 of brands_hatch), variable `cullMode` equals f6. With f2
 /// missing the game draws leaves as solid cards; with `cullMode` 0 against
 /// f6 = 2 the backs stay black (both seen in the game).
 pub fn render_state_problem(m: &Msg) -> Option<&'static str> {
@@ -1136,7 +1137,7 @@ pub fn render_state_problem(m: &Msg) -> Option<&'static str> {
         return None;
     }
     let var = |n: &str| get_prop(m, n, 1).map(|v| v[0]);
-    if var("blendMode").map_or(false, |v| v == 2.0 || v == 4.0) && !matches!(m.varint(2), Some(1 | 4)) {
+    if var("blendMode").map_or(false, |v| v == 2.0 || v == 4.0) && !matches!(m.varint(2), Some(1 | 2 | 4)) {
         return Some("cut-out picture without the cut-out render state: drawn solid");
     }
     if var("cullMode") == Some(0.0) && m.varint(6) == Some(2) {
@@ -1246,20 +1247,8 @@ fn check_ai_splines(files: &BTreeMap<String, Vec<u8>>, prefix: &str, r: &mut Rep
 fn pit_zone_problems<'a>(stem: &str, line: &[[f32; 3]], step: f32, get: &dyn Fn(&str) -> Option<&'a Vec<u8>>) -> Vec<String> {
     let name = stem.strip_prefix("layout_").unwrap_or(stem);
     let Some(b) = get(&format!("containers\\pitlane_zones_{name}.scene")) else { return Vec::new() };
-    let grid: Vec<[f32; 3]> = get(&format!("containers\\spawnpoints_grid_{name}.scene")).map(|b| entities(b)).unwrap_or_default().iter().filter(|e| entity_kind(e).as_deref() == Some("Start Pos"))
-        .filter_map(|e| e.sub(4)?.sub(1)).map(|p| [p.f32(1).unwrap_or(0.0), p.f32(2).unwrap_or(0.0), p.f32(3).unwrap_or(0.0)]).collect();
-    let mut out = Vec::new();
-    for (zone, poly) in crate::track::pits::read(b) {
-        let on = crate::track::pits::inside(&poly, line).len();
-        if on > 0 {
-            out.push(format!("{stem}: the racing line runs through the pit lane zone {zone} for about {:.0} m: the game takes cars there for cars in the pits, AI cars drive in and stay", (on as f32 * step).max(1.0)));
-        }
-        let n = crate::track::pits::inside(&poly, &grid).len();
-        if n > 0 {
-            out.push(format!("{stem}: {n} grid place(s) lie in the pit lane zone {zone}"));
-        }
-    }
-    out
+    let grid = get(&format!("containers\\spawnpoints_grid_{name}.scene")).map(|b| crate::track::repair::places(b)).unwrap_or_default();
+    crate::track::repair::zone_faults(b, line, step, &grid).into_iter().map(|f| format!("{stem}: {f}: the game takes cars there for cars in the pits, AI cars drive in and stay (`aceconv track repair` mends it)")).collect()
 }
 
 /// dynamic_track/<L>.dynamictrackpresetcompressed: parses (track::dyntrack),

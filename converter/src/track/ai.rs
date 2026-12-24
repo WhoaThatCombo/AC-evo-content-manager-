@@ -1153,6 +1153,31 @@ pub struct Parsed {
     pub pit_flags: usize,
 }
 
+/// The line of an `.aisplinedata` file as it was before [`encode`]: places,
+/// directions, sides, walls and pit flags (what a payload does not hold
+/// stays 0).
+pub fn read_line(b: &[u8]) -> Result<Line> {
+    let m = Msg::parse(b).context("not a protobuf")?;
+    let sd = m.sub(1).context("no spline data (f1)")?;
+    let v = |m: Option<Msg>| m.map(|m| [m.f32(1).unwrap_or(0.0), m.f32(2).unwrap_or(0.0), m.f32(3).unwrap_or(0.0)]).unwrap_or_default();
+    let (pts, pays) = (sd.subs(1), m.subs(2));
+    if pts.len() != pays.len() {
+        bail!("{} payloads for {} points", pays.len(), pts.len());
+    }
+    let mut l = Line { closed: sd.varint(3) == Some(1), ..Default::default() };
+    if let Some(Val::F64(x)) = sd.get(2) {
+        l.length = f64::from_le_bytes(*x) as f32;
+    }
+    for (p, q) in pts.iter().zip(&pays) {
+        let two = |a: u32, b: u32| [q.f32(a).unwrap_or(0.0), q.f32(b).unwrap_or(0.0)];
+        l.samples.push(Sample { pos: v(p.sub(1)), dist: p.f32(2).unwrap_or(0.0), fwd: v(q.sub(10)), normal: v(q.sub(9)), sides: two(3, 4), curbs: two(24, 25), walls: two(22, 23), pit: q.varint(18) == Some(1), ..Default::default() });
+    }
+    if l.samples.iter().any(|s| s.pos.iter().chain(&s.fwd).any(|x| !x.is_finite())) {
+        bail!("points that are no numbers");
+    }
+    Ok(l)
+}
+
 pub fn parse(b: &[u8]) -> Result<Parsed> {
     let m = Msg::parse(b).context("not a protobuf")?;
     let sd = m.sub(1).context("no spline data (f1)")?;

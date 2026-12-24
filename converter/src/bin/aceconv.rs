@@ -54,6 +54,11 @@ const USAGE: &str = "aceconv <command> ...
   track <ac1 track dir> <out dir> [--id <id>] [--layouts a,b]
                                             convert an AC1 track -> <out>\\<id>\\ (+ ui\\track_decl.json);
                                             --layouts: only these AC1 layout folders
+  track repair <installed track dir> [--check]
+                                            mend known faults of an earlier version (pit lane zones
+                                            over the racing line, limiter all along the lane); --check: only say what is wrong.
+                                            0 = nothing (left) to do, 2 = something is wrong still,
+                                            1 = refused, not a track of this converter
   track-scan <ac1 track dir>...             scan AC1 tracks: layouts, meshes, spawns, AI lines
   veg-catalogue [content.kspkg]             the factory plants the vegetation stage picks from
   map build | check | library | textures    the track editor's projects (`aceconv map` lists them)
@@ -703,6 +708,16 @@ fn run() -> Result<()> {
             }
             for e in found {
                 println!("{}\t{}\t{}\t{}", e.id, e.strength, e.path.display(), e.why.join("; "));
+            }
+        }
+        "track" if a.get(2).map_or(false, |x| x == "repair") => {
+            use aceconv::track::repair::{run, State};
+            let r = run(Path::new(arg(3)?), a.iter().any(|x| x == "--check"))?;
+            for f in &r.found {
+                println!("{f}");
+            }
+            if r.found.iter().any(|f| matches!(f.state, State::Wrong | State::Stuck)) {
+                std::process::exit(2);
             }
         }
         "track" => {

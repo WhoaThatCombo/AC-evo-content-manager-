@@ -55,6 +55,9 @@ use serde_json::{json, Value};
 use super::geo::Geo;
 use crate::io::pb::{Msg, Val};
 
+/// What `track_decl.json` of a converted or built track calls itself.
+pub const FORMAT: &str = "aceconv-track-decl-1";
+
 /// The shared camera sequence the newer stock circuits' No Game Mode rows
 /// list (oulton_park, paul_ricard, sebring, watkins_glen; kyalami the
 /// `_right` one; the older ones list their own world-placed
@@ -289,7 +292,7 @@ pub fn json(id: &str, display: &str, source: &str, geo: &Geo, layouts: &[LayoutD
         }));
     }
     json!({
-        "format": "aceconv-track-decl-1",
+        "format": FORMAT,
         "track_id": id,
         "display_name": display,
         "aceconv_source": source,
