@@ -56,6 +56,12 @@ fn main() {
         t("evoshare::status", acecm::evoshare::status);
         t("thumbs::job", acecm::thumbs::job);
         t("backend::join_state", acecm::backend::join_state);
+        t("convert::cars", acecm::convert::cars);
+        t("converttrack::tracks", acecm::converttrack::tracks);
+        t("viewer::index", || acecm::viewer::index(false));
+        t("evodrive::state", acecm::evodrive::state);
+        t("evodrive::catalog", acecm::evodrive::catalog);
+        t("mapeditor::list", acecm::mapeditor::list);
         t("serverproc::start_state", acecm::serverproc::start_state);
     }
 }

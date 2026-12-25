@@ -50,10 +50,21 @@ pub fn ensure() {
         let failed = failed_now + unpack(&d, FILES.iter().filter(|f| is_exe(f.0)));
         EXES_COMING.store(false, std::sync::atomic::Ordering::SeqCst);
         if failed == 0 {
+            drop_old_scripts(&d);
             let _ = std::fs::write(&stamp_file, &want);
             crate::logs::info(format!("bundle: unpacked {} file(s) to {}", FILES.len(), d.display()));
         }
     });
+}
+
+/// The page scripts this version no longer has.
+fn drop_old_scripts(d: &Path) {
+    for e in std::fs::read_dir(d.join("web").join("js")).into_iter().flatten().flatten() {
+        let rel = format!("web/js/{}", e.file_name().to_string_lossy());
+        if rel.ends_with(".js") && !FILES.iter().any(|f| f.0 == rel) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 static EXES_COMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -144,11 +155,13 @@ mod tests {
         std::fs::write(d.join("tools/evoview.partial"), "half").unwrap();
         std::fs::write(d.join("tools/aceconv.exe"), "half").unwrap();
         std::fs::write(d.join("web/index.html"), "").unwrap();
+        // a page script of an earlier version goes
+        std::fs::write(d.join("web/js/99-old.js"), "").unwrap();
         ensure();
         wait_exes();
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(all().is_empty() && stamp().trim() == STAMP, "{:?} {}", all(), stamp());
-        assert!(!d.join("tools/evoview.partial").exists());
+        assert!(!d.join("tools/evoview.partial").exists() && !d.join("web/js/99-old.js").exists());
         // and then nothing at all
         let t = std::time::Instant::now();
         ensure();

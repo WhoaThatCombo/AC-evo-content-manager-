@@ -963,15 +963,9 @@ pub(crate) fn car_kn5_stamps(dir: &Path) -> Vec<(PathBuf, (u64, u64))> {
 pub(crate) type ListCache = LazyLock<Mutex<std::collections::HashMap<PathBuf, (u64, Option<Map<String, Value>>)>>>;
 pub(crate) static CAR_CACHE: ListCache = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
-fn mtime(p: &Path) -> Option<u64> {
-    std::fs::metadata(p).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
-}
-
-pub(crate) fn cached_entry(dir: &Path, cache: &ListCache, build: impl FnOnce(&Path) -> Option<Map<String, Value>>) -> Option<Map<String, Value>> {
-    if !dir.is_dir() {
-        return None;
-    }
-    let stamp = mtime(dir).unwrap_or(0);
+fn cached_entry(dir: &Path, cache: &ListCache, build: impl FnOnce(&Path) -> Option<Map<String, Value>>) -> Option<Map<String, Value>> {
+    let md = std::fs::metadata(dir).ok().filter(|m| m.is_dir())?;
+    let stamp = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
     if let Some((t, v)) = cache.lock().unwrap().get(dir) {
         if *t == stamp {
             return v.clone();
@@ -982,21 +976,27 @@ pub(crate) fn cached_entry(dir: &Path, cache: &ListCache, build: impl FnOnce(&Pa
     v
 }
 
-/// Looks at the folders that are not in `cache` yet, several at a time: the
-/// first look at hundreds of cars starts the converter for every encrypted
-/// one, and took half a minute one after another. One look at a time - two
-/// pages asking at once waited for the same work done twice.
-pub(crate) fn fill_cache(dirs: &[PathBuf], cache: &'static ListCache, build: fn(&Path) -> Option<Map<String, Value>>) {
+/// The entries of all these folders, several looked at a time: the first look
+/// at hundreds of cars starts the converter for every encrypted one, and took
+/// half a minute one after another. One list at a time - two pages asking at
+/// once waited for the same work done twice.
+pub(crate) fn entries_of(dirs: Vec<PathBuf>, cache: &'static ListCache, build: fn(&Path) -> Option<Map<String, Value>>) -> Vec<(PathBuf, Map<String, Value>)> {
     static ONE: Mutex<()> = Mutex::new(());
     let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let got: Vec<std::sync::OnceLock<Map<String, Value>>> = dirs.iter().map(|_| Default::default()).collect();
     std::thread::scope(|s| {
         for _ in 0..dirs.len().min(6) {
-            s.spawn(|| while let Some(d) = dirs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                cached_entry(d, cache, build);
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(d) = dirs.get(i) else { break };
+                if let Some(e) = cached_entry(d, cache, build) {
+                    let _ = got[i].set(e);
+                }
             });
         }
     });
+    dirs.into_iter().zip(got).filter_map(|(d, e)| Some((d, e.into_inner()?))).collect()
 }
 
 /// A small cached JPEG of a preview picture (the grid shows hundreds; the
@@ -1283,9 +1283,7 @@ pub fn cars() -> Value {
     }
     let hist = history();
     let mut out = Vec::new();
-    fill_cache(&cands, &CAR_CACHE, car_entry);
-    for p in cands {
-        let Some(base) = cached_entry(&p, &CAR_CACHE, car_entry) else { continue };
+    for (p, base) in entries_of(cands, &CAR_CACHE, car_entry) {
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut c = base;
         c.insert("folder".into(), json!(folder));

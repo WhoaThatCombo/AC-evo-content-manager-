@@ -81,9 +81,7 @@ pub fn tracks() -> Value {
     let hist = history();
     let work = crate::convert::out_dir();
     let mut out = Vec::new();
-    crate::convert::fill_cache(&cands, &TRACK_CACHE, track_entry);
-    for p in cands {
-        let Some(base) = crate::convert::cached_entry(&p, &TRACK_CACHE, track_entry) else { continue };
+    for (p, base) in crate::convert::entries_of(cands, &TRACK_CACHE, track_entry) {
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut t = base;
         t.insert("folder".into(), json!(folder));

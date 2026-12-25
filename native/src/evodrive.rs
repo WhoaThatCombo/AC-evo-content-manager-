@@ -355,9 +355,18 @@ pub(crate) fn ac1_name_ok(x: &str) -> bool {
     parts.next().is_some_and(ok) && parts.next().map_or(true, ok) && parts.next().is_none()
 }
 
-/// (out of the listing: asking the path opens every folder once more)
-fn is_dir(e: &std::fs::DirEntry) -> bool {
-    e.file_type().is_ok_and(|t| if t.is_symlink() { e.path().is_dir() } else { t.is_dir() })
+/// The skins in a car's skins folder, read again when the folder changes.
+fn skins(dir: &Path) -> Vec<String> {
+    static SEEN: Mutex<BTreeMap<PathBuf, (std::time::SystemTime, Vec<String>)>> = Mutex::new(BTreeMap::new());
+    let Ok(at) = std::fs::metadata(dir).and_then(|m| m.modified()) else { return vec![] };
+    if let Some((_, v)) = SEEN.lock().unwrap().get(dir).filter(|(t, _)| *t == at) {
+        return v.clone();
+    }
+    let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(crate::convert::is_dir_entry)
+        .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    v.sort();
+    SEEN.lock().unwrap().insert(dir.to_path_buf(), (at, v.clone()));
+    v
 }
 
 /// The AC1 install's cars and tracks for evoview, which drives them as they
@@ -377,12 +386,7 @@ fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
                 return None;
             }
             let name = c.get("name").and_then(|v| v.as_str()).unwrap_or(folder);
-            let skins: Vec<String> = dirs.get(folder)
-                .and_then(|d| std::fs::read_dir(d.join("skins")).ok())
-                .map(|r| r.flatten().filter(|e| is_dir(e)).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-                .unwrap_or_default();
-            let mut skins = skins;
-            skins.sort();
+            let skins = dirs.get(folder).map(|d| skins(&d.join("skins"))).unwrap_or_default();
             Some(json!({"id": id, "label": name, "ac1": true, "folder": folder, "skins": skins,
                         "brand": c.get("brand").cloned().unwrap_or(Value::Null)}))
         }).collect();
