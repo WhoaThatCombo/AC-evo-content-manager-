@@ -16,6 +16,7 @@
 //! the game's code is as it is known here:
 //!   - files that the game stands still for are asked for beforehand (ahead.rs)
 //!     and go to the front of its loading queue (first.rs)
+//!   - the same for the bytes of files that the main thread reads (reads.rs)
 //!   - the threads that load do not fight for that queue (lock.rs, jobs.rs)
 //!   - the listing of a package is sorted faster (sorts.rs)
 //!   - the length of a racing line without 17 million calls of pow (power.rs)
@@ -28,6 +29,7 @@ pub mod hook;
 pub mod jobs;
 pub mod lock;
 pub mod power;
+pub mod reads;
 pub mod sorts;
 pub mod store;
 pub mod stream;

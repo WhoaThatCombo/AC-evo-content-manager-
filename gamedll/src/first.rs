@@ -47,7 +47,7 @@ pub struct Text(*const u16, usize, usize, usize);
 
 impl Text {
     /// Good as long as `p` is.
-    fn of(p: &[u16]) -> Text {
+    pub fn of(p: &[u16]) -> Text {
         let mut t = Text(p.as_ptr(), 0, p.len(), p.len().max(7));
         if p.len() < 8 {
             let mut w = [0u16; 8];

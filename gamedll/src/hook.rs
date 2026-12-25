@@ -14,7 +14,7 @@ use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 use crate::code::{self, shape, GetModuleHandleW};
-use crate::{ahead, first, jobs, lock, power, sorts, store::Store, stream};
+use crate::{ahead, first, jobs, lock, power, reads, sorts, store::Store, stream};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -66,13 +66,14 @@ struct Found {
     lock: Option<usize>,
     jobs: Option<(usize, usize)>,
     power: Option<usize>,
+    reads: Option<(usize, usize)>,
 }
 
 /// All that this library looks for in the game.
 fn look(text: &[u8]) -> Found {
-    let ([a, b, c, d, e, f], [g], [h], [i, j], [k]) = (first::shapes(), sorts::shapes(), lock::shapes(), jobs::shapes(), power::shapes());
-    let found = code::find(text, &[shape(PLACE), shape(ROOT_PLACE), a, b, c, d, e, f, g, shape(FRAME), h, i, j, k]);
-    Found { pipelines: places(&found[..2]), waits: first::places(&found[2..8]), sorts: sorts::places(text, &found[8..9]), frame: (found[9].len() == 1).then(|| found[9][0] + FRAME_AT), lock: lock::places(&found[10..11]), jobs: jobs::places(&found[11..13]), power: power::places(&found[13..]) }
+    let ([a, b, c, d, e, f], [g], [h], [i, j], [k], [l, m]) = (first::shapes(), sorts::shapes(), lock::shapes(), jobs::shapes(), power::shapes(), reads::shapes());
+    let found = code::find(text, &[shape(PLACE), shape(ROOT_PLACE), a, b, c, d, e, f, g, shape(FRAME), h, i, j, k, l, m]);
+    Found { pipelines: places(&found[..2]), waits: first::places(&found[2..8]), sorts: sorts::places(text, &found[8..9]), frame: (found[9].len() == 1).then(|| found[9][0] + FRAME_AT), lock: lock::places(&found[10..11]), jobs: jobs::places(&found[11..13]), power: power::places(&found[13..14]), reads: reads::places(text, &found[14..]) }
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
@@ -201,6 +202,7 @@ fn keeper(pipelines: bool) {
     loop {
         std::thread::sleep(Duration::from_millis(1500));
         ahead::tidy();
+        reads::tidy();
         let Some(s) = pipelines.then(store).flatten() else { continue };
         let now = s.waiting();
         if now > 0 && now == last.0 {
@@ -222,7 +224,10 @@ fn keeper(pipelines: bool) {
 unsafe fn into_the_game() -> bool {
     let base = GetModuleHandleW(std::ptr::null());
     let (text, size) = code::text(base);
-    let Found { pipelines, waits, sorts, frame, lock, jobs, power } = look(std::slice::from_raw_parts(text, size));
+    let Found { pipelines, waits, sorts, frame, lock, jobs, power, reads } = look(std::slice::from_raw_parts(text, size));
+    if let Some((f, jump)) = reads {
+        reads::into(base, text.add(f), text.add(jump));
+    }
     if let Some(p) = power {
         power::into(base, text.add(p));
     }
@@ -306,8 +311,8 @@ pub mod tests {
         let Some(b) = std::env::var_os("ACECM_GAME_EXE").and_then(|p| std::fs::read(p).ok()) else { return };
         let b = text_of(&b);
         let t = std::time::Instant::now();
-        let Found { pipelines, waits, sorts, frame, lock, jobs, power } = look(b);
-        assert!(lock.is_some() && jobs.is_some() && power.is_some());
+        let Found { pipelines, waits, sorts, frame, lock, jobs, power, reads } = look(b);
+        assert!(lock.is_some() && jobs.is_some() && power.is_some() && reads.is_some());
         assert!(frame.is_some_and(|f| b[f..f + 2] == [0x74, 7]));
         println!("{:?}, {:?}, {:?} waits, {:?} for {} MB", pipelines, sorts, waits.as_ref().map(|w| w.len()), t.elapsed(), b.len() >> 20);
         assert!(pipelines.is_some() && sorts.is_some() && waits.is_some_and(|w| w.iter().all(|o| b[*o] == 0xe8)));
