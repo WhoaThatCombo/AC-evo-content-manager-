@@ -500,6 +500,12 @@ fn build_pass(force: bool) -> Value {
             if !stale {
                 continue;
             }
+            // ⚠ not beside the game: after each update all pictures are due, and
+            // drawn in the first Drive they made its start 5 to 10 s longer
+            while !force && (crate::drive::on_its_way() || crate::procs::game_running()) {
+                job_set(&JOB, json!({"current": "waiting for the game to close"}));
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
             // redraw over an existing picture (it stays up until replaced)
             if render_car(model, p.is_file(), true, false, visual, paint).is_none() {
                 continue;

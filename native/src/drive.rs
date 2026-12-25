@@ -155,6 +155,15 @@ fn job_put(k: &str, v: Value) {
     with_job(|j| { j.insert(k.into(), v); });
 }
 
+/// Between the press of Drive and the game's start.
+pub fn on_its_way() -> bool {
+    starts(&phase())
+}
+
+fn starts(phase: &str) -> bool {
+    !matches!(phase, "" | "idle" | "launched" | "failed" | "cancelled")
+}
+
 fn phase() -> String {
     let p = s_or(Some(&job_get("phase")));
     if p.is_empty() { "idle".into() } else { p }
@@ -2945,6 +2954,12 @@ pub fn public_servers() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_a_drive_is_on_its_way() {
+        assert!(super::starts("launching_game") && super::starts("writing"));
+        assert!(!["", "idle", "launched", "failed", "cancelled"].iter().any(|p| super::starts(p)));
+    }
 
     #[test]
     fn the_car_of_a_direct_start() {
