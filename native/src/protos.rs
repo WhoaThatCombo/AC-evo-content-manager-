@@ -284,12 +284,6 @@ pub fn decode(name: &str, raw: &[u8]) -> Result<DynamicMessage, String> {
     DynamicMessage::decode(d, raw).map_err(|e| e.to_string())
 }
 
-pub fn state() -> Value {
-    let p = pool();
-    json!({"dir": cache_dir().to_string_lossy(), "descriptors": descs(&cache_dir()).len(),
-           "messages": p.all_messages().count(), "files": p.files().count()})
-}
-
 /// Decode like the game's own (upb) parser would READ it: a field whose wire
 /// type does not match the schema is set aside instead of failing the whole
 /// message. ⚠ READ-ONLY uses only - the set-aside fields are dropped, so a

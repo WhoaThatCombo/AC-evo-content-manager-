@@ -10,7 +10,7 @@
 //! so quitting can clean up after itself.
 
 use serde_json::{json, Value};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -237,24 +237,6 @@ pub fn open_all(ports: &[(u16, &str)], desc: &str) -> Value {
 pub fn close_all(ports: &[(u16, &str)]) {
     for (p, pr) in ports {
         close(*p, pr);
-    }
-}
-
-/// On quit: everything this run still holds.
-pub fn close_everything() {
-    let held: Vec<(u16, String)> = OPEN.lock().unwrap().iter().map(|(p, pr, _)| (*p, pr.clone())).collect();
-    for (p, pr) in held {
-        close(p, &pr);
-    }
-}
-
-/// Is `addr` this router's LAN side (for tests and status)?
-#[allow(dead_code)]
-pub fn router_addr() -> Option<SocketAddr> {
-    let g = GW.lock().unwrap();
-    match g.as_ref() {
-        Some(Found::Yes(gw)) => reqwest::Url::parse(&gw.control).ok()?.socket_addrs(|| Some(80)).ok()?.into_iter().next(),
-        _ => None,
     }
 }
 

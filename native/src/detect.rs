@@ -1,10 +1,9 @@
-//! Find the game, the dedicated server and the ACE folders - ported from
-//! acecm/detect.py. Ask the systems that already know (Steam's registry key,
+//! Find the game, the dedicated server and the ACE folders. Ask the systems that already know (Steam's registry key,
 //! libraryfolders.vdf, appmanifest_<id>.acf, the Windows known-folder API)
 //! instead of guessing or scanning disks.
 //!
-//! Results are cached in <data>/paths.json - the SAME file the Python
-//! backend uses - and re-validated on every use, so a moved install heals.
+//! Results are cached in <data>/paths.json and re-validated on every use, so
+//! a moved install heals.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

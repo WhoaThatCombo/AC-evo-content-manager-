@@ -269,12 +269,6 @@ fn build(t: &Task) -> Result<u64, String> {
     Ok(size)
 }
 
-/// What the builder is doing (for the share page).
-pub fn status() -> Value {
-    let q: Vec<String> = QUEUE.lock().unwrap().iter().map(|t| stem(&t.kind, &t.name)).collect();
-    json!({"building": *BUSY.lock().unwrap(), "queued": q})
-}
-
 // ------------------------------------------------------------ the joiner --
 
 /// Can this machine rebuild packages (converter + game present)?

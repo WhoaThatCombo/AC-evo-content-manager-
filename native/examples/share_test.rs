@@ -20,18 +20,17 @@ fn main() {
                 loop {
                     let m = acecm::registry::manifest(&sid, &format!("http://127.0.0.1:{port}"), true);
                     let n = m["acemods"].as_array().map(|v| v.len()).unwrap_or(0);
-                    println!("manifest: {} files, {} packages ready, builder {}", m["files"].as_array().map(|v| v.len()).unwrap_or(0), n, acecm::acemod::status());
+                    println!("manifest: {} files, {} packages ready", m["files"].as_array().map(|v| v.len()).unwrap_or(0), n);
                     for p in m["acemods"].as_array().into_iter().flatten() {
                         println!("  {} {}: {} -> {} bytes", p["kind"], p["name"], p["raw_bytes"], p["size"]);
                     }
                     std::thread::sleep(std::time::Duration::from_secs(if n >= 2 { 60 } else { 5 }));
                 }
             });
-            let be = std::sync::Arc::new(acecm::proxy::Backend { enabled: false, base: String::new(), secret: String::new(), client: reqwest::Client::new() });
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.block_on(async move {
                 let l = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind");
-                acecm::proxy::serve(l, be).await;
+                acecm::web::run(l).await;
             });
         }
         Some("plan") => {

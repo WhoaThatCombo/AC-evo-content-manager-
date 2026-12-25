@@ -10,7 +10,6 @@
 //! ⚠ `.texturemips` are stored UNENCRYPTED (mip pages stream straight off
 //! disk); decrypting them turns them into noise that looks like a tiling bug.
 //! ⚠ Offsets need all 64 bits - Kunos's own content.kspkg is ~74 GB.
-#![allow(dead_code)]
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -43,11 +42,6 @@ fn plain(path: &str) -> bool {
 /// NOT Path::file_name on Linux (a backslash is a normal character there).
 pub fn entry_name(entry: &str) -> &str {
     entry.rsplit(['\\', '/']).next().unwrap_or(entry)
-}
-
-pub fn entry_dir(entry: &str) -> String {
-    let n = entry.replace('/', "\\");
-    n.rsplit_once('\\').map(|(d, _)| d.to_string()).unwrap_or_default()
 }
 
 pub const FNV_BASIS: u64 = 0xcbf29ce484222325;
@@ -216,27 +210,6 @@ pub fn find_entry(path: &Path, entry_path: &str) -> std::io::Result<Option<Entry
     Ok(None)
 }
 
-/// Extract one entry by exact path (case-insensitive) to `dst`.
-pub fn extract_one(path: &Path, entry_path: &str, dst: &Path) -> std::io::Result<bool> {
-    let e = match find_entry(path, entry_path)? {
-        Some(e) => e,
-        None => {
-            let t = entry_path.to_lowercase();
-            match entries(path)?.into_iter().find(|e| e.size > 0 && e.path.to_lowercase() == t) {
-                Some(e) => e,
-                None => return Ok(false),
-            }
-        }
-    };
-    let mut f = File::open(path)?;
-    let data = read_entry(&mut f, &e)?;
-    if let Some(d) = dst.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(dst, data)?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,7 +267,5 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(entry_name("content\\cars\\ks_x\\a.json"), "a.json");
-        assert_eq!(entry_dir("content\\cars\\ks_x\\a.json"), "content\\cars\\ks_x");
-        assert_eq!(entry_dir("a.json"), "");
     }
 }

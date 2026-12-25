@@ -1,8 +1,4 @@
-//! Settings - ported from acecm/config.py (DEFAULTS, load, save, public_cfg).
-//!
-//! ⚠ config.json is SHARED with the Python backend while the port is in
-//! progress. Python re-reads it when its mtime changes (config.refresh), so a
-//! save here is seen there on its next request.
+//! Settings: config.json over the defaults.
 
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;

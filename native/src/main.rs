@@ -1,8 +1,6 @@
 //! ACECM native shell (Tauri + WebView2).
 //!
-//! Phase 1 of the Rust port: this process owns the window and the public
-//! HTTP port, and runs the Python backend hidden behind it for every route
-//! not ported yet (see sidecar.rs, proxy.rs, native/PORTING.md).
+//! This process owns the window and the HTTP port the page talks to.
 // ⚠ A windowed program in EVERY build, debug included. As a console
 // program, each copy the update/restart scripts started (`start ...`) and
 // each launch from Explorer opened a terminal window next to the app. The
@@ -11,9 +9,7 @@
 #![windows_subsystem = "windows"]
 
 
-use std::sync::{Arc, Mutex};
-
-use acecm::{installer, paths, proxy, sidecar, updater};
+use acecm::{installer, paths, updater, web};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -35,12 +31,6 @@ fn message_box(msg: &str) {
         windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
             std::ptr::null_mut(), wide.as_ptr(), title.as_ptr(), 0x10);
     }
-}
-
-fn message_box_any(msg: &str) {
-    eprintln!("{msg}");
-    #[cfg(windows)]
-    message_box(msg);
 }
 
 /// The console switches (--install, --update-check, --headless) print: a
@@ -234,7 +224,6 @@ fn main() {
     updater::consume_rollback();
     // the UI, catalogs and viewer this exe carries (release builds)
     acecm::bundle::ensure();
-    // what app.serve() used to start (the backend skips it under the shell)
     acecm::startup::run(listen.port);
     // leaked Python onefile folders from before the native build
     std::thread::spawn(|| { let _ = installer::sweep_bundles(); });
@@ -268,43 +257,6 @@ fn main() {
         let _ = acecm::converttrack::tracks();
     });
 
-    // the Python backend: only for debug comparisons now (sidecar::wanted)
-    let side = if sidecar::wanted() {
-        Some(sidecar::Sidecar::start(listen.port)
-            .unwrap_or_else(|e| fail(&format!("could not start the ACECM backend: {e}"))))
-    } else {
-        None
-    };
-    // ⚠ Do NOT wait for it here. The window, the page and every ported
-    // route are ready at once; only a request that needs the backend waits
-    // (proxy::wait_backend) - that is the startup the user sees.
-    let (base, secret) = match &side {
-        Some(s) => {
-            let addr = s.addr;
-            std::thread::spawn(move || {
-                let ok = sidecar::probe(addr, Duration::from_secs(90));
-                proxy::set_backend_ready(ok);
-                if !ok {
-                    message_box_any("the ACECM backend did not start - see data\\native_backend.log");
-                }
-            });
-            (format!("http://{}", s.addr), s.secret.clone())
-        }
-        None => (String::new(), sidecar::secret()),
-    };
-    acecm::api::set_secret(&secret);
-    acecm::api::set_backend(&base);
-    let backend = Arc::new(proxy::Backend {
-        enabled: side.is_some(),
-        base,
-        secret,
-        client: reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("http client"),
-    });
-    let side = Arc::new(Mutex::new(side));
     let start_background = || {
         // the pit button / key combination
         acecm::hotkey::watch();
@@ -319,14 +271,10 @@ fn main() {
     if mode != Mode::Window {
         // no window: serve until asked to quit
         let rt = runtime();
-        let side_q = side.clone();
         acecm::api::set_quit(move || {
             let _ = acecm::backend::stop();
             // our evoview server, its share entry and router ports go with us
             let _ = acecm::evonethost::stop();
-            if let Some(mut s) = side_q.lock().unwrap().take() {
-                s.stop();
-            }
             std::process::exit(0);
         });
         acecm::api::set_show(|| false);
@@ -338,7 +286,7 @@ fn main() {
             } else {
                 println!("Assetto Corsa EVO Content Manager (headless)\n  {url}");
             }
-            proxy::serve(l, backend).await;
+            web::run(l).await;
         });
         return;
     }
@@ -347,11 +295,10 @@ fn main() {
     tauri::async_runtime::set(rt.handle().clone());
     let app = tauri::Builder::default()
         .setup(move |app| {
-            let be = backend.clone();
             tauri::async_runtime::spawn(async move {
                 let l = tokio::net::TcpListener::from_std(std_listener)
                     .expect("listener");
-                proxy::serve(l, be).await;
+                web::run(l).await;
             });
             // HTTP is up: this binary is good enough to keep. Before the
             // window, so a later window close is not mistaken for a failed
@@ -384,16 +331,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("tauri");
 
-    let side_exit = side.clone();
     app.run(move |handle, ev| {
         if let RunEvent::Exit = ev {
             // the shell owns the lobby proxy: it goes with us
             let _ = acecm::backend::stop();
             // our evoview server, its share entry and router ports go with us
             let _ = acecm::evonethost::stop();
-            if let Some(mut s) = side_exit.lock().unwrap().take() {
-                s.stop();
-            }
             let _ = handle.get_webview_window("main");
         }
     });

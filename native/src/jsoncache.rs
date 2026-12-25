@@ -2,8 +2,8 @@
 //!
 //! ⚠ config.json and paths.json are read by nearly every request (several
 //! times by some), and each read was an open + parse. The key is the file's
-//! size and mtime from one stat call; a write by anyone - us, the Python
-//! backend, a text editor - changes it. Our own writers also call forget(),
+//! size and mtime from one stat call; a write by anyone - us, a second
+//! ACECM, a text editor - changes it. Our own writers also call forget(),
 //! so a write is seen even inside one mtime tick.
 
 use std::collections::HashMap;

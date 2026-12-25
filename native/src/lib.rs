@@ -1,5 +1,5 @@
-//! ACECM native core: everything the shell does, as a library so the
-//! app binary and the dev tools in src/bin share one implementation.
+//! ACECM's core: everything the app does, as a library so the program and
+//! the dev tools in examples/ share one implementation.
 
 pub mod acemod;
 pub mod api;
@@ -57,7 +57,6 @@ pub mod misc;
 pub mod mods;
 pub mod pack;
 pub mod penalties;
-pub mod patching;
 pub mod startpatch;
 pub mod installer;
 pub mod overview;
@@ -70,12 +69,10 @@ pub mod profiles;
 pub mod protos;
 pub mod roammap;
 pub mod registry;
-pub mod proxy;
 pub mod push;
 pub mod serverproc;
 pub mod safefs;
 pub mod servers;
-pub mod sidecar;
 pub mod splines;
 pub mod thumbs;
 pub mod trackdeploy;

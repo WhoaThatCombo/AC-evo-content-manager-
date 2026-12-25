@@ -77,10 +77,6 @@ pub fn in_or_coming(file: &str) -> bool {
     CARS.lock().unwrap().0.iter().any(|c| c.name == n && c.state != "failed")
 }
 
-pub fn any() -> bool {
-    CARS.lock().unwrap().0.iter().any(|c| c.state != "failed")
-}
-
 /// Cars still on their way.
 pub fn pending() -> bool {
     CARS.lock().unwrap().0.iter().any(|c| matches!(c.state, "wait" | "run"))

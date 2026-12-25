@@ -21,8 +21,7 @@ pub fn data() -> PathBuf {
         .unwrap_or_else(|_| root().join("data"))
 }
 
-/// The repo this shell was built from - where the Python backend lives
-/// until the port is finished.
+/// The repo this was built from (a run from the source tree uses its files).
 pub fn repo() -> PathBuf {
     if let Ok(r) = std::env::var("ACECM_REPO") {
         return PathBuf::from(r);

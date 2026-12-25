@@ -15,10 +15,6 @@ use serde_json::{json, Map, Value};
 
 use crate::{config, logs, registry, trackimport};
 
-// ACECM picks a free port; these are where it lands in practice
-pub const PORTS: [u16; 7] = [8092, 8093, 8730, 8080, 8091, 8094, 8095];
-pub const TIMEOUT: f64 = 4.0;
-
 pub fn tracks_dir() -> String {
     trackimport::tracks_dir()
 }
@@ -327,59 +323,6 @@ pub fn share_info() -> Value {
         "public_note": if !wan.is_empty() { format!("Anyone outside your network also needs TCP {port} forwarded to this PC on your router - the address alone is not enough.") }
                        else { "Could not work out your public address (no internet, or the lookup was blocked).".to_string() },
     })
-}
-
-/// Ask a set of hosts whether they can supply content, in parallel.
-/// ⚠ Only servers you are MISSING content for, capped, two ports: not a
-/// port scan of other people's machines.
-pub fn scan(servers: &[Value], limit: usize, workers: usize) -> Value {
-    let mut seen = HashSet::new();
-    let mut targets = Vec::new();
-    for s in servers {
-        let ip = sv(s, "server_ip").trim().to_string();
-        if ip.is_empty() || !seen.insert(ip) {
-            continue;
-        }
-        targets.push(s.clone());
-        if targets.len() >= limit {
-            break;
-        }
-    }
-    let probed = targets.len();
-    let results: Arc<Mutex<Vec<(usize, Value)>>> = Arc::new(Mutex::new(Vec::new()));
-    let work = Arc::new(Mutex::new(targets.into_iter().enumerate().collect::<Vec<_>>()));
-    let hs: Vec<_> = (0..workers.min(probed.max(1))).map(|_| {
-        let (results, work) = (results.clone(), work.clone());
-        std::thread::spawn(move || loop {
-            let Some((i, s)) = work.lock().unwrap().pop() else { break };
-            let d = discover(&sv(&s, "server_ip"), None, &[8092, 8093], 1.5);
-            if d.get("ok") != Some(&json!(true)) {
-                continue;
-            }
-            let entries: Vec<Value> = d.get("servers").and_then(|v| v.as_array()).cloned().unwrap_or_default().iter().map(|e| json!({
-                "id": e.get("id"), "name": e.get("name"),
-                "tracks": e.get("required_tracks").filter(|v| !v.is_null()).cloned().unwrap_or(json!([])),
-                "mods": e.get("required_mods").filter(|v| !v.is_null()).cloned().unwrap_or(json!([])),
-                "bytes": e.get("content_bytes").filter(|v| !v.is_null()).cloned().unwrap_or(json!(0))})).collect();
-            if entries.is_empty() {
-                continue;
-            }
-            results.lock().unwrap().push((i, json!({"server": s.get("server_name"), "ip": s.get("server_ip"),
-                "port": s.get("server_tcp_port"), "base": d.get("base"), "entries": entries})));
-        })
-    }).collect();
-    for h in hs {
-        let _ = h.join();
-    }
-    let mut r = std::mem::take(&mut *results.lock().unwrap());
-    r.sort_by_key(|(i, _)| *i);
-    json!({"ok": true, "probed": probed, "hosts": r.into_iter().map(|(_, v)| v).collect::<Vec<_>>()})
-}
-
-/// The servers running a track this machine cannot load.
-pub fn needs(servers: &[Value]) -> Vec<Value> {
-    let known = trackimport::track_map(false);
-    servers.iter().filter(|s| { let t = sv(s, "track").trim().to_string(); !t.is_empty() && !known.contains_key(&t) }).cloned().collect()
 }
 
 fn manifest_track_folders(man: &Value) -> HashSet<String> {

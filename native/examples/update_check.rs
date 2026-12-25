@@ -18,7 +18,6 @@ fn main() {
     let t = std::time::Instant::now();
     show("paths", acecm::detect::all_paths(true));
     show("protos.extract", acecm::protos::extract(false));
-    show("protos.state", acecm::protos::state());
     let cars = acecm::content::cars();
     println!("   cars() keys: {:?}", cars.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()));
     let cars = cars.get("cars").cloned().unwrap_or(cars);
@@ -46,7 +45,6 @@ fn main() {
     show("drive.options", acecm::drive::options());
     show("mods.audit", acecm::mods::audit());
     show("overview", acecm::overview::overview());
-    show("patching.overview", acecm::patching::overview());
     for p in acecm::profiles::load() {
         let name = p.get("name").and_then(|x| x.as_str()).unwrap_or("?").to_string();
         show(&format!("server blobs '{name}'"), match acecm::serverproc::build_blobs(&p) {

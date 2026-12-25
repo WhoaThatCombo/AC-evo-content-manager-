@@ -12,7 +12,6 @@
 //! ⚠ Only for ENCRYPTED archives (Kunos's own). Some community mod archives
 //! store plaintext, and blindly encrypting a write corrupts them - so a write
 //! to an archive that does not look encrypted is refused.
-#![allow(dead_code)]
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};

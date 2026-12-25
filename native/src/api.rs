@@ -1,8 +1,5 @@
-//! API routes answered in Rust. Anything not listed here is passed to the
-//! Python backend (proxy.rs) - this table grows as modules are ported.
-//!
-//! Every ported route goes through the same gates as app.Handler: admin
-//! (loopback or token) and the browser-forgery check, before it runs.
+//! The API routes. Every one goes through the same gates: admin (loopback or
+//! token) and the browser-forgery check, before it runs.
 
 use std::net::IpAddr;
 
@@ -235,16 +232,16 @@ fn png(path: &std::path::Path) -> Response {
 
 /// List-row pictures. ⚠ Partial: a request that would MAKE one (render a
 /// car, decode a cover) is handed back to the backend that owns that job.
-async fn thumb(peer: IpAddr, req: Request, path: &str, query: &str) -> Result<Response, Request> {
+async fn thumb(peer: IpAddr, req: Request, path: &str, query: &str) -> Response {
     let cfg = config::load();
     let h = req.headers().clone();
     if !auth::admin_ok(&cfg, &peer, &h, query) {
         let (c, v) = auth::deny_remote(&cfg);
-        return Ok(json_resp(c, &v));
+        return json_resp(c, &v);
     }
     if !auth::browser_ok(&cfg, false, &peer, &h, query) {
         let (c, v) = auth::deny_browser();
-        return Ok(json_resp(c, &v));
+        return json_resp(c, &v);
     }
     if path == "/api/thumb/car" {
         let (big, make, force) = (q_flag(query, "big"), q_flag(query, "make"), q_flag(query, "force"));
@@ -258,10 +255,10 @@ async fn thumb(peer: IpAddr, req: Request, path: &str, query: &str) -> Result<Re
         } else {
             crate::thumbs::list_car(&id, &preset).map(|p| if small { crate::thumbs::small(&p).unwrap_or(p) } else { p })
         }).await.ok().flatten();
-        return Ok(match hit {
+        return match hit {
             Some(p) => png(&p),
             None => json_resp(404, &json!({"error": "no image"})),
-        });
+        };
     }
     if path == "/api/convert/preview" || path == "/api/convert/track_preview" {
         let car = q_get(query, "car").unwrap_or_default();
@@ -272,27 +269,25 @@ async fn thumb(peer: IpAddr, req: Request, path: &str, query: &str) -> Result<Re
             let p = if track { crate::converttrack::image(&car, &layout, outline) } else { crate::convert::preview(&car) }?;
             if small { crate::convert::thumb(&p).or(Some(p)) } else { Some(p) }
         }).await.ok().flatten();
-        return Ok(match hit.and_then(|p| std::fs::read(&p).ok().map(|b| (p, b))) {
+        return match hit.and_then(|p| std::fs::read(&p).ok().map(|b| (p, b))) {
             Some((p, b)) => {
                 let ct = if p.extension().map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false) { "image/png" } else { "image/jpeg" };
                 ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "max-age=3600")], b).into_response()
             }
             None => json_resp(404, &json!({"error": "no image"})),
-        });
+        };
     }
     let folder = q_get(query, "folder").unwrap_or_default();
     let _ = req;
     let small = q_flag(query, "small");
     let p = tokio::task::spawn_blocking(move || crate::thumbs::track_cover(&folder)
         .map(|p| if small { crate::thumbs::small(&p).unwrap_or(p) } else { p })).await.ok().flatten();
-    Ok(match p {
+    match p {
         Some(p) if p.is_file() => png(&p),
         _ => json_resp(404, &json!({"error": "no image"})),
-    })
+    }
 }
 
-static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-static BACKEND_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static QUIT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 static SHOW: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>> = std::sync::OnceLock::new();
 
@@ -311,86 +306,6 @@ pub fn set_quit(f: impl Fn() + Send + Sync + 'static) {
     let _ = QUIT.set(Box::new(f));
 }
 
-pub fn set_secret(s: &str) {
-    let _ = SECRET.set(s.to_string());
-}
-
-pub fn set_backend(u: &str) {
-    let _ = BACKEND_URL.set(u.to_string());
-}
-
-/// A GET to the Python backend, for the parts of an answer it still owns
-/// (blocking: call inside spawn_blocking).
-pub fn backend_get(path: &str) -> Value {
-    let (Some(base), Some(sec)) = (BACKEND_URL.get(), SECRET.get()) else { return Value::Null };
-    reqwest::blocking::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().ok()
-        .and_then(|c| c.get(format!("{base}{path}")).header("Host", "127.0.0.1")
-            .header("X-ACECM-Peer", "127.0.0.1").header("X-ACECM-Proxy", sec).send().ok())
-        .and_then(|r| r.text().ok()).and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null)
-}
-
-/// ⚠ The reverse bridge: the backend asks the shell to start/stop servers
-/// (one owner of server processes). Only a loopback caller holding the
-/// per-launch secret is answered.
-async fn native_internal(peer: IpAddr, req: Request, path: &str) -> Response {
-    let ok = auth::is_loopback(&peer) && SECRET.get().map(|s| {
-        req.headers().get("x-acecm-proxy").and_then(|v| v.to_str().ok()) == Some(s.as_str())
-    }).unwrap_or(false);
-    if !ok {
-        return json_resp(403, &json!({"ok": false, "error": "forbidden"}));
-    }
-    let bytes = to_bytes(req.into_body(), 16 << 20).await.unwrap_or_default();
-    let body: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
-    let v = match path {
-        "/api/_native/server/start" => {
-            let p = body.get("profile").cloned().unwrap_or(json!({}));
-            blocking(move || crate::serverproc::start(&p)).await
-        }
-        "/api/_native/server/stop" => {
-            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            blocking(move || crate::serverproc::stop(&id)).await
-        }
-        "/api/_native/server/state" => crate::serverproc::start_state(),
-        "/api/_native/backend/start" => {
-            let mode = body.get("mode").and_then(|v| v.as_str()).unwrap_or("proxy").to_string();
-            blocking(move || crate::backend::start(&mode)).await
-        }
-        "/api/_native/backend/stop" => blocking(crate::backend::stop).await,
-        "/api/_native/backend/state" => blocking(crate::backend::state).await,
-        "/api/_native/lobby/fetch" => {
-            let wait = body.get("wait").and_then(|v| v.as_bool()).unwrap_or(true);
-            let t = body.get("timeout").and_then(|v| v.as_u64()).unwrap_or(30);
-            blocking(move || crate::backend::lobby_fetch(wait, t)).await
-        }
-        "/api/_native/lobby/prefetch" => {
-            let age = body.get("max_age").and_then(|v| v.as_u64()).unwrap_or(300);
-            json!(crate::backend::lobby_prefetch(age))
-        }
-        "/api/_native/lobby/servers" => blocking(crate::backend::server_list).await,
-        "/api/_native/lobby/state" => json!({"running": crate::backend::LOBBY.lock().unwrap().running}),
-        "/api/_native/game/launch" => {
-            let extra: Vec<String> = body.get("extra_args").and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-            blocking(move || crate::launch::launch_game(&extra)).await
-        }
-        "/api/_native/registry/forget" => { crate::registry::forget_public_sizes(); json!({"ok": true}) }
-        "/api/_native/registry/pack" => {
-            let folder = body.get("folder").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let p = blocking(move || json!(crate::registry::ensure_track_pack(&folder).map(|p| p.to_string_lossy().into_owned()))).await;
-            json!({"path": p})
-        }
-        "/api/_native/progress" => blocking(crate::jobs::progress).await,
-        "/api/_native/thumbs/ensure" => json!(crate::thumbs::ensure_renders()),
-        "/api/_native/thumbs/status" => crate::thumbs::status(),
-        "/api/_native/compress/status" => crate::compress::status(),
-        "/api/_native/drive/status" => blocking(crate::drive::status).await,
-        "/api/_native/drive/ensure_backend" => blocking(crate::drive::ensure_backend).await,
-        _ => json!({"ok": false, "error": "not found"}),
-    };
-    json_resp(200, &v)
-}
-
 fn find_profile(id: &str) -> Option<Value> {
     crate::profiles::load().into_iter().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id))
 }
@@ -405,29 +320,29 @@ async fn blocking<F: FnOnce() -> Value + Send + 'static>(f: F) -> Value {
     tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| json!({"error": e.to_string()}))
 }
 
-/// Is this route ported? (method, path) - checked before reading the body.
-fn ported(m: &Method, path: &str) -> bool {
+/// Is there such a route? Checked before the body is read.
+fn known(m: &Method, path: &str) -> bool {
     match *m {
         Method::GET => matches!(path, "/api/config" | "/api/detect" | "/api/auth"
             | "/api/version" | "/api/logs" | "/api/logs/files"
-            | "/api/mods" | "/api/mods/audit" | "/api/cars/map" | "/api/viewer/cars"
+            | "/api/mods" | "/api/mods/audit" | "/api/viewer/cars"
             | "/api/cars" | "/api/tracks"
             | "/api/gamesettings" | "/api/gamesettings/read" | "/api/gamesettings/backups"
             | "/api/assists" | "/api/drive/fav" | "/api/tracks/installed"
             | "/api/trackdeploy" | "/api/tracks/missing" | "/api/splines"
             | "/api/share/auto" | "/api/browser/local" | "/api/lobby"
             | "/api/profiles" | "/api/server/status" | "/api/server/log"
-            | "/api/startmods" | "/api/liveadd" | "/api/freeroam/map" | "/api/maps" | "/api/maps/preview" | "/api/backend" | "/api/backend/log" | "/api/join/state" | "/api/browser/why"
+            | "/api/startmods" | "/api/liveadd" | "/api/freeroam/map" | "/api/maps" | "/api/maps/preview" | "/api/backend" | "/api/backend/log" 
             | "/api/browser" | "/api/drive/status"
             | "/api/registry/list" | "/api/registry/manifest" | "/api/registry/file" | "/api/registry/pack" | "/api/registry/acemod"
-            | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" | "/api/browser/needs"
-            | "/api/browser/plan" | "/api/share" | "/api/progress" | "/api/drop/status" | "/api/mods/scan"
+            | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" 
+            | "/api/browser/plan" | "/api/share" | "/api/progress" | "/api/mods/scan"
             | "/api/library" | "/api/library/clip" | "/api/library/export" | "/api/pack/preview"
             | "/api/registry" | "/api/gamesettings/export" | "/api/models" | "/api/penalties" | "/api/freeroamwalls"
             | "/api/thumbs/status" | "/api/viewer/job" | "/api/viewer/status" | "/api/viewer/liveries" | "/api/compress" | "/api/compress/status"
-            | "/api/drive" | "/api/drive/servers" | "/api/evoshare/manifest" | "/api/evoshare/plan" | "/api/evoshare/status"
-            | "/api/events" | "/api/events/snapshot" | "/api/livery" | "/api/car/specs" | "/api/pit/devices"
-            | "/api/patches" | "/api/patches/inspect"
+            | "/api/drive" | "/api/drive/servers" | "/api/evoshare/manifest" | "/api/evoshare/plan" 
+            | "/api/events" | "/api/events/snapshot" | "/api/livery" | "/api/car/specs" 
+
             | "/api/state" | "/api/install" | "/api/overview" | "/api/update/check" | "/api/update/status"
             | "/api/convert" | "/api/convert/cars" | "/api/convert/status" | "/api/convert/tracks"
             | "/api/convert/track_info" | "/api/convert/earlier" | "/api/convert/repair" | "/api/convert/leftovers"
@@ -441,7 +356,7 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/backend/start" | "/api/backend/stop" | "/api/backend/redirect" | "/api/startmods" | "/api/liveadd" | "/api/join"
             | "/api/app/quit" | "/api/drive" | "/api/drive/cancel" | "/api/drive/capture"
             | "/api/drive/list" | "/api/backend/ensure" | "/api/game/launch"
-            | "/api/browser/install" | "/api/browser/scan" | "/api/tracks/restore" | "/api/push/send"
+            | "/api/browser/install" | "/api/tracks/restore" | "/api/push/send"
             | "/api/push/plan" | "/api/push/server_build" | "/api/server_build" | "/api/mods/install"
             | "/api/drop" | "/api/drop/part" | "/api/evoview/add_dlls" | "/api/evoview/fsr_page" | "/api/evoview/dlss_page" | "/api/library/remove" | "/api/library/export" | "/api/mods/fix"
             | "/api/mods/remove" | "/api/mods/sync" | "/api/pack/build" | "/api/drive/direct"
@@ -451,12 +366,12 @@ fn ported(m: &Method, path: &str) -> bool {
             | "/api/registry/save" | "/api/registry/delete" | "/api/share/track"
             | "/api/auth/rotate" | "/api/auth/remote" | "/api/penalties/set" | "/api/freeroamwalls/set"
             | "/api/thumbs/build" | "/api/thumbs/covers" | "/api/viewer/open" | "/api/viewer/open_track"
-            | "/api/compress/start" | "/api/evoshare/start" | "/api/evoshare/cancel"
+            | "/api/compress/start" | "/api/evoshare/start" 
             | "/api/livery/apply" | "/api/livery/populate"
             | "/api/pit/go" | "/api/pit/capture" | "/api/pit/bind" | "/api/hud/mph"
-            | "/api/patches/save" | "/api/patches/apply" | "/api/patches/restore" | "/api/patches/delete" | "/api/hook/plan"
+            
             | "/api/install/run" | "/api/install/remove" | "/api/update/apply" | "/api/app/restart"
-            | "/api/app/show" | "/api/server_shortcut"
+            | "/api/app/show" 
             | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/uninstall" | "/api/convert/cleanup"
             | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/remove"
             | "/api/convert/track_start" | "/api/convert/repair" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
@@ -468,20 +383,10 @@ fn ported(m: &Method, path: &str) -> bool {
     }
 }
 
-/// Answer a ported route, or hand the request back for the backend.
-pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
+/// Answers one request under /api/.
+pub async fn handle(peer: IpAddr, req: Request) -> Response {
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
-    // ⚠ debug builds only: lets tools/diff_api.py ask the Python backend
-    // the same question, to prove a ported route answers identically
-    if cfg!(debug_assertions) && auth::is_loopback(&peer)
-        && req.headers().contains_key("x-acecm-force-python")
-    {
-        return Err(req);
-    }
-    if path.starts_with("/api/_native/") {
-        return Ok(native_internal(peer, req, &path).await);
-    }
     if req.method() == Method::GET && (path == "/api/thumb/car" || path == "/api/thumb/track" || path == "/api/convert/preview" || path == "/api/convert/track_preview") {
         return thumb(peer, req, &path, &query).await;
     }
@@ -491,10 +396,11 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         let rest = rest.to_string();
         let b = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap_or_default();
         let body: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
-        return Ok(json_resp(200, &blocking(move || crate::mapeditor::from_editor(&rest, &body)).await));
+        return json_resp(200, &blocking(move || crate::mapeditor::from_editor(&rest, &body)).await);
     }
-    if !ported(req.method(), &path) {
-        return Err(req);
+    if !known(req.method(), &path) {
+        // (before the body is read)
+        return json_resp(404, &json!({"error": "unknown endpoint"}));
     }
     let cfg = config::load();
     let write = req.method() == Method::POST;
@@ -502,11 +408,11 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
     let gated = write || !auth::SHARE_GET.contains(&path.as_str());
     if gated && !auth::admin_ok(&cfg, &peer, &h, &query) {
         let (c, v) = auth::deny_remote(&cfg);
-        return Ok(json_resp(c, &v));
+        return json_resp(c, &v);
     }
     if gated && !auth::browser_ok(&cfg, write, &peer, &h, &query) {
         let (c, v) = auth::deny_browser();
-        return Ok(json_resp(c, &v));
+        return json_resp(c, &v);
     }
     // ⚠ an unlisted share entry (public: false) is not served to strangers:
     // only this PC or a holder of the admin token
@@ -515,17 +421,14 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
     {
         let id = q_get(&query, "id").unwrap_or_default();
         if !tokio::task::spawn_blocking(move || crate::registry::is_public(&id)).await.unwrap_or(false) {
-            return Ok(json_resp(404, &json!({"ok": false, "error": "no such server"})));
+            return json_resp(404, &json!({"ok": false, "error": "no such server"}));
         }
     }
     // a drag-drop STREAMS the file: never read it as a JSON body
     if write && path == "/api/drop/part" {
-        return Ok(drop_part(req, &query).await);
+        return drop_part(req, &query).await;
     }
-    // ⚠ The body is read ONCE and kept, so a route that turns out to need
-    // the backend (decided from the body) can still be passed on intact.
-    let (parts, rbody) = req.into_parts();
-    let bytes = if write { to_bytes(rbody, 16 << 20).await.unwrap_or_default() } else { Default::default() };
+    let bytes = if write { to_bytes(req.into_body(), 16 << 20).await.unwrap_or_default() } else { Default::default() };
     let body: Value = if write {
         serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}))
     } else {
@@ -594,7 +497,7 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/convert/track_info") => {
             let (t, src) = (q_get(&query, "track").unwrap_or_default(), q_get(&query, "source").unwrap_or_default());
             if is_unc(&src) || is_unc(&t) {
-                return Ok(unc_refused());
+                return unc_refused();
             }
             json_resp(200, &blocking(move || crate::converttrack::info(&t, &src)).await)
         }
@@ -651,21 +554,10 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/drive/fav") => json_resp(200, &blocking(crate::misc::favourites).await),
         (false, "/api/tracks/installed") => json_resp(200, &blocking(crate::misc::tracks_installed).await),
         (false, "/api/mods/audit") => json_resp(200, &blocking(crate::mods::audit).await),
-        (false, "/api/cars/map") => {
-            let refresh = q_flag(&query, "refresh");
-            let t = blocking(move || crate::carsmap::table(refresh)).await;
-            let n = t.get("presets").and_then(|p| p.as_object()).map(|m| m.len()).unwrap_or(0);
-            json_resp(200, &json!({
-                "presets": t.get("presets").cloned().unwrap_or(Value::Null),
-                "models": t.get("models").cloned().unwrap_or(Value::Null),
-                "count": n,
-                "error": t.get("error").cloned().unwrap_or(Value::Null),
-            }))
-        }
         (false, "/api/trackdeploy") => {
             let dir = q_get(&query, "dir");
             if dir.as_deref().is_some_and(is_unc) {
-                return Ok(unc_refused());
+                return unc_refused();
             }
             json_resp(200, &blocking(move || {
                 let mut v = crate::trackdeploy::state();
@@ -713,12 +605,9 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             json_resp(200, &blocking(move || if all { crate::splines::ship("", "") } else { crate::splines::ship(&f, &l) }).await)
         }
         (true, "/api/trackdeploy/deploy") => {
-            // native deploy of an imported track folder is ours; a slot-borrow
-            // package (manifest.json) or the legacy injector is the backend's
             let p = bs("path");
-            let native = bb("native");
-            if !native || p.is_empty() || std::path::Path::new(&p).join("manifest.json").is_file() {
-                return Err(Request::from_parts(parts, Body::from(bytes)));
+            if p.is_empty() || std::path::Path::new(&p).join("manifest.json").is_file() {
+                return json_resp(400, &json!({"ok": false, "error": "that is not a track folder ACECM can put on the server"}));
             }
             let dry = bb("dry_run");
             json_resp(200, &blocking(move || crate::trackdeploy::deploy_native(std::path::Path::new(&p), dry, None, None)).await)
@@ -742,9 +631,7 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
                 }
             }
             json!({"profiles": items, "template": crate::serverproc::template(),
-                   "options": crate::serverproc::options(),
-                   // live telemetry was dropped (unused): no trackers to report
-                   "telemetry": {}})
+                   "options": crate::serverproc::options()})
         }).await),
         (false, "/api/server/status") => {
             let id = q_get(&query, "id").unwrap_or_default();
@@ -770,7 +657,7 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         }
         (true, "/api/server/start") => {
             let Some(p) = profile_off_thread(bs("id")).await else {
-                return Ok(json_resp(404, &json!({"ok": false, "error": "no profile"})));
+                return json_resp(404, &json!({"ok": false, "error": "no profile"}));
             };
             // ⚠ off the request: a start that deploys a track runs past the
             // page's 12 s limit. Answer within 8 s; a slower start finishes
@@ -805,8 +692,6 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             json_resp(200, &json!({"ok": true, "quitting": true}))
         }
         (false, "/api/browser") => json_resp(200, &blocking(crate::backend::server_list).await),
-        (false, "/api/join/state") => json_resp(200, &blocking(crate::backend::join_state).await),
-        (false, "/api/browser/why") => json_resp(200, &blocking(crate::backend::browser_chain).await),
         (true, "/api/backend/start") => {
             let mode = { let m = bs("mode"); if m.is_empty() { "proxy".to_string() } else { m } };
             json_resp(200, &blocking(move || crate::backend::start(&mode)).await)
@@ -884,15 +769,6 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             let purge = bb("purge");
             json_resp(200, &blocking(move || crate::installer::uninstall(purge)).await)
         }
-        (true, "/api/server_shortcut") => {
-            if !auth::is_loopback(&peer) {
-                let (c, v) = auth::deny_remote(&cfg);
-                json_resp(c, &v)
-            } else {
-                let desktop = body.get("desktop").map(|v| bb_of(Some(v))).unwrap_or(true);
-                json_resp(200, &blocking(move || crate::installer::headless_shortcut(desktop)).await)
-            }
-        }
         (true, "/api/app/restart") => json_resp(200, &blocking(|| crate::installer::restart(quit_now)).await),
         (true, "/api/app/show") => {
             // a second launch asks the window owner to raise it, rather than
@@ -900,30 +776,6 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             let ok = SHOW.get().map(|f| f()).unwrap_or(false);
             json_resp(200, &json!({"ok": ok}))
         }
-        (false, "/api/patches") => json_resp(200, &blocking(crate::patching::overview).await),
-        (false, "/api/patches/inspect") => {
-            let t = q_get(&query, "target").unwrap_or_else(|| crate::detect::find("server_exe", false));
-            json_resp(200, &blocking(move || crate::patching::inspect(&t)).await)
-        }
-        (true, "/api/patches/save") => { let b = body.clone(); json_resp(200, &blocking(move || crate::patching::upsert(&b)).await) }
-        (true, "/api/patches/delete") => {
-            let id = body.get("id").cloned().unwrap_or(Value::Null);
-            json_resp(200, &blocking(move || crate::patching::remove(&id)).await)
-        }
-        (true, "/api/patches/apply") | (true, "/api/patches/restore") => {
-            let (id, force, apply) = (body.get("id").cloned().unwrap_or(Value::Null), bb("force"), path == "/api/patches/apply");
-            let r = blocking(move || match crate::patching::find(&id) {
-                Some(p) => if apply { crate::patching::apply(&p, force) } else { crate::patching::restore(&p) },
-                None => json!({"_missing": true}),
-            }).await;
-            if r.get("_missing").is_some() {
-                json_resp(404, &json!({"ok": false, "error": "no such patch"}))
-            } else {
-                json_resp(200, &r)
-            }
-        }
-        (true, "/api/hook/plan") => { let b = body.clone(); json_resp(200, &blocking(move || crate::patching::hook_route(&b)).await) }
-        (false, "/api/pit/devices") => json_resp(200, &blocking(|| json!({"ok": true, "devices": crate::hotkey::devices()})).await),
         (true, "/api/pit/go") => json_resp(200, &blocking(crate::gameui::back_to_pit).await),
         (true, "/api/hud/mph") => { let on = bb("on"); json_resp(200, &blocking(move || crate::gameui::set_mph(on)).await) }
         (true, "/api/pit/capture") => {
@@ -995,13 +847,11 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             let k = q_get(&query, "kind").filter(|k| !k.is_empty()).unwrap_or_else(|| "track".into());
             json_resp(200, &blocking(move || crate::evoshare::plan(&b, &f, &k)).await)
         }
-        (false, "/api/evoshare/status") => json_resp(200, &crate::evoshare::status()),
         (true, "/api/evoshare/start") => {
             let (b, f, fo) = (bs("base"), bs("file"), bs("folder"));
             let k = { let k = bs("kind"); if k.is_empty() { "track".to_string() } else { k } };
             json_resp(200, &crate::evoshare::start(&b, &f, &fo, &k))
         }
-        (true, "/api/evoshare/cancel") => json_resp(200, &crate::evoshare::cancel()),
         (false, "/api/thumbs/status") => json_resp(200, &blocking(crate::thumbs::status).await),
         (true, "/api/thumbs/build") => { let f = bb("force"); json_resp(200, &crate::thumbs::build_all(f)) }
         (true, "/api/thumbs/covers") => { let f = bb("force"); json_resp(200, &crate::thumbs::build_covers(f)) }
@@ -1095,12 +945,6 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         }
         (false, "/api/browser/status") => json_resp(200, &crate::jobs::status()),
         (false, "/api/progress") => json_resp(200, &blocking(crate::jobs::progress).await),
-        (false, "/api/drop/status") => {
-            let mut m = serde_json::Map::new();
-            m.insert("ok".into(), json!(true));
-            m.extend(crate::install::ingest_state());
-            json_resp(200, &Value::Object(m))
-        }
         (false, "/api/browser/discover") => {
             // ⚠ two ports, briefly: seven at 4 s each looked like a hang
             let raw = q_get(&query, "host").unwrap_or_default();
@@ -1119,13 +963,6 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             }
             json_resp(200, &blocking(move || crate::contentsync::tag_hosts(&ips, 0.45)).await)
         }
-        (false, "/api/browser/needs") => json_resp(200, &blocking(|| {
-            let lst = crate::backend::server_list();
-            let servers = lst.get("servers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            json!({"ok": lst.get("ok"), "cached": lst.get("cached").cloned().unwrap_or(json!(false)),
-                   "captured_at": lst.get("captured_at"), "total": servers.len(),
-                   "missing": crate::contentsync::needs(&servers)})
-        }).await),
         (false, "/api/browser/plan") => {
             let (base, id) = (q_get(&query, "base").unwrap_or_default(), q_get(&query, "id").unwrap_or_default());
             json_resp(200, &blocking(move || crate::contentsync::plan(&base, &id)).await)
@@ -1134,7 +971,7 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         (false, "/api/mods/scan") => {
             let p = q_get(&query, "path").unwrap_or_default();
             if is_unc(&p) {
-                return Ok(unc_refused());
+                return unc_refused();
             }
             json_resp(200, &blocking(move || crate::install::scan_source(&p)).await)
         }
@@ -1173,15 +1010,6 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
             crate::contentsync::approve(&bs("base"), &confirm);
             let b = body.clone();
             json_resp(200, &blocking(move || crate::jobs::install_content(&b)).await)
-        }
-        (true, "/api/browser/scan") => {
-            let only = match body.get("only_missing") { None => true, v => bb_of(v) };
-            json_resp(200, &blocking(move || {
-                let lst = crate::backend::server_list();
-                let servers = lst.get("servers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let pool = if only { crate::contentsync::needs(&servers) } else { servers };
-                crate::contentsync::scan(&pool, 24, 6)
-            }).await)
         }
         (true, "/api/tracks/restore") => json_resp(200, &blocking(crate::jobs::tracks_restore).await),
         (true, "/api/push/send") => { let b = body.clone(); json_resp(200, &blocking(move || crate::jobs::push_send(&b)).await) }
@@ -1281,17 +1109,12 @@ pub async fn handle(peer: IpAddr, req: Request) -> Result<Response, Request> {
         }
         _ => json_resp(404, &json!({"error": "not found"})),
     };
-    Ok(out)
-}
-
-#[allow(dead_code)]
-pub fn empty() -> Body {
-    Body::empty()
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    /// Every route with code is in `ported` too, or nobody can reach it.
+    /// Every route with code is in `known` too, or nobody can reach it.
     #[test]
     fn no_route_is_forgotten() {
         use super::Method;
@@ -1300,7 +1123,7 @@ mod tests {
         for (what, m) in [("(true, \"/api/", Method::POST), ("(false, \"/api/", Method::GET)] {
             for part in src.split(what).skip(1) {
                 let path = format!("/api/{}", &part[..part.find('"').unwrap()]);
-                assert!(super::ported(&m, &path), "{m} {path}");
+                assert!(super::known(&m, &path), "{m} {path}");
             }
         }
     }

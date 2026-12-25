@@ -251,11 +251,6 @@ pub fn start(base: &str, fname: &str, folder: &str, kind: &str) -> Value {
     json!({"ok": true, "started": true, "job": job})
 }
 
-pub fn cancel() -> Value {
-    set(json!({"cancel": true}));
-    json!({"ok": true})
-}
-
 /// Decrypt exactly as kspkg.read_entry does, then place the file.
 fn write_entry(it: &Value, raw: &[u8]) -> Result<(), String> {
     let mut data = raw.to_vec();

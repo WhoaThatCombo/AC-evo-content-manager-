@@ -1,6 +1,4 @@
-//! What the app does once at start and keeps doing in the background -
-//! ported from app.serve(). While the Python backend still runs behind the
-//! shell it skips all of this (ACECM_NATIVE_URL), so nothing runs twice.
+//! What the app does once at start and keeps doing in the background.
 
 use std::collections::BTreeSet;
 use std::time::Duration;

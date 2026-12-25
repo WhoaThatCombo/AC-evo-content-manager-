@@ -104,7 +104,7 @@ fn content_key() -> String {
     [stat_part(&catalog_path("cars.json")), stat_part(&catalog_path("events_practice.json")),
      stat_part(&pkg), dir_part(&mods::mods_dir()), dir_part(&mods::client_mods_dir()),
      dir_part(&trackimport::tracks_dir()),
-     // ⚠ the backend's forget_lists() deletes these on a content change
+     // ⚠ forget_lists() deletes these on a content change
      stat_part(&paths::data().join("preset_map.json").to_string_lossy()),
      stat_part(&paths::data().join("viewer").join("index.json").to_string_lossy())]
         .join("|")
@@ -372,4 +372,27 @@ fn tracks_uncached() -> Value {
     }
     let total = out.len();
     json!({"tracks": out, "total": total})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// tools/cars.json goes into the exe and is what a fresh install lists before it has a game to read. It was once made on a PC with
+    /// car mods, and ten of them shipped as real cars. A mod lives in a package of its own: it has no folder in the game's package
+    /// (needs the game; says so when it is not there).
+    #[test]
+    fn the_catalogue_has_no_mods() {
+        let cat: Value = serde_json::from_str(include_str!("../../tools/cars.json")).unwrap();
+        let cars = cat["cars"].as_array().unwrap();
+        assert!(cars.len() > 50, "{}", cars.len());
+        let Some(pkg) = crate::trackdeploy::client_kspkg() else { eprintln!("not checked: no game on this PC"); return };
+        let folders: HashSet<String> = crate::kspkg::entries(Path::new(&pkg)).unwrap().iter()
+            .filter_map(|e| { let p = e.path.to_ascii_lowercase().replace('/', "\\"); p.strip_prefix("content\\cars\\")?.split_once('\\').map(|x| x.0.to_string()) })
+            .collect();
+        let table = carsmap::table(false);
+        let presets = table["presets"].as_object().cloned().unwrap_or_default();
+        let bad: Vec<&str> = cars.iter().filter_map(|c| c["name"].as_str()).filter(|n| !presets.contains_key(*n) && !folders.contains(*n)).collect();
+        assert!(bad.is_empty(), "not in the game: {bad:?}");
+    }
 }

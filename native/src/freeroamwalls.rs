@@ -254,13 +254,6 @@ pub fn set_in(pkg: &Path, on: bool) -> Result<Vec<String>, String> {
     })()
 }
 
-/// (walls, removed) in any archive.
-pub fn count_in(pkg: &Path) -> Result<(usize, usize), String> {
-    let ws = walls(pkg)?;
-    let data = read_all(pkg, &ws)?;
-    Ok((ws.len(), data.iter().filter(|d| is_sunk(d) == Some(true)).count()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

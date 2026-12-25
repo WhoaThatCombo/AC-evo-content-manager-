@@ -1,7 +1,6 @@
 //! The lobby backend: our TLS keypair, the two client-exe patches (lobby URL
-//! slot, UI inspector), and the proxy process - ported from acecm/backend.py.
-//! The proxy itself is still tools/acevo_proxy.py, run as a child; the
-//! shell OWNS that child (the backend asks here via the bridge).
+//! slot, UI inspector), and the proxy process (lobbyproxy.rs), run as a child
+//! of ours: `acecm --tool acevo_proxy`.
 //!
 //! ⚠ The keypair is generated on this machine and never shipped: the proxy
 //! terminates the client's TLS, so a shared key would protect nothing.
@@ -17,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::{config, detect, lobby, misc, paths, procs, profiles, protos, sidecar};
+use crate::{config, detect, lobby, misc, paths, procs, profiles, protos};
 
 pub const KUNOS_CLIENT_URL: &[u8] = b"wss://b.gk.sd:6990/9kB3F1CAx7mQ2zL5vN8pD4sT6yW0eU1r/000500";
 
@@ -541,13 +540,6 @@ fn running() -> Value {
 /// listens - spawning is not starting.
 pub fn start(mode: &str) -> Value {
     let Some(tool) = tool_name(mode) else { return json!({"ok": false, "error": format!("unknown mode {mode}")}) };
-    let script = paths::repo().join("tools").join(format!("{tool}.py"));
-    // both are ported (acecm --tool acevo_proxy / acevo_backend);
-    // ACECM_PY_PROXY=1 runs the Python scripts instead, for comparison
-    let native = std::env::var("ACECM_PY_PROXY").is_err();
-    if !native && !script.exists() {
-        return json!({"ok": false, "error": format!("missing {}", script.display())});
-    }
     let made = ensure_cert(false);
     if made["ok"] != true {
         return json!({"ok": false, "error": format!("cannot create a TLS keypair: {}", made["error"].as_str().unwrap_or(""))});
@@ -575,21 +567,12 @@ pub fn start(mode: &str) -> Value {
         ours.push(lan.clone());
     }
     ours.sort();
-    let mut c = if native {
-        let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
-        c.args(["--tool", tool]);
-        c
-    } else {
-        let mut c = std::process::Command::new(sidecar::python());
-        c.args(["-u", &script.to_string_lossy()]);
-        c
-    };
-    c.current_dir(paths::data())
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+    c.args(["--tool", tool]).current_dir(paths::data())
         .env("ACECM_PROTOS", protos::cache_dir()).env("ACECM_CERTS", certs_dir())
         .env("LOBBY_JSON", lobby::path()).env("OUR_IPS", ours.join(","))
         .env("PORT", port.to_string())
         .env("BACKEND_LISTEN", { let l = config::get_str(&cfg, "backend_listen"); if l.is_empty() { "127.0.0.1".into() } else { l } })
-        .env("PYTHONUNBUFFERED", "1")
         // it goes with us, even when we are killed rather than closed
         .env("ACECM_PARENT_PID", std::process::id().to_string())
         // the control port (8093) answers only callers holding this secret
@@ -707,61 +690,6 @@ pub fn join_state() -> Value {
         }
         _ => json!({"control": false, "error": "OSError", "hint": "start the proxy backend to enable direct join"}),
     }
-}
-
-fn seen_note(seen: &Value) -> String {
-    let url = seen.get("url").and_then(|v| v.as_str()).unwrap_or("");
-    if url.is_empty() {
-        return String::new();
-    }
-    if url.contains("127.0.0.1") || url.contains("localhost") {
-        return format!(" (game log: {url})");
-    }
-    format!(" (game log still shows {url} — Steam dropped -backend= and rdata was not rewritten)")
-}
-
-/// Why the server browser is empty, as a checklist (every link can be
-/// missing silently, so name them).
-pub fn browser_chain() -> Value {
-    let st = state();
-    let cu = st.get("client_url").cloned().unwrap_or(json!({}));
-    let captured = crate::jsoncache::read(&paths::data().join("server_list.json"))
-        .and_then(|v| v.get("servers").and_then(|s| s.as_array()).map(|a| a.len())).unwrap_or(0);
-    let exe = game_exe();
-    let live = join_state();
-    let t = |v: Option<&Value>| match v { Some(Value::Bool(b)) => *b, Some(Value::Null) | None => false, Some(_) => true };
-    let talks = t(live.get("client_connected")) || t(st.get("client_patched")) || t(cu.get("rdata_patched"));
-    let detail = if t(live.get("client_connected")) {
-        "a client is connected to the proxy right now".to_string()
-    } else if t(st.get("client_patched")) || t(cu.get("rdata_patched")) {
-        "rdata rewritten, so the next game start reaches us".to_string()
-    } else {
-        format!("rdata still points at Kunos and no client is on the proxy{}{}",
-                if t(live.get("control")) { "" } else { " (and the proxy's control port is not answering, so it may have started only partly)" },
-                seen_note(st.get("game_backend").unwrap_or(&json!({}))))
-    };
-    let steps = vec![
-        json!({"ok": !exe.is_empty(), "what": "game executable located",
-               "fix": "Set game_exe in Settings to AssettoCorsaEVO.exe. Without it ACECM has to start the game through Steam, which drops the -backend= flag and the list never reaches us",
-               "detail": exe}),
-        json!({"ok": t(st.get("listening")), "what": format!("backend proxy listening on :{}", st["port"]),
-               "fix": "Start it on the Backend page"}),
-        json!({"ok": t(st.get("have_cert")), "what": "TLS certificate present",
-               "fix": "Generate it on the Backend page - the client will not connect to the proxy without one"}),
-        json!({"ok": talks, "what": "game client talks to the local backend",
-               "fix": "Close the game, then Launch from ACECM. Launch rewrites the lobby URL in the exe first — that is required. Steam drops -backend=, so an unpatched client never reaches this proxy. If the rewrite says it needs administrator, run ACECM as admin once (Program Files). Steam 'Verify integrity' undoes the rewrite.",
-               "detail": detail}),
-        json!({"ok": captured > 0,
-               "what": if captured > 0 { format!("server list captured ({captured} servers)") } else { "server list captured".into() },
-               "fix": if t(live.get("client_connected")) {
-                   "The client IS connected to us, so the link is fine - open Multiplayer in-game now and the list is captured as it loads. If it stays empty with the client connected, the proxy could not reach Kunos upstream: check the backend log on this page."
-               } else {
-                   "With the three above done, open Multiplayer in-game once. After that it is remembered and works with the game closed"
-               }}),
-    ];
-    let first = steps.iter().find(|s| s["ok"] != true).cloned();
-    json!({"ok": first.is_none(), "steps": steps,
-           "blocked_on": first.map(|f| f["what"].clone()).unwrap_or(Value::Null), "captured": captured})
 }
 
 /// Push the client into a dedicated server (join:<ip>:<tcp>, never a uuid).

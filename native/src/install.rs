@@ -7,7 +7,7 @@
 //! the client's tracks.table (trackdeploy.rs).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -1578,11 +1578,6 @@ pub fn library() -> Value {
            "tracks_dir": contentsync::tracks_dir(), "share_url": lan, "total": total,
            // .acemod export / install: the converter and the game are here
            "acemod": crate::acemod::supported()})
-}
-
-/// Write a body stream to a staged drop file, exactly `want` bytes.
-pub fn drop_write(f: &mut std::fs::File, chunk: &[u8]) -> std::io::Result<()> {
-    f.write_all(chunk)
 }
 
 #[cfg(test)]

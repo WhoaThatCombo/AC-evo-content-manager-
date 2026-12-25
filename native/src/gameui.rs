@@ -280,16 +280,6 @@ pub fn hud_page() -> Option<String> {
     None
 }
 
-/// Cheap readiness check.
-pub fn ready() -> bool {
-    if !listening() {
-        return false;
-    }
-    run("!!(window.ksUI && window.GAMEMODESELECTION)", &menu_page(), 2.0, 1, false)
-        .map(|r| r.get("ok") == Some(&json!(true)) && truthy(r.get("value")))
-        .unwrap_or(false)
-}
-
 /// Live boot gate: "page|path|car|dest|paint|locked".
 pub fn boot_state() -> String {
     if !listening() {

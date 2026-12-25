@@ -12,7 +12,6 @@
 //! ⚠ Layout names match CASE-SENSITIVELY.
 //! Every function re-emits fields exactly as it read them, so a row it does
 //! not touch comes out byte-identical.
-#![allow(dead_code)]
 
 use std::collections::{BTreeSet, HashMap};
 

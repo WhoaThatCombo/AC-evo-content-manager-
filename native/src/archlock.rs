@@ -1,5 +1,5 @@
-//! One archive writer at a time, across PROCESSES - the same named mutex the
-//! Python backend takes (kspkg_write.archive_lock). Held for a whole
+//! One archive writer at a time, across PROCESSES (a named mutex: ACECM and
+//! ACECM Dev can both run). Held for a whole
 //! read-edit-write of an archive: two writers corrupt it, and two
 //! interleaved table edits lose a row. Recursive for its owning thread.
 

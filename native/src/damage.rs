@@ -262,12 +262,3 @@ pub fn set_damage(pct: f64) -> Value {
     s
 }
 
-/// Called by start: make the archive match THIS profile.
-pub fn apply_for(profile: &Value) -> Value {
-    let want = profile.get("damage_pct").and_then(|v| v.as_f64()).map(|v| v as i64).unwrap_or(100);
-    let cur = status();
-    if cur["ok"] == true && cur["damage"].as_i64() == Some(want) {
-        return json!({"ok": true, "unchanged": true, "damage": want});
-    }
-    set_damage(want as f64)
-}

@@ -19,7 +19,7 @@ use std::net::IpAddr;
 use axum::http::HeaderMap;
 use serde_json::{json, Map, Value};
 
-use crate::{config, paths};
+use crate::paths;
 
 pub fn is_loopback(ip: &IpAddr) -> bool {
     ip.to_canonical().is_loopback()
@@ -33,8 +33,6 @@ pub const SHARE_GET: &[&str] = &[
     "/api/registry/file",
     "/api/registry/pack",
     "/api/registry/acemod",
-    "/live",
-    "/live.html",
 ];
 
 fn token_file() -> std::path::PathBuf {
@@ -170,11 +168,6 @@ pub fn deny_remote(cfg: &Map<String, Value>) -> (u16, Value) {
 pub fn deny_browser() -> (u16, Value) {
     (403, json!({"ok": false,
                  "error": "refused: that request did not come from ACECM's own window"}))
-}
-
-#[allow(dead_code)]
-pub fn cfg() -> Map<String, Value> {
-    config::load()
 }
 
 #[cfg(test)]

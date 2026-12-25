@@ -1,10 +1,8 @@
 //! Process and port helpers - ported from acecm/_proc_win.py.
 //! In-process Win32 only (Toolhelp, iphlpapi, psapi); never powershell.
-#![allow(dead_code)] // filled in ahead of the modules that use it
 
 #[cfg(windows)]
 mod imp {
-    use std::path::Path;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
@@ -172,20 +170,10 @@ mod imp {
         if ok { String::from_utf16_lossy(&buf[..n as usize]) } else { String::new() }
     }
 
-    pub fn working_set(pid: u32) -> Option<u64> {
-        let h = open(pid)?;
-        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        let ok = unsafe { K32GetProcessMemoryInfo(h, &mut pmc, pmc.cb) } != 0;
-        unsafe { CloseHandle(h) };
-        ok.then_some(pmc.WorkingSetSize as u64)
-    }
-
     /// A process held open by HANDLE, so its pid cannot be reused while we
     /// watch it (a bare pid can name another process after it exits).
     pub struct Held {
         h: HANDLE,
-        pub pid: u32,
     }
 
     // the handle is a kernel object reference, usable from any thread
@@ -195,7 +183,7 @@ mod imp {
         pub fn open(pid: u32) -> Option<Held> {
             use windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
             let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
-            if h.is_null() { None } else { Some(Held { h, pid }) }
+            if h.is_null() { None } else { Some(Held { h }) }
         }
 
         pub fn alive(&self) -> bool {
@@ -268,9 +256,6 @@ mod imp {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 
-    pub fn exe_matches(p: &Path, name: &str) -> bool {
-        p.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case(name)).unwrap_or(false)
-    }
 }
 
 #[cfg(windows)]
@@ -403,7 +388,6 @@ mod tests {
         assert!(alive(me));
         assert!(snapshot().iter().any(|p| p.pid == me));
         assert!(exe_path(me).to_ascii_lowercase().ends_with(".exe"));
-        assert!(working_set(me).unwrap_or(0) > 0);
         assert_ne!(ppid(me), 0);
     }
 

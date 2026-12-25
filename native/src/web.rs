@@ -1,13 +1,15 @@
-//! The UI's own files (acecm/web), served by the shell - ported from
-//! app.Handler._static.
+//! The web server the page talks to, and the UI's own files (acecm/web).
 //!
-//! ⚠ Served to anyone, like before: the page has to LOAD before it can ask a
+//! ⚠ The files are served to anyone: the page has to LOAD before it can ask a
 //! remote viewer for a token. They carry no secrets; /api/ stays gated.
 
+use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 
-use axum::http::{header, StatusCode};
+use axum::extract::{ConnectInfo, Request};
+use axum::http::{header, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Router;
 
 use crate::paths;
 
@@ -102,7 +104,6 @@ fn index_html(raw: String, tag: &str) -> String {
 pub fn serve(path: &str, query: &str) -> Response {
     let rel = match path {
         "/" | "" => "index.html",
-        "/live" | "/live.html" => "live.html",
         p => p.trim_start_matches('/'),
     };
     let web = web_dir();
@@ -118,4 +119,25 @@ pub fn serve(path: &str, query: &str) -> Response {
     };
     ([(header::CONTENT_TYPE, mime(&full)), (header::CACHE_CONTROL, keep)], body)
         .into_response()
+}
+
+/// Every request: the API under /api/, a file of the UI otherwise.
+async fn answer(ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let path = req.uri().path();
+    let get = req.method() == Method::GET || req.method() == Method::HEAD;
+    if path.starts_with("/api/") {
+        crate::api::handle(peer.ip(), req).await
+    } else if get {
+        serve(path, req.uri().query().unwrap_or(""))
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+/// Serves until the app quits.
+pub async fn run(listener: tokio::net::TcpListener) {
+    let app = Router::new().fallback(answer).into_make_service_with_connect_info::<SocketAddr>();
+    if let Err(e) = axum::serve(listener, app).await {
+        eprintln!("http server stopped: {e}");
+    }
 }

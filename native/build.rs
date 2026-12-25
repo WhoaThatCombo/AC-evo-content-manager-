@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 /// The files a shipped exe carries inside itself (it has no source tree to
 /// read them from): the UI, the catalogs the server folder may lack, and the
-/// car viewer. Mirrors build.py's stage_web()/harden_tools() data payload.
+/// car viewer.
 fn bundle() {
     let repo = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).parent().unwrap().to_path_buf();
     let mut files: Vec<(String, PathBuf)> = Vec::new();

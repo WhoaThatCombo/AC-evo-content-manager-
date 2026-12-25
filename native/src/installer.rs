@@ -207,41 +207,6 @@ pub fn install(desktop: bool, force: bool) -> Value {
            "replaced": if there.is_empty() { Value::Null } else { json!(there) }})
 }
 
-/// A shortcut that starts ACECM as a server with no window - pointing at the
-/// INSTALLED copy, so it still works months later.
-pub fn headless_shortcut(desktop: bool) -> Value {
-    let mut target = installed_exe();
-    if !target.is_file() {
-        match running_exe() {
-            Some(r) => target = r,
-            None => return json!({"ok": false, "error": "no installed ACECM.exe to point at - use Install to a permanent folder first"}),
-        }
-    }
-    let rename = |p: PathBuf| {
-        let name = p.file_name().map(|n| n.to_string_lossy().replace(&format!("{APP}.lnk"), &format!("{APP} Server.lnk"))).unwrap_or_default();
-        p.with_file_name(name)
-    };
-    let (mut made, mut failed) = (Vec::new(), Vec::new());
-    for (link, want) in [(rename(start_menu()), true), (rename(desktop_link()), desktop)] {
-        if !want {
-            continue;
-        }
-        match shortcut(&link, &target, "--headless", &format!("{APP} as a headless server (remote admin)")) {
-            Ok(l) => made.push(ps(&l)),
-            Err(e) => {
-                crate::logs::warn(format!("headless shortcut {}: {e}", link.display()));
-                failed.push(e);
-            }
-        }
-    }
-    if made.is_empty() {
-        let e = failed.join("; ");
-        return json!({"ok": false, "error": if e.is_empty() { "could not write the shortcut".to_string() } else { e }});
-    }
-    crate::logs::info(format!("headless shortcut(s): {}", made.join(", ")));
-    json!({"ok": true, "made": made, "target": ps(&target)})
-}
-
 /// Quit, and relaunch after this PID is gone (never start a second copy
 /// while this one still holds the port). After Download & install the swap
 /// script is already waiting for us, so we only exit.
