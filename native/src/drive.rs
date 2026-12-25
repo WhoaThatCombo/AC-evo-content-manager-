@@ -1056,9 +1056,32 @@ fn kept() -> bool {
     job_get("kept").is_object()
 }
 
+/// The car (preset) of a game that was started straight into a session.
+/// ⚠ It stays the car the game names itself with to every server from then on,
+/// its own one too, whatever is chosen in the garage: seen as an M4 on the
+/// track after a start with the M4 and a session with the R8.
+fn started_with() -> Option<String> {
+    started_with_in(&std::fs::read(running_log()?.0).ok()?)
+}
+
+fn started_with_in(log: &[u8]) -> Option<String> {
+    memchr::memmem::find(&log[..log.len().min(65536)], b"-startup_season=")?;
+    let key = b"DebugCar:[pys lock] ";
+    let i = memchr::memmem::find(log, key)? + key.len();
+    let line = log[i..].split(|c| *c == b'\n').next()?;
+    // <the car's id>/<preset>/ (..)
+    String::from_utf8_lossy(line).split('/').nth(1).filter(|p| p.starts_with("preset_")).map(String::from)
+}
+
 /// Go on with the running game (true), or close it for a new start.
-fn keep_or_close() -> Result<bool, Cancelled> {
+/// `there`: the car to come to a server with.
+fn keep_or_close(there: Option<&str>) -> Result<bool, Cancelled> {
     if !game_running() {
+        return Ok(false);
+    }
+    if let Some((car, was)) = there.filter(|c| !c.is_empty()).and_then(|c| Some((c, started_with()?))).filter(|(c, was)| c != was) {
+        logs::info(format!("drive: a new start of the game: it was started with {was} and would come to the server with it, not with {car}"));
+        close_running_game()?;
         return Ok(false);
     }
     match garage_of_running_game()? {
@@ -1224,7 +1247,7 @@ fn run_local(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         "server_udp_port": tcp,
         "cars": servers::allowed_car_ids(&prof),
     });
-    keep_or_close()?;
+    keep_or_close(Some(&s_or(get(pick, "car"))))?;
     if let Err(f) = launch_for_join() {
         set(json!({"phase": "failed", "fault": f}));
         return Ok(());
@@ -1359,7 +1382,7 @@ fn run_roam(pick: &Map<String, Value>) -> Result<(), Cancelled> {
             }
             false
         }
-        _ => keep_or_close()?,
+        _ => keep_or_close(Some(&s_or(get(pick, "car"))))?,
     };
     std::thread::spawn(|| { ensure_backend(); });
     if !kept {
@@ -1734,7 +1757,7 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         return Ok(());
     }
     ensure_backend();
-    keep_or_close()?;
+    keep_or_close(Some(&s_or(get(pick, "car"))))?;
     if let Err(f) = launch_for_join() {
         set(json!({"phase": "failed", "fault": f}));
         return Ok(());
@@ -1805,6 +1828,20 @@ fn tell_car() -> bool {
     }
 }
 
+/// From now on, once it is there. (Nothing is asked for: the job is done.)
+fn tell_car_in_the_pits(car: String) {
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        while game_running() && !gameui::in_pits(None) && t.elapsed() < Duration::from_secs(240) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        *UNTOLD.lock().unwrap() = Some((car, Instant::now()));
+        while game_running() && !tell_car() {
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    });
+}
+
 /// The game was started into a session: "live" when it is there, "menu" when
 /// the option did not reach it, "gone" or "stuck".
 fn await_direct() -> Result<&'static str, Cancelled> {
@@ -1840,7 +1877,7 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         return Ok(());
     }
     stop_leftover_server();
-    let kept = keep_or_close()?;
+    let kept = keep_or_close(None)?;
     set(json!({"phase": "writing", "hint": "writing the single-player session", "fault": "", "join": null, "wrote": null}));
     let wrote = if kept {
         // the saves are for the next start: the page is told instead
@@ -1881,12 +1918,7 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         match end {
             "live" => {
                 boot_took("on the track");
-                *UNTOLD.lock().unwrap() = Some((s_or(get(pick, "car")), Instant::now()));
-                std::thread::spawn(|| {
-                    while game_running() && !tell_car() {
-                        std::thread::sleep(Duration::from_millis(700));
-                    }
-                });
+                tell_car_in_the_pits(s_or(get(pick, "car")));
                 gameui::focus_game();
                 set(json!({"phase": "launched", "hint": "in the pit menu — change setup, then Drive in-game"}));
                 return Ok(());
@@ -1912,6 +1944,10 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     }
     if let Some(w) = want.filter(|_| poked.get("started") != Some(&json!("already"))) {
         directstart::remember(w, started);
+    }
+    let car = s_or(get(pick, "car"));
+    if kept && started_with().is_some_and(|was| was != car) {
+        tell_car_in_the_pits(car);
     }
     set(json!({"phase": "launched", "hint": "in the pit menu — change setup, then Drive in-game"}));
     Ok(())
@@ -2909,6 +2945,14 @@ pub fn public_servers() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_car_of_a_direct_start() {
+        let log = |option: &str| format!("[2026-12-24 23:50:41.1] [others] [info]\n\t0: x.exe\n\t2: {option}\n[..] ***DebugCar:[pys lock] 40c0cd79-bc23-728f/preset_m4gt3_mech_1/ (0, 0, 0)\n[..] ***DebugCar:[pys lock] 4d38/preset_r8gt3_mech_1/ (0, 0, 0)\n").into_bytes();
+        assert_eq!(super::started_with_in(&log("-startup_season=acecm_start")).as_deref(), Some("preset_m4gt3_mech_1"));
+        assert_eq!(super::started_with_in(&log("-url=acecm")), None);
+        assert_eq!(super::started_with_in(b"-startup_season=x and no car yet"), None);
+    }
 
     #[test]
     fn a_session_that_loads_is_no_garage() {
