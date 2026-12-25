@@ -1,6 +1,8 @@
 """Build ACECM.exe, the one file that ships.
 
     python build.py [--out folder]        (default dist/)
+    python build.py --quick --out folder  a build to try: three times as fast,
+                                          2 MB bigger, never the one that ships
 
 It runs cargo in native/ and checks the result. The UI, the catalogs, the
 converter and evoview ride inside the exe (native/build.rs puts them there).
@@ -86,7 +88,7 @@ def _versions():
     return re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo).group(1), conf.get("version", "")
 
 
-def build(out_dir):
+def build(out_dir, quick=False):
     """⚠ The two version numbers must agree. The updater compares the release
     tag with the version COMPILED INTO the exe (Cargo.toml); an exe that still
     says the old number offers itself as an update forever.
@@ -118,13 +120,17 @@ def build(out_dir):
         # (Microsoft's compiler, for the converter: an assert of meshoptimizer
         # keeps its file name, as wide text)
         env[v + "_x86_64_pc_windows_msvc"] = "/d1trimfile:" + os.path.join(home, "registry", "src") + os.sep
+    meta = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"],
+                          cwd=native, capture_output=True, text=True, env=env)
+    target = json.loads(meta.stdout)["target_directory"]
+    if quick:
+        # (a folder of its own: with other settings cargo starts from nothing)
+        target += "-quick"
+        env.update(CARGO_TARGET_DIR=target, CARGO_PROFILE_RELEASE_LTO="thin", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16")
     print(f"cargo build --release (v{cargo}) ...")
     r = subprocess.run(["cargo", "build", "--release", "--bin", "acecm"], cwd=native, env=env)
     if r.returncode:
         return r.returncode
-    meta = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"],
-                          cwd=native, capture_output=True, text=True, env=env)
-    target = json.loads(meta.stdout)["target_directory"]
     built = os.path.join(target, "release", "acecm.exe")
     # the exe itself and what is packed inside it
     me = os.path.basename(os.path.expanduser("~")).lower().encode()
@@ -157,4 +163,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--native", action="store_true", help="(the only build there is; kept for old scripts)")
     ap.add_argument("--out", default=DIST, help="output folder")
-    sys.exit(build(ap.parse_args().out))
+    ap.add_argument("--quick", action="store_true", help="a faster build for a test; needs --out")
+    a = ap.parse_args()
+    if a.quick and os.path.abspath(a.out) == DIST:
+        sys.exit("a quick build does not go to dist/: name a folder with --out")
+    sys.exit(build(a.out, a.quick))

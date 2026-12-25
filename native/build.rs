@@ -61,13 +61,21 @@ fn bundle() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     // which files these are, worked out here once: at every start it cost
     // hashing 19 MB before anything was on screen
+    let fnv = |h: u64, b: &[u8]| b.iter().fold(h, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
     let mut stamp = 0xcbf29ce484222325u64;
+    let mut kept = Vec::new();
     let mut src = String::from("/// (path, xz bytes, original size)\npub static FILES: &[(&str, &[u8], usize)] = &[\n");
-    for (i, (rel, p)) in files.iter().enumerate() {
+    for (rel, p) in &files {
         use std::io::Read;
         let raw = std::fs::read(p).unwrap();
-        for b in rel.bytes().chain(raw.len().to_le_bytes()).chain(raw.iter().copied()) {
-            stamp = (stamp ^ b as u64).wrapping_mul(0x100000001b3);
+        let id = fnv(fnv(0xcbf29ce484222325, rel.as_bytes()), &raw);
+        stamp = fnv(stamp, &id.to_le_bytes());
+        // packing the two programs takes 40 s: once for each version of them
+        let blob = out_dir.join(format!("{id:016x}.xz"));
+        kept.push(blob.clone());
+        src += &format!("    ({rel:?}, include_bytes!({:?}), {}),\n", blob.to_string_lossy(), raw.len());
+        if blob.is_file() {
+            continue;
         }
         let mut opts = liblzma::stream::LzmaOptions::new_preset(9).unwrap();
         opts.dict_size((raw.len() as u32).clamp(1 << 16, 32 << 20));
@@ -79,9 +87,14 @@ fn bundle() {
         let enc = liblzma::stream::Stream::new_stream_encoder(&chain, liblzma::stream::Check::Crc32).unwrap();
         let mut z = Vec::new();
         liblzma::read::XzEncoder::new_stream(&raw[..], enc).read_to_end(&mut z).unwrap();
-        let blob = out_dir.join(format!("bundle_{i}.xz"));
-        std::fs::write(&blob, z).unwrap();
-        src += &format!("    ({rel:?}, include_bytes!({:?}), {}),\n", blob.to_string_lossy(), raw.len());
+        let part = blob.with_extension("part");
+        std::fs::write(&part, z).unwrap();
+        std::fs::rename(&part, &blob).unwrap();
+    }
+    for old in std::fs::read_dir(&out_dir).unwrap().flatten().map(|e| e.path()) {
+        if old.extension().is_some_and(|e| e == "xz") && !kept.contains(&old) {
+            let _ = std::fs::remove_file(old);
+        }
     }
     src += &format!("];\npub static STAMP: &str = \"{stamp:016x}{:x}\";\n", files.len());
     std::fs::write(out_dir.join("bundle_files.rs"), src).unwrap();
@@ -160,5 +173,8 @@ fn converter(repo: &Path) -> Option<PathBuf> {
 
 fn main() {
     bundle();
+    // tauri asks cargo to watch this folder; while there is none, cargo runs
+    // this script and compiles all of ACECM again at every build
+    let _ = std::fs::create_dir_all("capabilities");
     tauri_build::build()
 }
