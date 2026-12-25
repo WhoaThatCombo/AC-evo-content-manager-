@@ -47,6 +47,7 @@ pub fn defaults() -> Map<String, Value> {
         "fast_start": false,
         "skip_menu": false,
         "keep_game": true,
+        "direct_start": true,
         "live_cars": false,
         "upnp": true,
         "default_tcp_port": 9700,
@@ -208,7 +209,7 @@ mod tests {
         let new: Vec<_> = defaults().into_iter().filter(|(k, _)| !old.contains_key(k)).collect();
         println!("new settings: {new:?}");
         assert!(new.iter().all(|(k, v)| now.get(k) == Some(v)));
-        for (k, v) in [("fast_start", false), ("skip_menu", false), ("live_cars", false), ("keep_game", true)] {
+        for (k, v) in [("fast_start", false), ("skip_menu", false), ("live_cars", false), ("keep_game", true), ("direct_start", true)] {
             assert!(old.contains_key(k) || now[k] == v, "{k}");
         }
         save(&json!({"hud_mph": !(old.get("hud_mph") == Some(&json!(true)))})).unwrap();

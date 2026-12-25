@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use prost_reflect::{DynamicMessage, ReflectMessage, Value as PV};
 use serde_json::{json, Map, Value};
 
-use crate::{backend, carsmap, config, content, gamesettings, gameui, launch, lobby, logs, paths, procs, profiles, protos, serverproc, servers, startpatch};
+use crate::{backend, carsmap, config, content, directstart, gamesettings, gameui, launch, lobby, logs, paths, procs, profiles, protos, serverproc, servers, startpatch};
 
 pub const DRIVE_ID: &str = "acecm-drive";
 
@@ -1031,6 +1031,10 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
         }
         // (the pit menu knows a car, the track itself does not)
         if boot.contains("|nocar|") || page.contains("ingame") || gameui::in_pits(Some(&boot)) {
+            if !tell_car() && t.elapsed() < Duration::from_secs(20) {
+                sleep(0.5)?;
+                continue;
+            }
             if every(&mut left, 12) {
                 let r = gameui::leave_session();
                 logs::info(format!("drive: leaving the session ({boot}): {r}"));
@@ -1080,12 +1084,19 @@ fn server_log_says_unreachable() -> bool {
 /// it then stays on its loading page, where a session can be started or a
 /// server joined just as well. `early()` tells which it was.
 fn launch_game() -> Result<(), String> {
+    launch_game_with(None)
+}
+
+/// `direct`: the option that takes it straight into a session (directstart.rs).
+fn launch_game_with(direct: Option<&str>) -> Result<(), String> {
     let mut args = vec!["-no_intro".to_string()];
-    let skip = startpatch::skip_menu();
+    let skip = direct.is_none() && startpatch::skip_menu();
     if skip {
         args.push(startpatch::SKIP_FLAG.into());
     }
+    args.extend(direct.map(String::from));
     job_put("early", json!(false));
+    *UNTOLD.lock().unwrap() = None;
     let launched = launch::launch_game(&args);
     job_put("launch", launch_summary(&launched));
     if !truthy(launched.get("ok")) {
@@ -1739,6 +1750,85 @@ fn run_server(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     Ok(())
 }
 
+/// All of a pick that makes its session, for directstart.rs. None: nothing to
+/// go by (a track that is not in the list, weather by chance).
+fn direct_want(pick: &Map<String, Value>) -> Option<directstart::Want> {
+    let mode = mode_name(pick);
+    let ev = session_for_mode(&event(pick)?, &mode);
+    let (track, car) = (s_or(ev.get("track")), s_or(get(pick, "car")));
+    let (short, weather) = (mode_short(pick), s_or(get(pick, "weather")).to_uppercase());
+    if track.is_empty() || car.is_empty() || weather.contains("RANDOM") {
+        return None;
+    }
+    let grid = AI_MODES.contains(&short.as_str());
+    let name = { let n = s_or(ev.get("name")); if n.is_empty() { s_or(ev.get("event_name")) } else { n } };
+    let mut s = vec![short.clone(), track.clone(), s_or(ev.get("layout")), name, weather, s_or(get(pick, "grip")).to_uppercase(),
+        int0(get(pick, "tod_hour")).to_string(), int0(get(pick, "tod_minute")).to_string(), time_mult(pick).to_string()];
+    let race = format!("{}{}", race_type(pick), race_duration(pick));
+    match short.as_str() {
+        "RACE_WEEKEND" => s.push(format!("{} {} {} {race}", pint(pick, "practice_min", 1, 240, 10), pint(pick, "quali_min", 1, 120, 15), pint(pick, "warmup_min", 0, 60, 10))),
+        "INSTANT_RACE" => s.push(format!("{race} {}", pint(pick, "starting_position", 0, 40, 0))),
+        _ => s.push(pint(pick, "duration_min", 1, 600, 90).to_string()),
+    }
+    if grid {
+        let single = match pick.get("single_make") { None => true, v => truthy(v) };
+        s.push(format!("{} {} {} {single} {}", pint(pick, "num_opponents", 1, MAX_OPPONENTS, 10), pint(pick, "skill_min", SKILL_MIN, SKILL_MAX, 80), pint(pick, "skill_max", SKILL_MIN, SKILL_MAX, 95), aggro(pick)));
+    }
+    Some(directstart::Want { session: s.join("|"), car, grid, track })
+}
+
+/// The car of a direct start the game does not know as its current one yet.
+static UNTOLD: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// The game sets its current car in its garage, which a direct start does not
+/// see. ⚠ Without one the menu after the session asks for a car file with no
+/// name, and the game closes with an error. ⚠ Told while the track loads, it
+/// crashed; on the track it would take the car away and put it in its box. So:
+/// in the pits, once all is loaded. (The box, the number and the place on the
+/// grid stay.) True: nothing (more) to tell.
+fn tell_car() -> bool {
+    let mut u = UNTOLD.lock().unwrap();
+    let Some((car, since)) = u.as_ref() else { return true };
+    if since.elapsed() < Duration::from_millis(2500) || !gameui::in_pits(None) {
+        return false;
+    }
+    match gameui::select_car(&car_model(car), car, "", "") {
+        Ok(v) if val_str(&v).starts_with("set:") => {
+            logs::info(format!("drive: the game knows its car now ({car})"));
+            *u = None;
+            true
+        }
+        r => {
+            logs::warn(format!("drive: the car was not taken: {}", r.as_ref().map_or_else(|e| e.clone(), val_str)));
+            false
+        }
+    }
+}
+
+/// The game was started into a session: "live" when it is there, "menu" when
+/// the option did not reach it, "gone" or "stuck".
+fn await_direct() -> Result<&'static str, Cancelled> {
+    set(json!({"phase": "starting_session", "hint": "straight onto the track"}));
+    let (t, mut saw) = (Instant::now(), false);
+    while t.elapsed() < Duration::from_secs(300) {
+        let boot = gameui::boot_state();
+        let live = gameui::in_pits(Some(&boot)) || gameui::boot_page(&boot).contains("ingame") || session_live();
+        if live {
+            return Ok("live");
+        }
+        if gameui::home_ready(&boot) && boot.contains("|car|") {
+            return Ok("menu");
+        }
+        if game_running() {
+            saw = true;
+        } else if saw {
+            return Ok("gone");
+        }
+        sleep(0.3)?;
+    }
+    Ok("stuck")
+}
+
 fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     // (before a running game is touched)
     let no = match event(pick) {
@@ -1778,9 +1868,38 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         set(json!({"phase": "launching_game", "hint": format!("launching {mode} at {}", s_of(wrote.get("track")))}));
     }
     job_put("t_launch", json!(now_f()));
-    if let Err(f) = if kept { Ok(()) } else { launch_game() } {
+    let want = direct_want(pick);
+    let direct = want.as_ref().filter(|_| !kept && launch::goes_direct()).and_then(directstart::ready);
+    let started = std::time::SystemTime::now();
+    if let Err(f) = if kept { Ok(()) } else { launch_game_with(direct.as_ref().map(|d| d.0.as_str())) } {
         set(json!({"phase": "failed", "fault": f}));
         return Ok(());
+    }
+    if let Some((_, from)) = &direct {
+        let end = await_direct()?;
+        logs::info(format!("drive: straight onto the track: {end}"));
+        match end {
+            "live" => {
+                boot_took("on the track");
+                *UNTOLD.lock().unwrap() = Some((s_or(get(pick, "car")), Instant::now()));
+                std::thread::spawn(|| {
+                    while game_running() && !tell_car() {
+                        std::thread::sleep(Duration::from_millis(700));
+                    }
+                });
+                gameui::focus_game();
+                set(json!({"phase": "launched", "hint": "in the pit menu — change setup, then Drive in-game"}));
+                return Ok(());
+            }
+            "menu" => {}
+            _ => {
+                // (the next Drive goes through the garage again)
+                directstart::forget(from);
+                let why = if end == "gone" { "the game closed while it was loading the track" } else { "the game did not get onto the track" };
+                set(json!({"phase": "failed", "fault": format!("{why}. Press Drive again: it then starts the longer way")}));
+                return Ok(());
+            }
+        }
     }
     let poked = enter_and_start(pick)?;
     if !truthy(poked.get("ok")) {
@@ -1790,6 +1909,9 @@ fn run_sp(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         }
         set(json!({"phase": "failed", "fault": err_of(&poked, "could not press Start in the UI")}));
         return Ok(());
+    }
+    if let Some(w) = want.filter(|_| poked.get("started") != Some(&json!("already"))) {
+        directstart::remember(w, started);
     }
     set(json!({"phase": "launched", "hint": "in the pit menu — change setup, then Drive in-game"}));
     Ok(())
