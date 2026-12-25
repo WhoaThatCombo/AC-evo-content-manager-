@@ -799,7 +799,7 @@ struct Locks {
 }
 
 /// The bundled converter's size + time: a new build (new keys, new layouts)
-/// re-checks every verdict.
+/// asks again about the ones that were locked.
 fn lock_rev() -> String {
     converter().and_then(|c| std::fs::metadata(c).ok()).map(|m| {
         let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
@@ -815,12 +815,12 @@ static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(|| {
     let rev = lock_rev();
     let mut map = std::collections::HashMap::new();
     if let Some(v) = std::fs::read(locks_file()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
-        if v["rev"].as_str() == Some(rev.as_str()) {
-            if let Some(m) = v["locks"].as_object() {
-                for (k, x) in m {
-                    if let (Some(l), Some(t), Some(b)) = (x[0].as_u64(), x[1].as_u64(), x[2].as_bool()) {
-                        map.insert(k.clone(), (l, t, b));
-                    }
+        let same = v["rev"].as_str() == Some(rev.as_str());
+        for (k, x) in v["locks"].as_object().into_iter().flatten() {
+            if let (Some(l), Some(t), Some(b)) = (x[0].as_u64(), x[1].as_u64(), x[2].as_bool()) {
+                // ("m|": is the author's marker in the file, nothing to do with the converter)
+                if same || !b || k.starts_with("m|") {
+                    map.insert(k.clone(), (l, t, b));
                 }
             }
         }
@@ -982,6 +982,23 @@ pub(crate) fn cached_entry(dir: &Path, cache: &ListCache, build: impl FnOnce(&Pa
     v
 }
 
+/// Looks at the folders that are not in `cache` yet, several at a time: the
+/// first look at hundreds of cars starts the converter for every encrypted
+/// one, and took half a minute one after another. One look at a time - two
+/// pages asking at once waited for the same work done twice.
+pub(crate) fn fill_cache(dirs: &[PathBuf], cache: &'static ListCache, build: fn(&Path) -> Option<Map<String, Value>>) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..dirs.len().min(6) {
+            s.spawn(|| while let Some(d) = dirs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                cached_entry(d, cache, build);
+            });
+        }
+    });
+}
+
 /// A small cached JPEG of a preview picture (the grid shows hundreds; the
 /// originals are 100-300 KB each and decoding them all made the page lag).
 pub fn thumb(src: &Path) -> Option<PathBuf> {
@@ -1098,6 +1115,12 @@ pub(crate) fn source_items(kind: &str) -> Vec<PathBuf> {
         }
     }
     items
+}
+
+/// source_items(), by folder name: for whoever goes through a whole list
+/// (source_item() reads the settings again for each).
+pub(crate) fn source_dirs(kind: &str) -> std::collections::HashMap<String, PathBuf> {
+    source_items(kind).into_iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p))).collect()
 }
 
 /// POST /api/convert/import {id}: unpack AC1 mod archives dropped on the
@@ -1237,6 +1260,19 @@ pub fn pick_folder(start: &str) -> Value {
     }
 }
 
+/// What the list says of one car folder (None: not a car).
+fn car_entry(p: &Path) -> Option<Map<String, Value>> {
+    let has_data = p.join("data.acd").is_file() || p.join("data").is_dir();
+    if !has_data || car_kn5s(p).is_empty() {
+        return None;
+    }
+    let mut c = ui_car(p);
+    let (encrypted, protected) = car_locks(p);
+    c.insert("protected".into(), json!(protected));
+    c.insert("encrypted".into(), json!(encrypted));
+    Some(c)
+}
+
 /// GET /api/convert/cars: AC1 cars that can be converted.
 pub fn cars() -> Value {
     let st = settings();
@@ -1247,19 +1283,9 @@ pub fn cars() -> Value {
     }
     let hist = history();
     let mut out = Vec::new();
+    fill_cache(&cands, &CAR_CACHE, car_entry);
     for p in cands {
-        let Some(base) = cached_entry(&p, &CAR_CACHE, |p| {
-            let has_data = p.join("data.acd").is_file() || p.join("data").is_dir();
-            let kn5s = car_kn5s(p);
-            if !has_data || kn5s.is_empty() {
-                return None;
-            }
-            let mut c = ui_car(p);
-            let (encrypted, protected) = car_locks(p);
-            c.insert("protected".into(), json!(protected));
-            c.insert("encrypted".into(), json!(encrypted));
-            Some(c)
-        }) else { continue };
+        let Some(base) = cached_entry(&p, &CAR_CACHE, car_entry) else { continue };
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut c = base;
         c.insert("folder".into(), json!(folder));

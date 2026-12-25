@@ -57,6 +57,20 @@ fn root() -> PathBuf {
 
 static TRACK_CACHE: crate::convert::ListCache = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
+/// What the list says of one track folder (None: not a track).
+fn track_entry(p: &Path) -> Option<Map<String, Value>> {
+    let ls = layouts(p);
+    if ls.is_empty() && !p.join("data").join("surfaces.ini").is_file() {
+        return None;
+    }
+    let mut t = ui_track(p, ls.first().map(|x| x.as_str()));
+    t.insert("layouts".into(), json!(ls));
+    let used = used_kn5_stamps(p);
+    t.insert("protected".into(), json!(used.iter().any(|(k, st)| crate::convert::kn5_protected_at(k, *st))));
+    t.insert("encrypted".into(), json!(used.iter().any(|(k, st)| crate::convert::kn5_marked_at(k, *st))));
+    Some(t)
+}
+
 /// GET /api/convert/tracks
 pub fn tracks() -> Value {
     let root = root();
@@ -67,19 +81,9 @@ pub fn tracks() -> Value {
     let hist = history();
     let work = crate::convert::out_dir();
     let mut out = Vec::new();
+    crate::convert::fill_cache(&cands, &TRACK_CACHE, track_entry);
     for p in cands {
-        let Some(base) = crate::convert::cached_entry(&p, &TRACK_CACHE, |p| {
-            let ls = layouts(p);
-            if ls.is_empty() && !p.join("data").join("surfaces.ini").is_file() {
-                return None;
-            }
-            let mut t = ui_track(p, ls.first().map(|x| x.as_str()));
-            t.insert("layouts".into(), json!(ls));
-            let used = used_kn5_stamps(p);
-            t.insert("protected".into(), json!(used.iter().any(|(k, st)| crate::convert::kn5_protected_at(k, *st))));
-            t.insert("encrypted".into(), json!(used.iter().any(|(k, st)| crate::convert::kn5_marked_at(k, *st))));
-            Some(t)
-        }) else { continue };
+        let Some(base) = crate::convert::cached_entry(&p, &TRACK_CACHE, track_entry) else { continue };
         let folder = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut t = base;
         t.insert("folder".into(), json!(folder));
@@ -109,11 +113,6 @@ pub fn tracks() -> Value {
     out.sort_by_key(key);
     crate::convert::locks_flush();
     json!({"ok": true, "root": root.to_string_lossy(), "tracks": out})
-}
-
-/// The track's picture: ui/<layout>/preview.png, ui/preview.png, outline.
-pub fn preview(folder: &str) -> Option<PathBuf> {
-    image(folder, "", false)
 }
 
 /// ui/<layout>/{preview,outline}.png (any layout when none is named), then

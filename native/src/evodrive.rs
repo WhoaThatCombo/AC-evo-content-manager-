@@ -355,12 +355,18 @@ pub(crate) fn ac1_name_ok(x: &str) -> bool {
     parts.next().is_some_and(ok) && parts.next().map_or(true, ok) && parts.next().is_none()
 }
 
+/// (out of the listing: asking the path opens every folder once more)
+fn is_dir(e: &std::fs::DirEntry) -> bool {
+    e.file_type().is_ok_and(|t| if t.is_symlink() { e.path().is_dir() } else { t.is_dir() })
+}
+
 /// The AC1 install's cars and tracks for evoview, which drives them as they
 /// are (no conversion): the Convert page's lists, renamed `ac1:<folder>`.
 /// Mods protected by their author (CSP) that no key opens are left out; the
 /// others evoview opens itself, in memory.
 fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
     let cars = crate::convert::cars();
+    let dirs = crate::convert::source_dirs("cars");
     let cars: Vec<Value> = cars.get("cars").and_then(|c| c.as_array()).into_iter().flatten()
         // ones that do not open, and cars from extra folders (evoview reads the install only)
         .filter(|c| c.get("protected") != Some(&json!(true)) && c.get("from").is_none())
@@ -371,9 +377,9 @@ fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
                 return None;
             }
             let name = c.get("name").and_then(|v| v.as_str()).unwrap_or(folder);
-            let skins: Vec<String> = crate::convert::source_item("cars", folder)
+            let skins: Vec<String> = dirs.get(folder)
                 .and_then(|d| std::fs::read_dir(d.join("skins")).ok())
-                .map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                .map(|r| r.flatten().filter(|e| is_dir(e)).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
                 .unwrap_or_default();
             let mut skins = skins;
             skins.sort();
@@ -381,6 +387,7 @@ fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
                         "brand": c.get("brand").cloned().unwrap_or(Value::Null)}))
         }).collect();
     let tracks = crate::converttrack::tracks();
+    let dirs = crate::convert::source_dirs("tracks");
     let tracks: Vec<Value> = tracks.get("tracks").and_then(|c| c.as_array()).into_iter().flatten()
         .filter(|t| t.get("protected") != Some(&json!(true)) && t.get("from").is_none())
         .filter_map(|t| {
@@ -389,10 +396,10 @@ fn ac1_catalog() -> (Vec<Value>, Vec<Value>) {
             if !ac1_name_ok(&id) {
                 return None;
             }
-            let dir = crate::convert::source_item("tracks", folder)?;
-            let ids = crate::converttrack::layouts(&dir);
+            let dir = dirs.get(folder)?;
+            let ids = crate::converttrack::layouts(dir);
             let layouts: Vec<Value> = ids.iter().filter(|l| ac1_name_ok(&format!("{id}/{l}"))).map(|l| {
-                let ui = crate::converttrack::ui_track(&dir, Some(l));
+                let ui = crate::converttrack::ui_track(dir, Some(l));
                 let label = ui.get("name").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| pretty_layout(l));
                 json!({"id": l, "label": label, "length_m": ui.get("length").and_then(|v| v.as_str()).and_then(ac1_length_m)})
             }).collect();
