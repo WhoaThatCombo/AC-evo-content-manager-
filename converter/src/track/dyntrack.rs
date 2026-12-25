@@ -87,6 +87,7 @@ pub fn parse(b: &[u8]) -> Result<Preset> {
 
 /// Encode a preset in the stock field order (tiles sorted by id).
 pub fn encode(p: &Preset) -> Result<Vec<u8>> {
+    use rayon::prelude::*;
     use std::io::Write;
     let v3 = |v: [f32; 3]| {
         let mut m = Msg::default();
@@ -102,29 +103,37 @@ pub fn encode(p: &Preset) -> Result<Vec<u8>> {
     let mut m = Msg::default();
     m.push(1, Val::Msg(v3(p.min)));
     m.push(2, Val::Msg(v3(p.max)));
-    for t in &tiles {
+    let packed: Vec<Vec<u8>> = tiles.par_iter().map(|t| {
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         z.write_all(&t.cells)?;
+        z.finish()
+    }).collect::<std::io::Result<_>>()?;
+    for (t, z) in tiles.iter().zip(packed) {
         let mut c = Msg::default();
-        c.push(1, Val::Bytes(z.finish()?));
+        c.push(1, Val::Bytes(z));
         if t.id != 0 {
             c.push(2, Val::Varint(t.id as u64));
         }
         m.push(3, Val::Msg(c));
     }
     for t in &tiles {
-        let mut h = Msg::default();
+        // (thousands of messages {1: height}, a zero height an empty one:
+        // written as they are stored)
+        let mut h: Vec<u8> = Vec::with_capacity(t.heights.len() * 7 + 6);
         for x in &t.heights {
-            let mut e = Msg::default();
             if *x != 0.0 {
-                e.set_f32(1, *x);
+                h.extend([0x0a, 5, 0x0d]);
+                h.extend(x.to_le_bytes());
+            } else {
+                h.extend([0x0a, 0]);
             }
-            h.push(1, Val::Msg(e));
         }
         if t.id != 0 {
-            h.push(2, Val::Varint(t.id as u64));
+            let mut id = Msg::default();
+            id.push(2, Val::Varint(t.id as u64));
+            h.extend(id.encode());
         }
-        m.push(4, Val::Msg(h));
+        m.push(4, Val::Bytes(h));
     }
     let ids: Vec<u32> = tiles.iter().map(|t| t.id).collect();
     m.push(5, Val::Bytes(pb::varint_bytes(&ids)));

@@ -353,7 +353,7 @@ pub fn check(dir: &Path, png: Option<&Path>) -> Result<Vec<Row>> {
         row.size_mm = h * 1000.0;
         let it = Item {
             kind: kind.clone(), pos: p, size: h, colour: [1.0; 3], font: font.clone(), align: s("ALIGN").to_uppercase(), text: s("TEXT"),
-            prefix: unq(s("PREFIX")), postfix: unq(s("POSTFIX")),
+            prefix: crate::car::display::unquote(s("PREFIX")), postfix: crate::car::display::unquote(s("POSTFIX")),
             decimals: kv.get("DECIMALS").and_then(|v| crate::ac1::ini::num_of(v)).map(|d| d.clamp(0.0, 4.0) as usize),
             units: String::new(), tyre: 0, axis: String::new(), addsign: false, colour2: None, wh: [0.0; 2], rpm_min: 0.0, rpm_max: 0.0,
             textures: [None, None], trigger: 0,
@@ -471,13 +471,6 @@ pub fn check(dir: &Path, png: Option<&Path>) -> Result<Vec<Row>> {
         }
     }
     Ok(cells.into_iter().map(|c| c.row).collect())
-}
-
-fn unq(s: String) -> String {
-    match s.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
-        Some(t) => t.to_string(),
-        None => s,
-    }
 }
 
 fn rect(im: &mut image::RgbaImage, b: [f64; 4], c: [u8; 4], fill: bool) {

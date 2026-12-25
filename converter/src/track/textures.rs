@@ -24,7 +24,7 @@ use crate::det::{HashMap, HashSet};
 use std::path::Path;
 
 use super::scan::Scan;
-use crate::io::texture::{self, Fmt, Image};
+use crate::io::texture::{self, srgb_lut as lut, Fmt, Image};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -146,28 +146,13 @@ pub struct Textures {
     pub written_mean: HashMap<String, [f32; 3]>,
 }
 
-/// sRGB byte -> linear.
-pub fn lin(v: u8) -> f32 {
-    let c = v as f32 / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
+pub use crate::io::texture::srgb_to_lin as lin;
 
 /// linear -> sRGB byte.
 pub fn srgb(v: f32) -> u8 {
     let c = v.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
     (s * 255.0 + 0.5) as u8
-}
-
-fn lut() -> &'static [f32; 256] {
-    static L: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
-    L.get_or_init(|| {
-        let mut t = [0f32; 256];
-        for (i, v) in t.iter_mut().enumerate() {
-            *v = lin(i as u8);
-        }
-        t
-    })
 }
 
 pub fn pot(v: u32, cap: u32) -> u32 {
@@ -233,6 +218,26 @@ fn image_mean(img: &Image, srgb_: bool) -> [f32; 3] {
         w += a;
     }
     acc.map(|x| (x / w.max(1e-6)) as f32)
+}
+
+/// A texture's mean as `aceconv albedo` reads it back (stats/albedo.rs
+/// `texture_mean`: the largest mip of at most 64 texels, decoded): halved
+/// down to that mip, encoded in its own format and decoded again.
+fn mean_read_back(img: &Image, job: &Job) -> [f32; 4] {
+    let (fmt, srgb_) = job.kind.fmt();
+    let img = texture::fit(img, 64, srgb_);
+    let enc = texture::encode(&img, fmt, srgb_, &job.name);
+    let page = |k: usize| enc.mips.get(k * 65536..(k + 1) * 65536).map(|s| s.to_vec());
+    crate::stats::albedo::texture_mean(&enc.header, &page).unwrap_or_else(|| {
+        let m = image_mean(&img, srgb_);
+        [m[0], m[1], m[2], 1.0]
+    })
+}
+
+/// Every colour byte through `f` (linear in, linear out), once per value.
+fn colour_curve(img: &mut Image, f: impl Fn(f32) -> f32) {
+    let t: Vec<u8> = lut().iter().map(|&v| srgb(f(v))).collect();
+    img.px.par_chunks_mut(1 << 16).for_each(|c| c.chunks_exact_mut(4).for_each(|p| p[..3].iter_mut().for_each(|v| *v = t[*v as usize])));
 }
 
 impl Textures {
@@ -305,29 +310,20 @@ impl Textures {
         }).unwrap_or([1.0, 0.0, 0.0, 0.0])
     }
 
-    /// Mean of every planned texture as `aceconv albedo` reads it back
-    /// (stats/albedo.rs `texture_mean`: the largest mip of at most 64
-    /// texels, decoded): each texture is rendered at its full size (the
-    /// brightness gain clips bright texels there, before any mip), halved
-    /// down to that mip, encoded in its own format and decoded again;
-    /// nothing is written. Archive path -> mean (linear for colour).
-    pub fn probe_means(&self, scan: &Scan) -> HashMap<String, [f32; 4]> {
-        let ids: Vec<usize> = (0..self.jobs.len()).collect();
-        ids.par_iter().filter_map(|&i| {
-            let job = &self.jobs[i];
-            let (fmt, srgb_) = job.kind.fmt();
-            let mut img = self.render(scan, job, None).ok()?;
-            while img.w > 64 || img.h > 64 {
-                img = texture::half(&img, srgb_);
-            }
-            let enc = texture::encode(&img, fmt, srgb_, &job.name);
-            let page = |k: usize| enc.mips.get(k * 65536..(k + 1) * 65536).map(|s| s.to_vec());
-            let m = crate::stats::albedo::texture_mean(&enc.header, &page).unwrap_or_else(|| {
-                let m = image_mean(&img, srgb_);
-                [m[0], m[1], m[2], 1.0]
-            });
-            Some((self.paths[i].clone(), m))
-        }).collect()
+    /// Mean of every planned texture as `aceconv albedo` reads it back:
+    /// each is rendered at its full size (the brightness gain clips bright
+    /// texels there, before any mip); nothing is written. Archive path ->
+    /// mean (linear for colour). `known`: what earlier rounds measured.
+    pub fn probe_means(&self, scan: &Scan, known: &mut HashMap<String, Option<[f32; 4]>>) -> HashMap<String, [f32; 4]> {
+        let keys: Vec<String> = self.jobs.iter().map(|j| format!("{:?}|{:?}|{:08x}", j.src, j.kind, j.gain.to_bits())).collect();
+        let new: Vec<usize> = (0..keys.len()).filter(|&i| !known.contains_key(&keys[i])).collect();
+        // (a few at a time: left alone, a worker that waits for the strips of
+        // one picture starts on the next, and they pile up)
+        for part in new.chunks(rayon::current_num_threads().clamp(1, 6)) {
+            let got: Vec<Option<[f32; 4]>> = part.par_iter().map(|&i| self.render(scan, &self.jobs[i], None).ok().map(|img| mean_read_back(&img, &self.jobs[i]))).collect();
+            known.extend(part.iter().map(|&i| keys[i].clone()).zip(got));
+        }
+        self.paths.iter().zip(&keys).filter_map(|(p, k)| Some((p.clone(), known[k]?))).collect()
     }
 
     fn render(&self, scan: &Scan, job: &Job, cap: Option<u32>) -> Result<Image> {
@@ -338,17 +334,17 @@ impl Textures {
             Src::Ac1(t) => sized(decode(*t)?, cap),
             Src::GreyGrass(t) => {
                 let mut img = sized(decode(*t)?, cap);
-                for p in img.px.chunks_exact_mut(4) {
+                img.px.par_chunks_exact_mut(4).for_each(|p| {
                     let c = as_grass([l[p[0] as usize], l[p[1] as usize], l[p[2] as usize]]);
                     for k in 0..3 {
                         p[k] = srgb(c[k].min(1.0));
                     }
-                }
+                });
                 img
             }
             Src::Rough { maps, spec, exp } => {
                 let mut img = sized(decode(*maps)?, cap);
-                for p in img.px.chunks_exact_mut(4) {
+                img.px.par_chunks_exact_mut(4).for_each(|p| {
                     let s = *spec * (p[0] as f32 / 255.0);
                     let e = *exp * (p[1] as f32 / 255.0).max(0.05);
                     let r = super::look::roughness_of(s, e);
@@ -356,7 +352,7 @@ impl Textures {
                     p[1] = p[0];
                     p[2] = p[0];
                     p[3] = 255;
-                }
+                });
                 img
             }
             Src::Splat { mask, chans } => {
@@ -399,16 +395,15 @@ impl Textures {
                 Image { w: w * 2, h, px }
             }
             Src::Multi(b) => {
-                let base = match b.diffuse {
+                let mut out = match b.diffuse {
                     Some(t) => sized(decode(t)?, cap),
                     None => Image { w: 4, h: 4, px: vec![255; 64] },
                 };
                 let mask = match b.mask {
-                    Some(t) => Some(resample(&decode(t)?, base.w, base.h)),
+                    Some(t) => Some(resample(&decode(t)?, out.w, out.h)),
                     None => None,
                 };
-                let mut out = base.clone();
-                for i in 0..(base.w * base.h) as usize {
+                out.px.par_chunks_exact_mut(4).enumerate().for_each(|(i, px)| {
                     // AC1: D x magic x (sum_kept m L + sum_baked m col + R), R the
                     // uncovered remainder of a detail lerp; EVO sum mode: where
                     // the layers cover, (sum m/S L) x DetailMul x D'; uncovered, D'
@@ -439,32 +434,14 @@ impl Textures {
                         let cover = if b.kept.is_empty() { 0.0 } else { b.magic * (k + bb) / evo.max(1e-3) };
                         let open = if b.baked.is_empty() && !b.remainder { 1.0 } else { b.magic * bb / wb.max(1e-3) };
                         let f = cover * (1.0 - wb) + open.min(8.0) * wb;
-                        out.px[i * 4 + c] = srgb(l[base.px[i * 4 + c] as usize] * f.clamp(0.0, 8.0));
+                        px[c] = srgb(l[px[c] as usize] * f.clamp(0.0, 8.0));
                     }
-                }
+                });
                 out
             }
         };
-        if job.kind == Kind::Layer && (job.gain - 1.0).abs() > 0.004 {
-            for p in img.px.chunks_exact_mut(4) {
-                for c in 0..3 {
-                    p[c] = srgb(l[p[c] as usize] * job.gain);
-                }
-            }
-        }
-        if let Kind::Albedo { alpha } = job.kind {
-            if (job.gain - 1.0).abs() > 0.004 {
-                for p in img.px.chunks_exact_mut(4) {
-                    for c in 0..3 {
-                        p[c] = srgb(l[p[c] as usize] * job.gain);
-                    }
-                }
-            }
-            if !alpha {
-                for p in img.px.chunks_exact_mut(4) {
-                    p[3] = 255;
-                }
-            }
+        if matches!(job.kind, Kind::Layer | Kind::Albedo { .. }) && (job.gain - 1.0).abs() > 0.004 {
+            colour_curve(&mut img, |v| v * job.gain);
         }
         if !matches!(job.kind, Kind::Albedo { alpha: true } | Kind::Flipbook) {
             for p in img.px.chunks_exact_mut(4) {
@@ -474,29 +451,34 @@ impl Textures {
         Ok(img)
     }
 
-    /// Encode and write every wanted texture into `<out>\textures\`.
-    pub fn write_all(&mut self, scan: &Scan, out: &Path) -> Result<()> {
+    /// Encode and write every wanted texture into `<out>\textures\`;
+    /// returns their means as `probe_means` does.
+    pub fn write_all(&mut self, scan: &Scan, out: &Path) -> Result<HashMap<String, [f32; 4]>> {
+        let mut means = HashMap::default();
         std::fs::create_dir_all(out.join("textures"))?;
         let ids: Vec<usize> = (0..self.jobs.len()).collect();
         // one image per worker at a time (a 4096 base map with its mips and
         // a resampled mask is a few hundred MB)
         for chunk in ids.chunks(rayon::current_num_threads().clamp(1, 4)) {
-            let done: Vec<(usize, Result<(texture::Encoded, [f32; 3])>)> = chunk.par_iter().map(|&i| {
+            let done: Vec<(usize, Result<(std::io::Result<usize>, [f32; 3], [f32; 4])>)> = chunk.par_iter().map(|&i| {
                 let job = &self.jobs[i];
                 let r = self.render(scan, job, None).map(|img| {
                     let (fmt, srgb) = job.kind.fmt();
-                    (texture::encode(&img, fmt, srgb, &job.name), image_mean(&img, srgb))
+                    let (mean, read) = (image_mean(&img, srgb), mean_read_back(&img, job));
+                    let e = texture::encode(&img, fmt, srgb, &job.name);
+                    drop(img);
+                    let to = out.join("textures").join(self.paths[i].rsplit('\\').next().unwrap());
+                    let wrote = std::fs::write(&to, &e.header).and_then(|()| std::fs::write(to.with_extension("texturemips"), &e.mips));
+                    (wrote.map(|()| e.mips.len() + e.header.len()), mean, read)
                 });
                 (i, r)
             }).collect();
             for (i, r) in done {
                 match r {
-                    Ok((e, mean)) => {
+                    Ok((bytes, mean, read)) => {
+                        means.insert(self.paths[i].clone(), read);
                         self.written_mean.insert(self.paths[i].clone(), mean);
-                        let stem = self.paths[i].rsplit('\\').next().unwrap().trim_end_matches(".texture").to_string();
-                        std::fs::write(out.join("textures").join(format!("{stem}.texture")), &e.header)?;
-                        std::fs::write(out.join("textures").join(format!("{stem}.texturemips")), &e.mips)?;
-                        self.bytes += e.mips.len() + e.header.len();
+                        self.bytes += bytes?;
                         self.count += 1;
                     }
                     Err(e) => {
@@ -506,7 +488,7 @@ impl Textures {
                 }
             }
         }
-        Ok(())
+        Ok(means)
     }
 }
 

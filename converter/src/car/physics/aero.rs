@@ -29,7 +29,7 @@
 //! here), and no force below 1 m/s forward air speed. The stock twins differ
 //! by Kunos's own re-tunes, not by a scale (mx5 BODY CD_GAIN 1.4 -> 1.0,
 //! F2004 BODY 1.0 -> 0.45 and wings 1.0 / 0.88 -> 1.1, Countach body
-//! redrawn, 935 moved to body maps; Supra / AE86 kept): `examples/aerotwins.rs`.
+//! redrawn, 935 moved to body maps; Supra / AE86 kept): `examples/dev/aerotwins.rs`.
 
 use anyhow::Result;
 

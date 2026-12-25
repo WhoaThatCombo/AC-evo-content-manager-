@@ -874,11 +874,12 @@ pub fn write(scan: &Scan, id: &str, out: &Path, used: &HashSet<(usize, bool, u16
     let mut first_report: Option<String> = None;
     let mut rounds = 0;
     let mut last = String::new();
+    let mut known = HashMap::default();
     for _ in 0..FIT_ROUNDS {
         rounds += 1;
         let mut probe = Textures::default();
         let planned: Vec<Planned> = keys.iter().zip(&lifts).map(|(&(g, _, v), &lift)| plan_textures(scan, id, looks, &mut probe, g, &looks.variants[v as usize], lift)).collect();
-        let means = probe.probe_means(scan);
+        let means = probe.probe_means(scan, &mut known);
         let seen: Vec<Option<(&'static str, f32)>> = build_all(scan, looks, tpl, &probe, &keys, &planned).iter().map(|(m, _, stem)| measured(m, stem, &means)).collect();
         let (factors, rep) = fit(&seen, &area, rounds == 1);
         first_report.get_or_insert_with(|| rep.iter().map(|(c, med, s)| format!("{c} rendered median {:.3} x{s:.2}", med / RENDER_TO_ALBEDO)).collect::<Vec<_>>().join(", "));
@@ -896,11 +897,10 @@ pub fn write(scan: &Scan, id: &str, out: &Path, used: &HashSet<(usize, bool, u16
     let mut tx = Textures::default();
     let planned: Vec<Planned> = keys.iter().zip(&lifts).map(|(&(g, _, v), &lift)| plan_textures(scan, id, looks, &mut tx, g, &looks.variants[v as usize], lift)).collect();
     let fit_report = format!("{}; {rounds} probe round(s), last measured medians {last}", first_report.unwrap_or_default());
-    tx.write_all(scan, out)?;
+    let final_means = tx.write_all(scan, out)?;
     let mut by_key = HashMap::default();
     let mut shaders: HashMap<String, usize> = HashMap::default();
     let mut albedo = Vec::new();
-    let final_means = tx.probe_means(scan);
     let mut clamped: Vec<String> = Vec::new();
     for ((&(g, two, vi), p), (mut m, shade, stem)) in keys.iter().zip(&planned).zip(build_all(scan, looks, tpl, &tx, &keys, &planned)) {
         let v = &looks.variants[vi as usize];

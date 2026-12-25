@@ -33,10 +33,6 @@ use crate::io::pb::Msg;
 
 pub struct Wheels {
     pub notes: Vec<String>,
-    /// measured AC1 tyre radius per corner (wheel frame), for the report
-    pub measured_radius: BTreeMap<String, f64>,
-    /// written tyre radius per axle (front, rear)
-    pub tyre_radius: [f64; 2],
     /// the materials the rim design's slots name (<BATCH>.material): path,
     /// kn5 material, slot - what a livery may repaint
     pub rim_mats: Vec<(String, usize, RimSlot)>,
@@ -625,7 +621,6 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
         notes.push("wheels: no rim geometry under WHEEL_xx - empty rims, the model's tyres".into());
     }
     // tyres
-    let mut measured = BTreeMap::new();
     let mut tyre_meshes: [String; 2] = Default::default();
     let tyre_mat = "content\\cars\\common_assets\\parts\\tyres\\materials\\EXT_TYRE.material".to_string();
     let tyre_mat = if game.map(|g| g.has(&tyre_mat)).unwrap_or(true) { tyre_mat } else { format!("{base}\\materials\\EXT_TYRE.material") };
@@ -641,7 +636,6 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
         }
         if !pts.is_empty() {
             let r = pts.iter().map(|p| p.1).fold(0.0, f64::max);
-            measured.insert(c1.to_string(), r);
             if (r - ty.radius).abs() / ty.radius > 0.03 {
                 notes.push(format!("wheels: the AC1 {c1} tyre is {r:.3} m in radius, tyres.ini says {:.3} m (tyres.ini wins)", ty.radius));
             }
@@ -819,16 +813,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], p
     }
     notes.push(format!("wheels: tyres {}/{}R{} front, {}/{}R{} rear; rims {} meshes", sizes[0].0, sizes[0].1, sizes[0].2, sizes[1].0, sizes[1].1, sizes[1].2,
         rim_paths.values().map(|p| (!p.0.is_empty()) as usize + (!p.1.is_empty()) as usize).sum::<usize>()));
-    Ok(Wheels { notes, measured_radius: measured, tyre_radius: [f.tyres[0].radius, f.tyres[1].radius], rim_mats })
-}
-
-/// The radius of a written tyre mesh (LOD0, wheel frame): max over vertices.
-pub fn mesh_radius(mesh: &[u8]) -> Option<f64> {
-    let top = Msg::parse(mesh).ok()?;
-    let lod = top.subs(5).into_iter().next()?;
-    let p = lod.bytes(5)?;
-    let v: Vec<f32> = p.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-    Some(v.chunks_exact(3).map(|c| ((c[1] * c[1] + c[2] * c[2]) as f64).sqrt()).fold(0.0, f64::max))
+    Ok(Wheels { notes, rim_mats })
 }
 
 #[cfg(test)]

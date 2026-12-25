@@ -30,7 +30,7 @@
 //!   LIGHT mesh at the front is a low beam, at the rear a tail lamp, unless
 //!   its name says indicator / reverse / fog / high beam: whole-word
 //!   keywords measured on the AC1 install's lamp names (`name_func`,
-//!   data/lamp_tokens.tsv by examples/lampcorpus.rs). The corpus declares
+//!   data/lamp_tokens.tsv by examples/dev/lampcorpus.rs). The corpus declares
 //!   no daylight lamps (CSP has no such kind) and almost no fog lamps, so
 //!   no name makes a DRL and none a fog lamp today.
 //! - Vanilla AC1 has one headlight state: when no lamp is declared high
@@ -227,7 +227,7 @@ pub fn tokens(name: &str) -> Vec<String> {
 
 /// The lamp-name keywords: tokens that name one function on at least 90 %
 /// of the lamps of the AC1 corpus that carry them (data/lamp_tokens.tsv,
-/// written by examples/lampcorpus.rs from every lights.ini / CSP config of
+/// written by examples/dev/lampcorpus.rs from every lights.ini / CSP config of
 /// the AC1 install; its header states the rule): token -> (function,
 /// precision).
 fn keywords() -> &'static HashMap<String, (Func, f64)> {

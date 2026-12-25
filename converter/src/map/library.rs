@@ -1270,6 +1270,7 @@ pub fn bounds(a: &Asset) -> (V3, V3) {
 ///
 /// `mesh`: `pos` x y z per corner (metres), `idx` three corners per
 /// triangle, `col` one sRGB colour per triangle.
+#[cfg(test)]
 pub fn json() -> Value {
     json_with(None)
 }

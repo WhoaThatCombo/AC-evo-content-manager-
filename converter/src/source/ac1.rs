@@ -223,22 +223,6 @@ pub fn read(car: &Car, frame: &Frame) -> SourceCar {
     let t = car.ini("tyres.ini");
     let compounds = compounds(t, fz, &|v| lut(car, v));
     let default_compound = (t.num("COMPOUND_DEFAULT", "INDEX").unwrap_or(0.0).max(0.0) as usize).min(compounds.len().saturating_sub(1));
-    // engine
-    let ei = car.ini("engine.ini");
-    let mut torque = lut(car, ei.get("HEADER", "POWER_CURVE").unwrap_or("power.lut"));
-    torque.retain(|p| p.0.is_finite() && p.1.is_finite());
-    torque.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let dt = car.ini("drivetrain.ini");
-    let n = (dt.num("GEARS", "COUNT").unwrap_or(0.0) as usize).min(32);
-    let trac = crate::car::physics::drivetrain::ac1_traction(dt);
-    let engine = Engine {
-        idle: ei.num("ENGINE_DATA", "MINIMUM").filter(|v| *v > 100.0).unwrap_or(900.0),
-        limiter: ei.num("ENGINE_DATA", "LIMITER").unwrap_or_else(|| torque.last().map(|p| p.0).unwrap_or(7000.0)),
-        torque,
-        gears: (1..=n).filter_map(|k| dt.num("GEARS", &format!("GEAR_{k}"))).filter(|r| *r > 0.0).collect(),
-        final_drive: crate::car::physics::drivetrain::final_drive(dt, &car.data).0,
-        driven: match crate::car::physics::drivetrain::evo_traction(&trac) { 0 => 0, 1 => 1, _ => 2 },
-    };
     let bi = car.ini("brakes.ini");
     // aero: horizontal wings at their angle, split onto the axles by position
     let a = car.ini("aero.ini");
@@ -267,22 +251,9 @@ pub fn read(car: &Car, frame: &Frame) -> SourceCar {
         axles: [axle(s, "FRONT", frame), axle(s, "REAR", frame)],
         compounds,
         default_compound,
-        engine,
-        brake_torque: bi.num("DATA", "MAX_TORQUE").filter(|v| *v > 0.0).unwrap_or(2000.0),
         brake_front: bi.num("DATA", "FRONT_SHARE").filter(|v| *v > 0.0 && *v < 1.0).unwrap_or(0.65),
         aero,
-        materials: Vec::new(),
     }
-}
-
-/// The kn5's materials (name, shader, texture slots, scalar params).
-pub fn materials(k: &crate::ac1::kn5::Kn5) -> Vec<Material> {
-    k.materials.iter().map(|m| Material {
-        name: m.name.clone(),
-        shader: m.shader.clone(),
-        textures: m.textures.clone(),
-        params: m.props.iter().map(|(n, p)| (n.clone(), p.value)).collect(),
-    }).collect()
 }
 
 #[cfg(test)]

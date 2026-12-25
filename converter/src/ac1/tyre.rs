@@ -57,12 +57,9 @@ pub struct Ac1Tyre {
     pub falloff_speed: f64,
     pub brake_dx_mod: f64,
     pub combined: f64,
-    pub cx_mult: f64,
     pub speed_sensitivity: f64,
     /// CAMBER_GAIN, DCAMBER_0, DCAMBER_1
     pub camber: Option<[f64; 3]>,
-    /// the keys this compound has (for the audit)
-    pub keys: Vec<String>,
     pub shape: Shape,
 }
 
@@ -125,11 +122,9 @@ impl Ac1Tyre {
             falloff_speed: g("FALLOFF_SPEED").filter(|v| *v > 0.0).unwrap_or(0.0),
             brake_dx_mod: g("BRAKE_DX_MOD").unwrap_or(0.0),
             combined: g("COMBINED_FACTOR").filter(|v| *v > 0.0).unwrap_or(2.0),
-            cx_mult: g("CX_MULT").unwrap_or(1.0),
             speed_sensitivity: g("SPEED_SENSITIVITY").filter(|v| (0.0..0.05).contains(v)).unwrap_or(0.0),
             camber: g("DCAMBER_0").zip(g("DCAMBER_1")).filter(|&(a, b)| camber_sane(a, b))
                 .map(|(a, b)| [g("CAMBER_GAIN").filter(|v| v.abs() < 2.0).unwrap_or(0.0), a, b]),
-            keys: t.section(sec).map(|s| s.keys().cloned().collect()).unwrap_or_default(),
             shape: Shape::default(),
         })
     }
@@ -197,9 +192,6 @@ impl crate::source::TyreCurve for Ac1Tyre {
         let fx = self.curve(dx, s / k_y, t_peak, self.shape.post_exp_x) * (nx / s) * fz * sr.signum();
         (fy, fx)
     }
-    fn fz_ref(&self) -> f64 {
-        self.fz0
-    }
     fn long_stiffness_known(&self) -> bool {
         false
     }
@@ -249,7 +241,7 @@ mod tests {
         let evo = Falloff::of_sensitivity(0.003, 80.0);
         for v in [1.0, 5.0, 10.0, 20.0, 40.0, 60.0] {
             assert!((locked(v) - 1.0 / (1.0 + 0.003 * v)).abs() < 1e-9);
-            assert!((evo.apply(v, 1.0) - locked(v)).abs() < 0.02, "{v}: {} {}", evo.apply(v, 1.0), locked(v));
+            assert!((evo.apply(evo.left(v), 1.0) - locked(v)).abs() < 0.02, "{v}: {} {}", evo.apply(evo.left(v), 1.0), locked(v));
         }
         assert!((evo.sens - 0.2).abs() < 0.01, "{}", evo.sens);
         assert_eq!(miata().camber, None);

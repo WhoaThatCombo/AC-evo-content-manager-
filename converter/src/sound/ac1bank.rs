@@ -133,7 +133,7 @@ fn pan_203(mut p: Vec<PVal>) -> Vec<PVal> {
     p
 }
 
-fn term(gp: &Guid, tag: u32, lo: f32, hi: f32) -> Vec<u8> {
+pub(crate) fn term(gp: &Guid, tag: u32, lo: f32, hi: f32) -> Vec<u8> {
     let mut v = 0x11u32.to_le_bytes().to_vec();
     v.extend_from_slice(&gp.0);
     v.extend_from_slice(&tag.to_le_bytes());

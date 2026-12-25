@@ -2,7 +2,7 @@
 
 Converts Assetto Corsa (AC1) cars and tracks into Assetto Corsa EVO mods. It is the converter behind ACECM, the Assetto Corsa EVO content manager, and runs on its own as a command-line tool.
 
-Status: foundation plus the track base. The package format, texture encoder, FMOD bank writer, donor builder, validator and the stock statistics tool are in place. `aceconv track` writes a loadable track (geometry, collision surfaces, spawns, timing, declaration rows) with minimal materials; the full track look, AI lines and pits, lighting bakes and vegetation, and the car stages are written next.
+It converts cars (body, liveries, lamps, dash, animations, physics, sounds) and tracks (look, collision, AI lines, pits, light bakes, plants), and builds new tracks from the projects of ACECM's track editor (`aceconv map`).
 
 A converted track is installed by ACECM, which also applies its declaration rows (`ui\track_decl.json`) to the game's track tables: the converter itself never writes the game's files.
 
@@ -55,6 +55,9 @@ Not by comparing with any other tool's output. A conversion is checked by the va
 ## Development
 
 Enable the repository hooks once: `git config core.hooksPath .githooks`.
+
+- `cargo test --release`: the unit tests and `tests/real`, whole stages over the files of the two games (those pass without a look where a game is not installed).
+- `cargo run --release --example dev -- <tool> ...`: the measuring tools behind the constants, and a few to look into AC1 and EVO files (`examples/dev`).
 
 ## Licence
 

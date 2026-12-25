@@ -36,7 +36,7 @@ pub struct Side<'a> {
 /// Instruments one bank may grow by (a made-up bank could nest 2^n of them).
 const MAX_COPIES: usize = 4096;
 
-fn inst_mut(i: &mut Instrument) -> &mut Inst {
+pub(crate) fn inst_mut(i: &mut Instrument) -> &mut Inst {
     match i {
         Instrument::Wave { inst, .. } | Instrument::Multi { inst, .. } | Instrument::Scatter { inst, .. } => inst,
     }

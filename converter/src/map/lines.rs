@@ -2,7 +2,7 @@
 //! it, inside the road. The AI splines are made from it by src/track/ai.rs.
 
 use super::project::Project;
-use super::roads::{signed_len, Roads};
+use super::roads::Roads;
 use super::v::{self, V3};
 
 /// The middle of the layout's road with the room to both sides.
@@ -171,11 +171,6 @@ pub fn racing(p: &Path, margin: f32) -> Vec<V3> {
         }
     }
     (0..n).map(|i| v::mad(p.pos[i], p.left[i], o[i])).collect()
-}
-
-/// Metres from distance `a` to `b` along a path, the short way.
-pub fn between(p: &Path, a: f32, b: f32) -> f32 {
-    signed_len(b - a, p.closed, p.length)
 }
 
 #[cfg(test)]

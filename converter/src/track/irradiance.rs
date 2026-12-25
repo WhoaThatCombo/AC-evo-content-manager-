@@ -81,11 +81,6 @@ const BACK_LIGHT: f32 = 0.15;
 /// cards one ray meets at most.
 pub const FOLIAGE_PASS: f32 = 0.25;
 
-/// Calibration knobs (ACECONV_PROBE_SCALE / ACECONV_FOLIAGE_PASS override
-/// the constants; for re-calibrating against stock only).
-fn knob(name: &str, v: f32) -> f32 {
-    std::env::var(name).ok().and_then(|x| x.parse().ok()).unwrap_or(v)
-}
 const FOLIAGE_LAYERS: usize = 6;
 
 pub struct Volume {
@@ -179,7 +174,6 @@ pub fn texel_at(tile: &Tile, p: [f32; 3], rays: usize) -> Option<[[f32; 3]; 4]> 
     let w = 4.0 * std::f32::consts::PI / rays as f32;
     let mut v = [[0f32; 3]; 4];
     let mut backs = 0;
-    let fpass = knob("ACECONV_FOLIAGE_PASS", FOLIAGE_PASS);
     for i in 0..rays {
         let f = fib(i, rays);
         let d = [f[0] * c - f[2] * s, f[1], f[0] * s + f[2] * c];
@@ -192,11 +186,11 @@ pub fn texel_at(tile: &Tile, p: [f32; 3], rays: usize) -> Option<[[f32; 3]; 4]> 
         for _ in 0..FOLIAGE_LAYERS {
             let Some(f) = tile.foliage.hit(p, d, tmin, end) else { break };
             let a = tile.albedo(f.payload);
-            let e = 0.6 * 0.85 * (1.0 - fpass) * pass;
+            let e = 0.6 * 0.85 * (1.0 - FOLIAGE_PASS) * pass;
             for ch in 0..3 {
                 lit[ch] += a[ch] * e;
             }
-            pass *= fpass;
+            pass *= FOLIAGE_PASS;
             tmin = f.t + 0.01;
         }
         let l: [f32; 3] = match solid {
@@ -297,7 +291,6 @@ impl Probes {
         let mut texel_vals: Vec<f32> = Vec::new();
         let open = open_texel();
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-        let scale = knob("ACECONV_PROBE_SCALE", SCALE);
         for v in &self.volumes {
             let name = format!("gi_volume_{}_{}", v.gx, v.gz);
             let id = b.ids.of("Irradiance Probe", &format!("/{name}"));
@@ -310,7 +303,7 @@ impl Probes {
                     for cx in 0..16 {
                         let t = &texels[z * 48 + lv * 16 + cx];
                         for k in 0..4 {
-                            let c = [0, 1, 2].map(|ch| (t[k][ch] * scale).max(0.0));
+                            let c = [0, 1, 2].map(|ch| (t[k][ch] * SCALE).max(0.0));
                             if k == 0 {
                                 texel_vals.push(c[1]);
                             }

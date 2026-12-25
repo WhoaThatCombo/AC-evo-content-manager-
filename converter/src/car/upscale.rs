@@ -158,10 +158,6 @@ impl Upscaled {
     pub fn len(&self) -> usize {
         self.by_src.len()
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.by_src.is_empty()
-    }
 }
 
 /// Where one colour map is drawn: its role and its surface.
@@ -496,7 +492,7 @@ pub fn run(tex: &mut Tex, jobs: &[Job], skins: &[(String, PathBuf)], m: Mode) ->
         sr::warm_up();
     }
     // the sources: decoded once each (find a skin that resolves to it)
-    let source = |j: &Job| -> Option<Image> {
+    let source = |j: &Job| -> Option<std::sync::Arc<Image>> {
         let mut dirs: Vec<Option<&Path>> = vec![None];
         dirs.extend(skins.iter().map(|s| Some(s.1.as_path())));
         dirs.into_iter().find_map(|d| tex.image(&j.name, d).filter(|x| x.2 == j.h).map(|x| x.0))
@@ -543,17 +539,6 @@ pub fn run(tex: &mut Tex, jobs: &[Job], skins: &[(String, PathBuf)], m: Mode) ->
             done[i] = Some(p);
         }
     }
-    // dev: side-by-side crops of each map (ACECONV_UPSCALE_SAMPLES=<dir>)
-    if let Some(d) = std::env::var_os("ACECONV_UPSCALE_SAMPLES").map(PathBuf::from) {
-        let _ = std::fs::create_dir_all(&d);
-        for (i, p) in done.iter().enumerate() {
-            let (Some(p), Some(src)) = (p, source(&jobs[i])) else { continue };
-            let Ok(up) = image::open(p) else { continue };
-            let j = &jobs[i];
-            let name = format!("{}_{}_x{}_{}_{:06x}.png", j.role, sr_kind(j.slot, j.look).name(), j.factor, crate::car::materials::slug(&j.name), j.h & 0xff_ffff);
-            save_png(&d.join(name), &image::DynamicImage::ImageRgb8(side_by_side(&src, &up.to_rgb8(), j.factor)));
-        }
-    }
     let mut by: std::collections::BTreeMap<String, usize> = Default::default();
     for (i, p) in done.iter().enumerate() {
         if let Some(p) = p {
@@ -580,46 +565,6 @@ pub fn run(tex: &mut Tex, jobs: &[Job], skins: &[(String, PathBuf)], m: Mode) ->
     // to the CPU when it cannot)
     notes.extend(sr::take_note());
     notes
-}
-
-/// A before / after crop: the busiest `CROP` square of the result beside
-/// the source over the same texels brought to that size by Lanczos (what
-/// the map shows without the pass), each doubled (nearest) for viewing.
-fn side_by_side(src: &Image, up: &image::RgbImage, factor: u32) -> image::RgbImage {
-    use image::imageops::{crop_imm, resize, FilterType};
-    const CROP: u32 = 256;
-    let c = CROP.min(up.width()).min(up.height());
-    // the busiest cell: largest summed gradient on a coarse grid of the source
-    let (sw, sh) = (src.w, src.h);
-    let cs = (c / factor).max(1);
-    let lum = |x: u32, y: u32| { let i = ((y * sw + x) * 4) as usize; src.px[i] as i32 + 2 * src.px[i + 1] as i32 + src.px[i + 2] as i32 };
-    let mut best = (0i64, 0u32, 0u32);
-    let step = (cs / 2).max(1);
-    let mut y = 0;
-    while y + cs <= sh {
-        let mut x = 0;
-        while x + cs <= sw {
-            let mut g = 0i64;
-            for yy in (y..y + cs - 1).step_by(2) {
-                for xx in (x..x + cs - 1).step_by(2) {
-                    g += ((lum(xx + 1, yy) - lum(xx, yy)).abs() + (lum(xx, yy + 1) - lum(xx, yy)).abs()) as i64;
-                }
-            }
-            if g > best.0 {
-                best = (g, x, y);
-            }
-            x += step;
-        }
-        y += step;
-    }
-    let (x0, y0) = (best.1, best.2);
-    let rgb = image::RgbImage::from_raw(sw, sh, src.px.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect()).expect("rgb size");
-    let before = resize(&crop_imm(&rgb, x0, y0, cs, cs).to_image(), c, c, FilterType::Lanczos3);
-    let after = crop_imm(up, x0 * factor, y0 * factor, c, c).to_image();
-    let mut out = image::RgbImage::from_pixel(4 * c + 8, 2 * c, image::Rgb([255, 255, 255]));
-    image::imageops::overlay(&mut out, &resize(&before, 2 * c, 2 * c, FilterType::Nearest), 0, 0);
-    image::imageops::overlay(&mut out, &resize(&after, 2 * c, 2 * c, FilterType::Nearest), (2 * c + 8) as i64, 0);
-    out
 }
 
 /// The whole pass for one car (`car::convert`, before the body stage).

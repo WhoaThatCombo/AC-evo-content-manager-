@@ -15,7 +15,7 @@ fn mixer_level(cls: &str) -> bool {
 }
 
 /// Channel count rank of a speaker mode (for max()).
-fn rank(m: u32) -> u32 {
+pub(crate) fn rank(m: u32) -> u32 {
     match m {
         2 => 1,
         3 => 2,

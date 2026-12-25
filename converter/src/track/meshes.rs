@@ -51,6 +51,7 @@
 //! groups are split in order.
 
 use anyhow::Result;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use crate::det::{HashMap, HashSet};
@@ -213,12 +214,6 @@ impl<'a> InstCache<'a> {
     }
 }
 
-/// Decide the fate and group of every triangle. `variants[m]` is the
-/// material variant of scan mesh m (look.rs; empty = none).
-pub fn plan(scan: &Scan, variants: &[u16]) -> Plan {
-    plan_except(scan, variants, &[])
-}
-
 /// `plan`, leaving out the scan meshes `drop` marks (AC1 tree cards the
 /// vegetation stage replaced; only visual meshes are ever dropped).
 pub fn plan_except(scan: &Scan, variants: &[u16], dropped: &[bool]) -> Plan {
@@ -270,7 +265,7 @@ pub fn plan_except(scan: &Scan, variants: &[u16], dropped: &[bool]) -> Plan {
             }
         }
     }
-    keys.sort_unstable();
+    keys.par_sort_unstable();
     let taken = |k: u64| keys.binary_search_by_key(&k, |x| x.0).is_ok();
     // per run of one key with both windings whose real faces point opposite
     // ways (a 5 mm grid can flip the winding of a sliver or a millimetre
@@ -313,13 +308,13 @@ pub fn plan_except(scan: &Scan, variants: &[u16], dropped: &[bool]) -> Plan {
         });
         let mut same_uv = drawn && one_mat;
         if same_uv {
-            let (pa, ta, ua) = cache.get(first.1 as usize).clone();
-            let qa: Vec<(i64, i64, i64)> = ta[first.2 as usize].iter().map(|&v| quant(pa[v as usize])).collect();
+            let (pa, ta, ua) = cache.get(first.1 as usize);
+            let (qa, ua) = (ta[first.2 as usize].map(|v| quant(pa[v as usize])), ta[first.2 as usize].map(|v| ua[v as usize]));
             for x in &run[1..] {
                 let (pb, tb, ub) = cache.get(x.1 as usize);
-                let ok = ta[first.2 as usize].iter().zip(&qa).all(|(&va, qva)| {
+                let ok = ua.iter().zip(&qa).all(|(va, qva)| {
                     tb[x.2 as usize].iter().find(|&&vb| quant(pb[vb as usize]) == *qva)
-                        .map(|&vb| (ua[va as usize][0] - ub[vb as usize][0]).abs() < 1e-4 && (ua[va as usize][1] - ub[vb as usize][1]).abs() < 1e-4)
+                        .map(|&vb| (va[0] - ub[vb as usize][0]).abs() < 1e-4 && (va[1] - ub[vb as usize][1]).abs() < 1e-4)
                         .unwrap_or(false)
                 });
                 if !ok {

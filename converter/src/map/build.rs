@@ -158,6 +158,7 @@ pub(crate) fn drive_on<'a>(meshes: impl Iterator<Item = (&'a Buf, &'a str)>) -> 
 }
 
 /// The holes in the ground of a map (gaps.rs), without building it.
+#[cfg(test)]
 pub fn holes_of(mut p: Project) -> Result<Vec<(V3, Option<f32>)>> {
     auto::pits(&mut p);
     auto::roundabouts(&mut p);
@@ -171,6 +172,7 @@ pub fn holes_of(mut p: Project) -> Result<Vec<(V3, Option<f32>)>> {
     Ok(holes_in(&p, &land, &ix))
 }
 
+#[cfg(test)]
 pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> {
     let (ground, parts, under) = (terrain::mesh(land), roadmesh::build(ix.roads, land), gaps::under(ix));
     let tunnels = tunnel::build(ix.roads, land);
@@ -183,6 +185,7 @@ pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> 
 /// The racing line, the pit lane's zones and the grid of a map, without
 /// building it: (points of the line, zones, places).
 #[allow(clippy::type_complexity)]
+#[cfg(test)]
 pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V3>)> {
     auto::pits(&mut p);
     auto::roundabouts(&mut p);
@@ -744,7 +747,7 @@ fn around(rs: &roads::Roads) -> Painted {
 pub(super) fn skin(s: &Skin, store: &mut Store) -> String {
     let asphalt = Some(("det_asphalt", 1.6));
     let one = [1.0; 3];
-    let mut paved = |p: &Paving, joint: bool, store: &mut Store| -> String {
+    let paved = |p: &Paving, joint: bool, store: &mut Store| -> String {
         let (pic, name, layer, tint, rough) = match p {
             Paving::Asphalt => ("road_asphalt", "asphalt", asphalt, one, 0.85),
             Paving::OldAsphalt => ("road_old_asphalt", "asphalt_old", asphalt, one, 0.88),

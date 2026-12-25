@@ -53,6 +53,7 @@ use crate::car::frame::{self, Frame, M4};
 use crate::car::fx;
 use crate::files::Files;
 use crate::io::pb::{Field, Msg, Val};
+use crate::io::texture::srgb_to_lin;
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -796,7 +797,7 @@ fn text_width(it: &Item, s: &str, fonts: &[(String, Option<BitmapFont>)]) -> f64
     }
 }
 
-fn unquote(s: String) -> String {
+pub(crate) fn unquote(s: String) -> String {
     match s.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
         Some(t) => t.to_string(),
         None => s,
@@ -1025,7 +1026,7 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
             let mut s = [0f64; 3];
             for p in img.px.chunks_exact(4) {
                 for j in 0..3 {
-                    s[j] += srgb_lin(p[j] as f32 / 255.0) as f64;
+                    s[j] += srgb_to_lin(p[j]) as f64;
                 }
             }
             Some(s.map(|v| (v / n) as f32))
@@ -1331,7 +1332,7 @@ fn raster(tris: &[Tri], cache: &[(String, Option<crate::io::texture::Image>)], r
                 let da = c[3] as f32 / 255.0;
                 for j in 0..3 {
                     let d = t.detail.map_or(1.0, |d| d[j] + (1.0 - d[j]) * da);
-                    let lin = srgb_lin(c[j] as f32 / 255.0) * d * t.gain[j];
+                    let lin = srgb_to_lin(c[j]) * d * t.gain[j];
                     col[j] = col[j] * (1.0 - a) + lin * a;
                 }
                 cov = cov * (1.0 - a) + a;
@@ -1388,10 +1389,6 @@ fn surface_gain(m: &crate::ac1::kn5::Material) -> [f32; 3] {
     let v = |n: &str| m.prop(n).map(|p| p.value).unwrap_or(0.0);
     let em = m.prop("ksEmissive").map(|p| p.v3).unwrap_or([0.0; 3]);
     em.map(|e| (e * PAGE_EMISSIVE + 0.5 * (v("ksAmbient") + v("ksDiffuse"))).clamp(0.05, 4.0))
-}
-
-fn srgb_lin(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 fn lin_srgb8(l: f32) -> u8 {
@@ -1889,15 +1886,6 @@ pub fn write(files: &mut Files, id: &str, stem: &str, p: &DisplayPlan, eye: [f64
         files.put(&format!("{base}\\displays\\{pstem}.js"), pg.js.clone().into_bytes());
         for (n, ttf) in &pg.fonts {
             files.put(&format!("{base}\\displays\\fonts\\{n}"), ttf.clone());
-        }
-        // dev: the page and its images as PNG files
-        if let Some(d) = std::env::var_os("ACECONV_PAGE_DUMP").map(std::path::PathBuf::from) {
-            let _ = std::fs::create_dir_all(d.join("images"));
-            let _ = std::fs::write(d.join(format!("{pstem}.html")), &pg.html);
-            let _ = std::fs::write(d.join(format!("{pstem}.css")), &pg.css);
-            for (n, img) in &pg.images {
-                let _ = image::save_buffer(d.join(n.replace(".texture", ".png")), &img.px, img.w, img.h, image::ExtendedColorType::Rgba8);
-            }
         }
         let imgs: Vec<(&crate::io::texture::Image, crate::io::texture::Fmt, bool, &str)> = pg.images.iter()
             .map(|(n, img)| (img, crate::io::texture::Fmt::Bc7, true, n.rsplit('/').next().unwrap_or(n))).collect();

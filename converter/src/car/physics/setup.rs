@@ -10,7 +10,7 @@
 //!   can have is cut off (`ENVELOPE`). The levels the game counts (ABS, TC,
 //!   turbo, power, diff locks, steering ratio) keep to the stock cars', and so
 //!   do the smallest steps (all 81 stock `.carsetuplimits`, measured with
-//!   examples/setupenv.rs).
+//!   examples/dev/setupenv.rs).
 //! - Ride height: the setup's `front/rear_target_height` (mm) is the ride
 //!   height at the car.ini pickup points (PICKUP_FRONT/REAR_HEIGHT below
 //!   the CoG) over the tyres' contacts at AC1's rest (suspension.rs: the
@@ -59,7 +59,7 @@ use crate::io::pb::{Msg, Val};
 use crate::source::Geometry;
 
 /// (item, min, max, smallest step). The step is the smallest of a modifiable
-/// limit in the 81 stock `.carsetuplimits` (examples/setupenv.rs,
+/// limit in the 81 stock `.carsetuplimits` (examples/dev/setupenv.rs,
 /// tools/setupenv_stock.tsv), and so are min and max of abs, diff,
 /// steer_ratio, tc, torque_multiplier and turbo. The others only keep
 /// nonsense out: AC1's own range counts (stock: arbs to 130000, bump_rate

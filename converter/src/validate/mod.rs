@@ -148,18 +148,6 @@ fn paths_in(b: &[u8], out: &mut Vec<String>, depth: usize) {
     }
 }
 
-fn varints(b: &[u8]) -> Vec<u64> {
-    let mut o = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        match crate::io::pb::read_varint(b, &mut i) {
-            Ok(v) => o.push(v),
-            Err(_) => break,
-        }
-    }
-    o
-}
-
 /// A .mesh: sections, indices and positions agree.
 fn check_mesh(name: &str, b: &[u8], r: &mut Report) {
     let Ok(top) = Msg::parse(b) else { return r.err(format!("{name}: not a protobuf mesh")) };
@@ -178,7 +166,7 @@ fn check_mesh(name: &str, b: &[u8], r: &mut Report) {
                 r.err(format!("{name}: LOD{li} has non-finite positions"));
             }
         }
-        let idx = body.bytes(11).map(varints).unwrap_or_default();
+        let idx = body.bytes(11).map(crate::io::pb::varints).unwrap_or_default();
         if let Some(m) = idx.iter().max() {
             if *m as usize >= nv {
                 r.err(format!("{name}: LOD{li} index {m} >= {nv} vertices"));
@@ -274,7 +262,7 @@ fn check_mesh_lighting(name: &str, b: &[u8], r: &mut Report) -> usize {
             }
         }
         // back-to-back pairs per section material
-        let idx = body.bytes(11).map(varints).unwrap_or_default();
+        let idx = body.bytes(11).map(crate::io::pb::varints).unwrap_or_default();
         let q = |i: u64| -> (i64, i64, i64) { let i = i as usize * 3; ((pos[i] * 200.0).round() as i64, (pos[i + 1] * 200.0).round() as i64, (pos[i + 2] * 200.0).round() as i64) };
         // a pair also needs real face normals pointing opposite ways: on the
         // 5 mm grid a sliver or a millimetre triangle can flip its winding
@@ -381,7 +369,7 @@ fn check_texture(name: &str, header: &[u8], mips: Option<usize>, r: &mut Report)
     if w == 0 || hh == 0 {
         r.err(format!("{name}: texture without size"));
     }
-    let pages: u64 = h.sub(12).and_then(|pt| pt.bytes(5).map(varints)).map(|v| v.iter().sum()).unwrap_or(0);
+    let pages: u64 = h.sub(12).and_then(|pt| pt.bytes(5).map(crate::io::pb::varints)).map(|v| v.iter().sum()).unwrap_or(0);
     match mips {
         None => r.err(format!("{name}: no .texturemips")),
         Some(n) if pages > 0 && n as u64 != pages * 65536 => r.err(format!("{name}: .texturemips is {n} B, page table says {} B", pages * 65536)),
@@ -783,7 +771,7 @@ pub fn stock_car(id: &str, game: &Game) -> Report {
     r
 }
 
-fn entity_kind(e: &Msg) -> Option<String> {
+pub(crate) fn entity_kind(e: &Msg) -> Option<String> {
     e.fields.iter().find(|f| f.num == 3).and_then(|f| match &f.val { Val::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()), _ => None })
 }
 

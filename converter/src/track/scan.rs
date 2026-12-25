@@ -438,9 +438,6 @@ impl Dummy {
     pub fn forward(&self) -> [f32; 3] {
         norm3([self.world[8], self.world[9], self.world[10]])
     }
-    pub fn up(&self) -> [f32; 3] {
-        norm3([self.world[4], self.world[5], self.world[6]])
-    }
 }
 
 pub fn norm3(v: [f32; 3]) -> [f32; 3] {
@@ -514,14 +511,6 @@ impl Source {
             unsafe { VirtualUnlock(m.as_ptr() as *const core::ffi::c_void, m.len()) };
         }
     }
-}
-
-fn fnv(b: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for c in b {
-        h = (h ^ *c as u64).wrapping_mul(0x0100_0000_01b3);
-    }
-    h
 }
 
 /// Placement matrix of a `[MODEL_n]` (row vectors): heading about +Y, then
@@ -609,7 +598,7 @@ impl<'s> Scan<'s> {
                     m.tex_global.push(None);
                     continue;
                 }
-                let h = fnv(t.data);
+                let h = crate::ids::fnv1a64(t.data);
                 let low = t.name.to_lowercase();
                 let same = by_name.get(&low).and_then(|v| v.iter().find(|&&g| textures[g].hash == h).copied());
                 let g = match same {
@@ -644,7 +633,7 @@ impl<'s> Scan<'s> {
                     let th = models[mi].textures.iter().position(|t| t.active && t.name.eq_ignore_ascii_case(tex)).and_then(|i| models[mi].tex_global[i]).map(|g| textures[g].hash).unwrap_or(0);
                     sig += &format!("{slot}:{tex}:{th:x};");
                 }
-                let h = fnv(sig.as_bytes());
+                let h = crate::ids::fnv1a64(sig.as_bytes());
                 let low = mat.name.to_lowercase();
                 let found = mat_names.get(&low).and_then(|v| v.iter().find(|&&g| mat_sig[g] == h).copied());
                 let g = match found {

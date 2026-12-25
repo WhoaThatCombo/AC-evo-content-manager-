@@ -713,7 +713,7 @@ pub fn fix_uvs(name: &str, g: &mut Geo) {
 
 /// The disc's outer radius over the rim radius (RIM_RADIUS) for a generated
 /// disc. OURS, calibrated on the 70 stock cars with a disc
-/// (`examples/discsurvey.rs`): the stock disc's outer radius over the inner
+/// (`examples/dev/discsurvey.rs`): the stock disc's outer radius over the inner
 /// radius of its tyre is 0.62..0.78 (p10..p90), median 0.71.
 pub const DISC_RIM_RATIO: f64 = 0.70;
 
@@ -896,8 +896,6 @@ fn inset(g: &mut Geo) {
 pub struct Written {
     /// (section name, kind, kn5 material, interior, material path)
     pub sections: Vec<(String, Kind, usize, bool, String)>,
-    pub ext_tris: usize,
-    pub int_tris: usize,
     pub notes: Vec<String>,
 }
 
@@ -999,7 +997,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
     notes.push(format!("geometry: exterior {} tris (LODs {}), interior {} tris (LODs {})",
         ext_tris, (1..5).map(|l| ext.tris(l).to_string()).collect::<Vec<_>>().join("/"),
         int_tris, (1..5).map(|l| int.tris(l).to_string()).collect::<Vec<_>>().join("/")));
-    Ok(Written { sections: out, ext_tris, int_tris, notes })
+    Ok(Written { sections: out, notes })
 }
 
 /// The donor mesh's bones (as `Bone`s) from its LOD0.
@@ -1232,7 +1230,7 @@ mod tests {
             let o = wo[&format!("DISC_{c}")];
             let vs: Vec<_> = d.verts.iter().filter(|v| v.bone == bi).collect();
             assert!(!vs.is_empty(), "{c}");
-            let r = vs.iter().map(|v| (((v.pos[1] as f64 - o[13]).powi(2) + (v.pos[2] as f64 - o[14]).powi(2)).sqrt())).fold(0.0, f64::max);
+            let r = vs.iter().map(|v| ((v.pos[1] as f64 - o[13]).powi(2) + (v.pos[2] as f64 - o[14]).powi(2)).sqrt()).fold(0.0, f64::max);
             let want = DISC_RIM_RATIO * f.tyre(c).rim_radius;
             assert!((r - want).abs() < 1e-3, "{c}: {r} vs {want}");
             // the stock UVs ride along

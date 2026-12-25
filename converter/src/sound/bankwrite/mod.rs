@@ -10,7 +10,7 @@
 
 pub(crate) mod compile;
 pub(crate) mod compile_event;
-mod compile_mixer;
+pub(crate) mod compile_mixer;
 pub(crate) mod effects;
 mod fsb;
 pub mod vorbisenc;
@@ -37,9 +37,8 @@ pub fn build_dir(dir: &Path) -> Result<Banks> {
     compile::build(&p)
 }
 
-/// `build_dir` with the sample codec chosen by the caller: Some(quality) = Vorbis (when every
-/// sample can be), None = PCM16 (ACECONV_BANK_VORBIS is not consulted).
-pub fn build_dir_with(dir: &Path, vorbis: Option<f32>) -> Result<Banks> {
-    let p = prj::Project::load(dir)?;
-    compile::build_with(&p, vorbis)
+/// `build_dir` for a project just made, with the sample codec chosen by the caller: Some(quality)
+/// = Vorbis (when every sample can be), None = PCM16 (ACECONV_BANK_VORBIS is not consulted).
+pub fn build_made(o: super::mkfmod::Out, vorbis: Option<f32>) -> Result<Banks> {
+    compile::build_with(&prj::Project::made(o)?, vorbis)
 }

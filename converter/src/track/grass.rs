@@ -51,7 +51,7 @@ use rayon::prelude::*;
 use crate::det::HashSet;
 
 use super::classes::Kind;
-use super::csptrees::{fnv, splitmix, uniform};
+use super::csptrees::{splitmix, uniform};
 use super::ground::{Ground, Tri};
 use super::scan::{Role, Scan};
 use super::scene::Entity;
@@ -506,7 +506,7 @@ pub fn build(inp: &Inputs) -> Carpet {
     // per material: tufts kept off (bare class, bare mask layer)
     let skip_by: std::sync::Mutex<crate::det::HashMap<u32, [usize; 2]>> = Default::default();
     // ---- seed
-    let seed0 = fnv(inp.track_id);
+    let seed0 = crate::ids::fnv1a64(inp.track_id);
     let rows: Vec<Vec<(usize, Inst, f32)>> = (0..nz).into_par_iter().map(|j| {
         let mut v = Vec::new();
         for i in 0..nx {

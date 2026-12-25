@@ -2,7 +2,7 @@
 auto-shift ratios (src/car/physics/drivetrain.rs) to the stock cars.
 
 Input: tools/aifit_stock.tsv, written by
-    cargo run --release --example aifit -- <content.kspkg> > tools/aifit_stock.tsv
+    cargo run --release --example dev -- aifit <content.kspkg> > tools/aifit_stock.tsv
 Output: tools/aifit_fit.tsv (per car: the model inputs, the shipped hint, the
 chosen models' predictions and residuals) and tools/aifit_summary.txt (this
 script's printout: every candidate form with its residuals, the chosen

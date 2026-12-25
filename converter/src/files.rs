@@ -107,36 +107,6 @@ pub fn load_donor(src: &Path, donor_id: &str) -> Result<Files> {
     Ok(files)
 }
 
-/// Small random source (time + counter), enough for GUIDs and ids.
-pub struct Rng(u64);
-impl Default for Rng {
-    fn default() -> Self {
-        Rng::new()
-    }
-}
-impl Rng {
-    pub fn new() -> Rng {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
-        Rng(t ^ 0x9e3779b97f4a7c15 ^ (std::process::id() as u64) << 32)
-    }
-    /// A fixed seed (tests, reproducible runs).
-    pub fn seeded(s: u64) -> Rng {
-        Rng(s | 1)
-    }
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    pub fn guid(&mut self) -> String {
-        let (a, b) = (self.next(), self.next());
-        format!("{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}", a >> 32, (a >> 16) & 0xffff, a & 0xfff,
-            ((b >> 48) & 0x3fff) | 0x8000, b & 0xffff_ffff_ffff)
-    }
-}
-
 /// What the `<id>.json` sidecar of a car mod carries.
 pub struct ModMeta<'a> {
     pub id: &'a str,
@@ -194,12 +164,5 @@ mod tests {
         f.rollback();
         assert_eq!(f.get("a\\b.txt").unwrap(), b"1");
         assert!(f.get("c.txt").is_none());
-    }
-
-    #[test]
-    fn guid_shape() {
-        let g = Rng::seeded(7).guid();
-        assert_eq!(g.len(), 36);
-        assert_eq!(&g[14..15], "4");
     }
 }

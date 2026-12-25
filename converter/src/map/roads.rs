@@ -260,15 +260,6 @@ impl BuiltRoad {
         let own = self.def.nodes[..=i].iter().rev().find_map(|n| if left { n.left.as_ref() } else { n.right.as_ref() }).and_then(|v| v.as_str());
         Edge::of(own.unwrap_or(if left { &self.def.edge_left } else { &self.def.edge_right })).unwrap_or(Edge::Grass)
     }
-    /// The middle of a lane: metres left of the centre at a station.
-    /// `forward` lanes run with the road; lane 0 is next to the middle.
-    pub fn lane(&self, st: &Station, forward: bool, k: u32, right_hand: bool) -> f32 {
-        let (f, b) = (self.def.lanes.forward as f32, self.def.lanes.back as f32);
-        let w = 2.0 * st.half / (f + b).max(1.0);
-        // from the edge the forward lanes keep to
-        let x = if forward { f - 1.0 - k as f32 + 0.5 } else { f + k as f32 + 0.5 } * w;
-        if right_hand { x - st.half } else { st.half - x }
-    }
 }
 
 /// Nearest point on the segment a-b from above: (distance, share, metres
@@ -880,10 +871,6 @@ pub fn signed_len(d: f32, closed: bool, length: f32) -> f32 {
 }
 
 impl Roads {
-    pub fn road(&self, id: &str) -> Option<&BuiltRoad> {
-        self.roads.iter().find(|r| r.id == id)
-    }
-
     /// Is the through road's edge open (a mouth) at `s`?
     pub fn open(&self, road: usize, left: bool, s: f32) -> bool {
         self.joints.iter().filter(|j| j.through.map(|t| t.0) == Some(road)).any(|j| j.open.iter().any(|&(l, a, b)| {
@@ -1080,17 +1067,17 @@ impl<'a> Index<'a> {
         }
         out
     }
-
-    /// The paved surface at (x, z), the one nearest to height `y`.
-    pub fn paved(&self, x: f32, y: f32, z: f32) -> Option<Near> {
-        self.near(x, z).into_iter().filter(|n| n.out <= 0.0).min_by(|a, b| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::map::project::{Junction, Node};
+
+    /// The paved surface at (x, z), the one nearest to height `y`.
+    fn paved(ix: &Index, x: f32, y: f32, z: f32) -> Option<Near> {
+        ix.near(x, z).into_iter().filter(|n| n.out <= 0.0).min_by(|a, b| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
+    }
 
     fn road(id: &str, pts: &[[f32; 3]], width: f32) -> Road {
         Road { id: id.into(), nodes: pts.iter().map(|p| Node { pos: *p, width, ..Default::default() }).collect(), ..Default::default() }
@@ -1154,8 +1141,8 @@ mod tests {
         assert!(r.open(0, true, 100.0) && !r.open(0, false, 100.0) && !r.open(0, true, 50.0));
         // the mouth covers the ground between
         let ix = Index::new(&r, 20.0);
-        assert!(ix.paved(7.0, 0.0, 0.0).is_some());
-        assert!(ix.paved(7.0, 0.0, 12.0).is_none());
+        assert!(paved(&ix, 7.0, 0.0, 0.0).is_some());
+        assert!(paved(&ix, 7.0, 0.0, 12.0).is_none());
         // both corners look away from the mouth
         for c in &j.corners {
             assert!(c.iter().all(|(p, o)| ix.near(p[0] + o[0] * 0.5, p[2] + o[2] * 0.5).iter().all(|n| n.out > -0.05)), "{c:?}");
@@ -1199,8 +1186,8 @@ mod tests {
             assert!((near - 10.0).abs() < 0.8, "{near}");
         }
         let ix = Index::new(&r, 20.0);
-        assert!((ix.paved(3.0, 1.0, 3.0).unwrap().y - 1.0).abs() < 0.15);
-        assert!(ix.paved(9.0, 1.0, 9.0).is_none());
+        assert!((paved(&ix, 3.0, 1.0, 3.0).unwrap().y - 1.0).abs() < 0.15);
+        assert!(paved(&ix, 9.0, 1.0, 9.0).is_none());
         // the outline runs counter-clockwise from above (area > 0 in x-z
         // with z up the page and x to the left: left turns)
         let o = &j.outlines[0];
@@ -1219,14 +1206,10 @@ mod tests {
     }
 
     #[test]
-    fn lanes_keep_to_their_side() {
+    fn a_place_beside_the_road_reads_back() {
         let p = Project { roads: vec![road("a", &[[0.0, 0.0, 0.0], [0.0, 0.0, 100.0]], 8.0)], ..Default::default() };
         let r = build(&p);
         let a = &r.roads[0];
-        let st = a.at(50.0);
-        // right-hand traffic: forward on the right (-x), 2 m off the centre
-        assert!((a.lane(&st, true, 0, true) + 2.0).abs() < 1e-4 && (a.lane(&st, false, 0, true) - 2.0).abs() < 1e-4);
-        assert!((a.lane(&st, true, 0, false) - 2.0).abs() < 1e-4);
         let q = a.point(50.0, 2.0);
         assert!((q[0] - 2.0).abs() < 1e-3 && (q[2] - 50.0).abs() < 1e-3);
         let (s, u) = a.nearest([-3.0, 0.0, 20.0]);

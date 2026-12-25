@@ -80,10 +80,6 @@ fn material_metrics(b: &[u8], m: &mut Metrics, shaders: &mut BTreeMap<String, us
     add(m, "material.slots_used", used as f64);
 }
 
-fn entity_kind(e: &Msg) -> Option<String> {
-    e.fields.iter().find(|f| f.num == 3).and_then(|f| match &f.val { Val::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()), _ => None })
-}
-
 /// ISMesh instance count of one entity (f50.f105.f7.f2 = positions).
 fn ismesh_instances(e: &Msg) -> usize {
     e.sub(50).and_then(|x| x.sub(105)).and_then(|d| d.sub(7)).and_then(|t| t.bytes(2).map(|b| b.len() / 12)).unwrap_or(0)
@@ -107,7 +103,7 @@ struct VegAcc {
 fn scene_metrics(b: &[u8], m: &mut Metrics, track: &str, facts: &mut Facts, probe_xz: &mut Vec<[f32; 2]>, veg: &mut VegAcc) {
     let Ok(s) = Msg::parse(b) else { return add(m, "scene.unreadable", 1.0) };
     for e in s.subs(2) {
-        let k = entity_kind(&e).unwrap_or_else(|| "(none)".into());
+        let k = crate::validate::entity_kind(&e).unwrap_or_else(|| "(none)".into());
         add(m, &format!("entity.{k}"), 1.0);
         if k == "ISMesh" {
             let n = ismesh_instances(&e);

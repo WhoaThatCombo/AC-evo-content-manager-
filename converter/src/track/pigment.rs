@@ -435,7 +435,7 @@ pub fn corr_lag(img: &[f32], w: usize, h: usize, level: f64, max_lag: usize) -> 
                 a += (img[y * w + x] as f64 - mean) * (img[(y + dz) * w + x + dx] as f64 - mean);
             }
             a
-        }).sum();
+        }).collect::<Vec<f64>>().iter().sum();
         s / ((h - dz) * (w - dx)).max(1) as f64 / var
     };
     let first = |along_x: bool| -> f64 {

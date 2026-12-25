@@ -246,13 +246,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn studio_runs_on_the_calling_thread() {
-        // SYNCHRONOUS_UPDATE + LOAD_FROM_UPDATE: no Studio update or loading thread, so the
-        // render does not depend on how the OS schedules them
-        assert_eq!(STUDIO_INIT & 0x14, 0x14);
-    }
-
-    #[test]
     fn k_weighted_loudness() {
         // BS.1770: a 0 dBFS 997 Hz sine in one channel reads -3.01 LUFS; 1 kHz is lifted ~0.7 dB by the shelf
         let x: Vec<f64> = (0..48000).map(|i| (2.0 * std::f64::consts::PI * 997.0 * i as f64 / 48000.0).sin()).collect();

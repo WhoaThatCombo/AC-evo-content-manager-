@@ -25,6 +25,7 @@
 //!   (the game works out who goes first by itself), so a crossing's kind
 //!   only matters for `roundabout`, which gets a ring of its own.
 
+use crate::car::physics::align::{add, cross, dot, len, sub};
 use crate::io::pb::{Msg, Val};
 use crate::track::ids::Ids;
 use crate::track::scene::{transform, v3, Entity};
@@ -168,23 +169,8 @@ pub struct Output {
 
 // ---------------------------------------------------------------- vectors
 
-fn add(a: P, b: P) -> P {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-fn sub(a: P, b: P) -> P {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
 fn mul(a: P, k: f64) -> P {
     [a[0] * k, a[1] * k, a[2] * k]
-}
-fn dot(a: P, b: P) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: P, b: P) -> P {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-fn len(a: P) -> f64 {
-    dot(a, a).sqrt()
 }
 fn unit(a: P) -> P {
     let l = len(a);

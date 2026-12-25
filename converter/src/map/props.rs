@@ -9,7 +9,6 @@
 
 use anyhow::Result;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
 use super::gamethings;
@@ -18,7 +17,6 @@ use super::matout::Store;
 use super::meshout::{self, Buf, Flags, Level};
 use super::project::{Object, Project};
 use super::v::{self, Rng, V3};
-use crate::track::bakes::MeshRef;
 use crate::track::csplights;
 use crate::track::ground::Ground;
 use crate::track::scene::{euler_of, Entity, SceneBuilder};
@@ -358,7 +356,6 @@ pub struct Written {
     pub instances: usize,
     pub lamps: usize,
     pub shade: Shade,
-    pub refs: Vec<MeshRef>,
 }
 
 /// Write the shapes, their instances, what cars hit and the lamps.
@@ -367,7 +364,7 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
     let id = b.track.clone();
     let dir = store.out.join("static_mesh");
     std::fs::create_dir_all(dir.join("physics"))?;
-    let mut w = Written { meshes: 0, instances: puts.len(), lamps: 0, shade: Shade::default(), refs: Vec::new() };
+    let mut w = Written { meshes: 0, instances: puts.len(), lamps: 0, shade: Shade::default() };
     // ---- one mesh per shape
     let mut by: BTreeMap<&str, Vec<&Put>> = BTreeMap::new();
     for p in puts {
@@ -545,15 +542,6 @@ pub fn light(b: &mut SceneBuilder, name: &str, l: &csplights::Lamp, night_only: 
     e.rotation = l.dir.map(csplights::rotation_for).unwrap_or([0.0; 3]);
     e.bounds = Some(([l.pos[0] - l.range, l.pos[2] - l.range], [l.pos[0] + l.range, l.pos[2] + l.range]));
     b.add(Some(csplights::CONTAINER), e);
-}
-
-/// How many triangles things hold in all, for the report.
-pub fn count(puts: &[Put]) -> FxHashMap<&str, usize> {
-    let mut m: FxHashMap<&str, usize> = FxHashMap::default();
-    for p in puts {
-        *m.entry(&p.asset).or_default() += 1;
-    }
-    m
 }
 
 #[cfg(test)]

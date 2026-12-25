@@ -30,7 +30,7 @@ use crate::det::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::bvh::Bvh;
-use crate::io::pb::{self, Msg, Val};
+use crate::io::pb::{self, Msg};
 
 /// Tile edge for huge maps (ours).
 pub const TILE: f32 = 1024.0;
@@ -392,8 +392,4 @@ pub fn hash3(p: [f32; 3]) -> u64 {
 /// Uniform [0, 1) from a hash.
 pub fn unit_of(h: u64) -> f32 {
     ((h >> 40) as f32) / (1u64 << 24) as f32
-}
-
-pub fn put_f32s(m: &mut Msg, f: u32, v: &[f32]) {
-    m.set(f, Val::Bytes(pb::f32_bytes(v)));
 }

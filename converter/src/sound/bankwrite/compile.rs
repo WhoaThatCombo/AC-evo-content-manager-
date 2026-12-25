@@ -8,7 +8,7 @@ use super::effects::{self, g};
 use super::fsb;
 use super::prj::{Guid, Obj, Project};
 use super::strings;
-use super::w::{Code, W};
+use super::w::W;
 use super::Banks;
 
 /// A project feature the in-house writer does not handle (caller falls back to fmodstudiocl).
@@ -47,7 +47,6 @@ pub struct Ctx<'a> {
     /// bus id -> (input speaker mode, output speaker mode)
     pub fmt: HashMap<Guid, (u32, u32)>,
     pub n_events: u32,
-    pub bank: Guid,
     pub params_used: HashSet<Guid>,
     /// GameParameter -> automation curves driven by it (layout CTRO)
     pub layout_ctrls: HashMap<Guid, Vec<Guid>>,
@@ -84,7 +83,7 @@ pub fn build_with(p: &Project, vorbis: Option<f32>) -> Result<Banks> {
     }
     let name = bank.name().to_string();
     let mut cx = Ctx { p, items: BTreeMap::new(), maps: BTreeMap::new(), dyn_maps: BTreeMap::new(), strings: Vec::new(), fmt: HashMap::default(),
-        n_events: 0, bank: bank.id, params_used: HashSet::default(), layout_ctrls: HashMap::default(), event_ctrls: HashMap::default(), cur_event: None, cond_params: Vec::new(), timeline_ctrls: Vec::new() };
+        n_events: 0, params_used: HashSet::default(), layout_ctrls: HashMap::default(), event_ctrls: HashMap::default(), cur_event: None, cond_params: Vec::new(), timeline_ctrls: Vec::new() };
     cx.strings.push((format!("bank:/{name}"), bank.id));
     cx.strings.push((format!("bank:/{name}.strings"), bank.id.xor(&g(C_STRINGS))));
     let events: Vec<&Obj> = p.class("Event").into_iter().filter(|e| e.r("banks").contains(&bank.id)).collect();
@@ -283,8 +282,4 @@ impl<'a> Ctx<'a> {
         self.maps.insert(map, pts);
         Ok(Prop { index, a, b, map, curves, mods })
     }
-}
-
-pub fn code_write(w: &mut W, c: &Code) {
-    c.write(w);
 }

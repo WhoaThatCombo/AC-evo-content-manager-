@@ -209,7 +209,7 @@ fn inst_fmt(cx: &Ctx, o: &Obj) -> Result<u32> {
             let mut m = 2;
             for s in o.r("sounds") {
                 let f = inst_fmt(cx, cx.obj(s)?)?;
-                if rank(f) > rank(m) {
+                if super::compile_mixer::rank(f) > super::compile_mixer::rank(m) {
                     m = f;
                 }
             }
@@ -235,19 +235,6 @@ fn ch_mode(ch: i64) -> u32 {
     }
 }
 
-fn rank(m: u32) -> u32 {
-    match m {
-        2 => 1,
-        3 => 2,
-        4 => 4,
-        5 => 5,
-        6 => 6,
-        7 => 8,
-        8 => 12,
-        _ => 0,
-    }
-}
-
 struct Ev<'a> {
     o: &'a Obj,
     /// instrument id -> (track bus id)
@@ -266,9 +253,7 @@ pub fn events(cx: &mut Ctx, events: &[&Obj], samples: &mut Vec<(Guid, fsb::Sampl
     for af in audio {
         let a = cx.obj(&af)?;
         let path = a.p("assetPath").unwrap_or("");
-        let file = cx.p.dir.join("assets").join(path.replace('/', "\\"));
-        let bytes = std::fs::read(&file).map_err(|e| anyhow::anyhow!("audio {}: {e}", file.display()))?;
-        let wav = fsb::read_wav(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+        let wav = fsb::read_wav(&cx.p.asset(path)?).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
         let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         samples.push((af, fsb::Sample { name, rate: wav.rate, channels: wav.channels, pcm: wav.pcm, sync: wav.sync }));
     }
@@ -333,7 +318,7 @@ fn event(cx: &mut Ctx, e: &Obj, audio: &mut HashSet<Guid>) -> Result<()> {
         for (i, b) in &ev.inst_bus {
             let f = inst_fmt(cx, cx.obj(i)?)?;
             let e = m.entry(*b).or_insert(2u32);
-            if rank(f) > rank(*e) {
+            if super::compile_mixer::rank(f) > super::compile_mixer::rank(*e) {
                 *e = f;
             }
         }
@@ -358,7 +343,7 @@ fn event(cx: &mut Ctx, e: &Obj, audio: &mut HashSet<Guid>) -> Result<()> {
             for b in buses {
                 if b.r1("output") == Some(id) {
                     let f = bus_out(cx, b.id, buses, ifmt, depth + 1, ev);
-                    if rank(f) > rank(m) {
+                    if super::compile_mixer::rank(f) > super::compile_mixer::rank(m) {
                         m = f;
                     }
                 }

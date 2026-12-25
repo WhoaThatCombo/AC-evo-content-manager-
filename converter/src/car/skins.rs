@@ -232,19 +232,8 @@ fn pretty(f: &str) -> String {
 /// The content of every texture a material resolves to under a skin (the
 /// skin's file or the kn5's): many mods copy every texture into every skin,
 /// so a skin's own file does not mean a different look.
-fn signature(m: &crate::ac1::kn5::Material, skin: &Skin, tex: &Tex, cache: &mut crate::det::HashMap<String, u64>) -> Vec<u64> {
-    m.textures.iter().map(|(_, t)| {
-        let key = match crate::ac1::car::find_ci(&skin.dir, t) {
-            Some(p) => p.to_string_lossy().to_lowercase(),
-            None => format!("kn5:{}", t.to_lowercase()),
-        };
-        if let Some(h) = cache.get(&key) {
-            return *h;
-        }
-        let h = tex.source(t, Some(&skin.dir)).map(|(b, _)| materials::h64(&b)).unwrap_or(0);
-        cache.insert(key, h);
-        h
-    }).collect()
+fn signature(m: &crate::ac1::kn5::Material, skin: &Skin, tex: &Tex) -> Vec<u64> {
+    m.textures.iter().map(|(_, t)| tex.hash(t, Some(&skin.dir)).map_or(0, |h| h.0)).collect()
 }
 
 /// The kn5 nodes AC1 draws, with their world matrices: inactive subtrees
@@ -591,7 +580,6 @@ pub struct Section<'a> {
 
 pub struct Out {
     pub notes: Vec<String>,
-    pub liveries: usize,
 }
 
 /// Write the liveries. `sections`: what the body stage wrote, `rims`
@@ -633,7 +621,6 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
     let mut visuals: Vec<String> = Vec::new();
     let mut colours: Vec<String> = Vec::new();
     let n_liv = skins.len().max(1);
-    let mut sig_cache = crate::det::HashMap::default();
     for li in 0..n_liv {
         let i = li + 1;
         let skin = skins.get(li);
@@ -646,7 +633,7 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
             // a paint whose finish differs from the default livery's gets
             // its own material too (ks_audi_r8_plus: the matte skins)
             let differs = match (skin, default) {
-                (Some(sk), Some(d)) if li > 0 => signature(m, sk, tex, &mut sig_cache) != signature(m, d, tex, &mut sig_cache)
+                (Some(sk), Some(d)) if li > 0 => signature(m, sk, tex) != signature(m, d, tex)
                     || (s.kind == Kind::Paint && {
                         // the finish, not how it was decided
                         let (a, b) = (fin.of(Some(&sk.folder), s.material), fin.of(Some(&d.folder), s.material));
@@ -684,7 +671,7 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
             let mut map = Vec::new();
             for (path, mi, slot) in rims {
                 let m = &k.materials[*mi];
-                if signature(m, sk, tex, &mut sig_cache) == signature(m, d, tex, &mut sig_cache) {
+                if signature(m, sk, tex) == signature(m, d, tex) {
                     continue;
                 }
                 let mm = materials::build_rim(files, tex, t, m, Some((sk.folder.as_str(), sk.dir.clone())), *slot).encode();
@@ -996,7 +983,7 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
         files.put(&key, rows.iter().map(|(k, v)| format!("{k}={v}\r\n")).collect::<String>().into_bytes());
     }
     notes.push(format!("skins: {} liveries{}", n_liv, if paint_secs.is_empty() { " (no paint section: no single-colour variant)" } else { " + single colour" }));
-    Ok(Out { notes, liveries: visuals.len() })
+    Ok(Out { notes })
 }
 
 #[cfg(test)]
@@ -1033,22 +1020,15 @@ mod tests {
         out
     }
 
-    /// Each skin's finish of paint material `main` (None: `main_paint`).
-    fn decide(folder: &str, main: Option<&str>) -> Option<(Vec<(String, Decided)>, Vec<String>)> {
+    /// Each skin's finish of paint material `main`.
+    fn decide(folder: &str, main: &str) -> Option<(Vec<(String, Decided)>, Vec<String>)> {
         let car = Car::open(&fleet()?.join(folder)).ok()?;
         let mut k = car.kn5().ok()?;
         crate::car::csp::apply(&car.dir, &car.folder, &mut k);
         let paint = paint_of(&car, &k);
-        let main = match main {
-            Some(n) => k.materials.iter().position(|m| m.name.eq_ignore_ascii_case(n))?,
-            None => *paint.iter().max_by(|a, b| main_paint(&k, **a).partial_cmp(&main_paint(&k, **b)).unwrap())?,
-        };
+        let main = k.materials.iter().position(|m| m.name.eq_ignore_ascii_case(main))?;
         let tex = Tex::new(&k, "t");
         let f = Finishes::decide(&car, &k, &paint, &tex);
-        if std::env::var("ACECONV_FINISH_SURVEY").is_ok_and(|v| v != "1") {
-            let m = &k.materials[main];
-            println!("{folder}: main {} shine {:?}", m.name, ac1_shine(&tex, m, &surface_samples(&k, main), None));
-        }
         Some((car.skins.iter().map(|s| (s.clone(), f.of(Some(s), main))).collect(), f.notes))
     }
 
@@ -1115,7 +1095,7 @@ mod tests {
     /// section wins).
     #[test]
     fn csp_templates_per_skin_r8() {
-        let Some((d, _)) = decide("ks_audi_r8_plus", Some("EXT_Car_Paint")) else {
+        let Some((d, _)) = decide("ks_audi_r8_plus", "EXT_Car_Paint") else {
             assert!(fleet().is_none());
             return;
         };
@@ -1133,7 +1113,7 @@ mod tests {
     /// skin's own ext_config.ini picks ext_carpaint.
     #[test]
     fn csp_skin_configs_silvia() {
-        let Some((d, _)) = decide("aw_nissan_silvia_specr_sp_alt", Some("ext_carpaint")) else {
+        let Some((d, _)) = decide("aw_nissan_silvia_specr_sp_alt", "ext_carpaint") else {
             assert!(fleet().is_none());
             return;
         };
@@ -1143,42 +1123,5 @@ mod tests {
         }
         let of = |s: &str| d.iter().find(|x| x.0 == s).map(|x| x.1.finish).unwrap();
         assert_eq!(of("03_Sparkling_Silver_Metallic"), Finish::Pearl);
-    }
-
-    /// Every fleet car: where each livery's finish comes from, and how it
-    /// changes against the name-only rule (`ACECONV_FINISH_SURVEY=1`).
-    #[test]
-    fn fleet_survey() {
-        if std::env::var_os("ACECONV_FINISH_SURVEY").is_none() {
-            return;
-        }
-        let Some(dir) = fleet() else { return };
-        let only = std::env::var("ACECONV_FINISH_SURVEY").unwrap_or_default();
-        let mut cars: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|c| only == "1" || only.split(',').any(|o| o == c)).collect();
-        cars.sort();
-        let mut from: std::collections::BTreeMap<(&str, &str), usize> = Default::default();
-        let mut changed: std::collections::BTreeMap<(&str, &str), usize> = Default::default();
-        let mut cars_csp = 0;
-        for c in &cars {
-            let Some((d, _)) = decide(c, None) else { continue };
-            if d.iter().any(|x| x.1.from == "csp") {
-                cars_csp += 1;
-            }
-            for (s, x) in &d {
-                *from.entry((x.from, x.finish.as_str())).or_default() += 1;
-                let disp = list(&Car::open(&dir.join(c)).unwrap()).into_iter().find(|k| &k.folder == s).map(|k| k.display).unwrap_or_default();
-                let old = if is_metallic(s) || is_metallic(&disp) { "metallic" } else { "solid" };
-                if old != x.finish.as_str() {
-                    *changed.entry((old, x.finish.as_str())).or_default() += 1;
-                    if x.from == "ac1" || only != "1" {
-                        println!("{} {c} {s} {old} -> {}", x.from, x.finish.as_str());
-                    }
-                }
-            }
-        }
-        println!("cars with a csp finish: {cars_csp}");
-        println!("from: {from:?}");
-        println!("changed vs name-only: {changed:?}");
     }
 }

@@ -2,6 +2,8 @@
 
 use anyhow::{anyhow, Context, Result};
 use crate::det::HashMap;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::studioxml::parse as vp;
@@ -101,20 +103,49 @@ impl Obj {
     }
 }
 
+/// Where the project's WAV files are.
+enum Assets {
+    Dir(PathBuf),
+    Made(RefCell<BTreeMap<String, Vec<u8>>>),
+}
+
 pub struct Project {
-    pub dir: PathBuf,
+    assets: Assets,
     pub objs: HashMap<Guid, Obj>,
 }
 
 impl Project {
     pub fn load(dir: &Path) -> Result<Project> {
-        let mut objs = HashMap::default();
-        let meta = dir.join("metadata");
         let mut files = Vec::new();
-        walk(&meta, &mut files)?;
-        files.sort();
-        for f in files {
+        walk(&dir.join("metadata"), &mut files)?;
+        let files = files.into_iter().map(|f| {
             let text = std::fs::read_to_string(&f).with_context(|| format!("read {}", f.display()))?;
+            Ok((f, text))
+        }).collect::<Result<_>>()?;
+        Project::parse(files, Assets::Dir(dir.join("assets")))
+    }
+
+    /// A project as `mkfmod` makes it, without a way over the disk.
+    pub fn made(o: crate::sound::mkfmod::Out) -> Result<Project> {
+        let files = o.metadata.into_iter().map(|(k, v)| (PathBuf::from(k.replace('/', "\\")), v)).collect();
+        Project::parse(files, Assets::Made(RefCell::new(o.assets)))
+    }
+
+    /// The bytes of a WAV file (a made project's are handed over: once each).
+    pub fn asset(&self, path: &str) -> Result<Vec<u8>> {
+        match &self.assets {
+            Assets::Dir(d) => {
+                let f = d.join(path.replace('/', "\\"));
+                std::fs::read(&f).map_err(|e| anyhow!("audio {}: {e}", f.display()))
+            }
+            Assets::Made(m) => m.borrow_mut().remove(path).ok_or_else(|| anyhow!("audio {path}: not in the project")),
+        }
+    }
+
+    fn parse(mut files: Vec<(PathBuf, String)>, assets: Assets) -> Result<Project> {
+        let mut objs = HashMap::default();
+        files.sort();
+        for (f, text) in files {
             for o in vp(&text) {
                 let id = Guid::parse(&o.id).ok_or_else(|| anyhow!("bad id {} in {}", o.id, f.display()))?;
                 let rels = o.rels.iter().map(|(k, v)| (k.clone(), v.iter().filter_map(|s| Guid::parse(s)).collect())).collect();
@@ -122,7 +153,7 @@ impl Project {
                 objs.insert(id, Obj { id, class: o.class, props, rels, file: f.clone() });
             }
         }
-        Ok(Project { dir: dir.to_path_buf(), objs })
+        Ok(Project { assets, objs })
     }
     pub fn get(&self, g: &Guid) -> Option<&Obj> {
         self.objs.get(g)

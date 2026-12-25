@@ -9,11 +9,9 @@
 //!    copies stock tyres, discs, dirt and lights) is pointed at that pair:
 //!    every reference is rewritten to the stock path. Converted materials
 //!    already reference `content\cars\common_assets\...` textures, and stock
-//!    cars share them the same way, so `common` (the default) only adds
-//!    references of a kind the game already resolves for every converted
-//!    car. `all` also points at car-specific stock files (the Abarth 695 the
-//!    donor came from): same mechanism, but those paths are more likely to
-//!    change in a game update.
+//!    cars share them the same way: only those files are pointed at. The
+//!    car-specific ones (the Abarth 695 the donor came from) are more likely
+//!    to change in a game update.
 //! 2. **dedupe** - local textures with identical pixels and header (the
 //!    source-name field aside) collapse onto one copy.
 //! 3. **unreferenced** - a texture no file references by its full path goes,
@@ -32,45 +30,6 @@ use crate::det::HashMap;
 use std::path::Path;
 
 use crate::io::pb::{Msg, Val};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BaseRefs {
-    Off,
-    Common,
-    All,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Opts {
-    pub base_refs: BaseRefs,
-    pub dedupe: bool,
-    pub drop_unreferenced: bool,
-}
-
-impl Default for Opts {
-    fn default() -> Self {
-        Opts { base_refs: BaseRefs::Common, dedupe: true, drop_unreferenced: true }
-    }
-}
-
-impl Opts {
-    /// ACECONV_SLIM=0 turns every step off; ACECONV_BASE_REFS=off|common|all.
-    pub fn from_env() -> Opts {
-        let mut o = Opts::default();
-        if std::env::var("ACECONV_SLIM").as_deref() == Ok("0") {
-            return Opts { base_refs: BaseRefs::Off, dedupe: false, drop_unreferenced: false };
-        }
-        match std::env::var("ACECONV_BASE_REFS").as_deref() {
-            Ok("off") | Ok("0") => o.base_refs = BaseRefs::Off,
-            Ok("all") => o.base_refs = BaseRefs::All,
-            _ => {}
-        }
-        o
-    }
-    pub fn any(&self) -> bool {
-        self.base_refs != BaseRefs::Off || self.dedupe || self.drop_unreferenced
-    }
-}
 
 #[derive(Default, Debug)]
 pub struct Stats {
@@ -453,7 +412,7 @@ fn full(prefix: &str, k: &str) -> String {
 
 /// Slim `files` in place. `prefix` = what the map keys are relative to
 /// ("" for a car package, `content\tracks\<id>\` for a track folder).
-pub fn slim(files: &mut BTreeMap<String, Vec<u8>>, prefix: &str, base: Option<&Base>, o: &Opts) -> Result<Stats> {
+pub fn slim(files: &mut BTreeMap<String, Vec<u8>>, prefix: &str, base: Option<&Base>) -> Result<Stats> {
     let mut st = Stats::default();
     let mips_of = |files: &BTreeMap<String, Vec<u8>>, k: &str| files.get(&format!("{k}mips")).map(|m| m.len() as u64).unwrap_or(0);
     // repointed textures: their local copies go in step 3 whatever its setting
@@ -505,14 +464,10 @@ pub fn slim(files: &mut BTreeMap<String, Vec<u8>>, prefix: &str, base: Option<&B
     };
 
     // ---- 1. base refs
-    if let (Some(base), true) = (base, o.base_refs != BaseRefs::Off) {
+    if let Some(base) = base {
         let (_, who, _) = index(files);
         let allow = |p: &str| {
-            let l = p.to_ascii_lowercase();
-            match o.base_refs {
-                BaseRefs::Common => l.starts_with("content\\cars\\common_assets\\"),
-                _ => l.starts_with("content\\"),
-            }
+            p.to_ascii_lowercase().starts_with("content\\cars\\common_assets\\")
         };
         let texs: Vec<String> = files.keys().filter(|k| is_tex(k)).cloned().collect();
         for k in texs {
@@ -541,7 +496,7 @@ pub fn slim(files: &mut BTreeMap<String, Vec<u8>>, prefix: &str, base: Option<&B
 
     st.lines.push(format!("time: base refs {:.2} s", t0.elapsed().as_secs_f64()));
     // ---- 2. dedupe
-    if o.dedupe {
+    {
         let (_, who, _) = index(files);
         let mut groups: BTreeMap<([u8; 16], Vec<u8>), Vec<String>> = BTreeMap::new();
         for k in files.keys().filter(|k| is_tex(k)) {
@@ -577,9 +532,6 @@ pub fn slim(files: &mut BTreeMap<String, Vec<u8>>, prefix: &str, base: Option<&B
             if credited.contains(*k) {
                 return !all.contains(&lc);
             }
-            if !o.drop_unreferenced {
-                return false;
-            }
             if by_convention(&lc) || all.contains(&lc) {
                 return false;
             }
@@ -603,21 +555,18 @@ pub fn slim(files: &mut BTreeMap<String, Vec<u8>>, prefix: &str, base: Option<&B
 }
 
 /// `aceconv slim <in.kspkg | track dir> <out.kspkg | dir>`
-pub fn slim_path(src: &Path, dst: &Path, game: Option<&Path>, o: &Opts) -> Result<Stats> {
-    let base = match (o.base_refs, game) {
-        (BaseRefs::Off, _) | (_, None) => None,
-        (_, Some(g)) => Some(Base::open(g)?),
-    };
+pub fn slim_path(src: &Path, dst: &Path, game: Option<&Path>) -> Result<Stats> {
+    let base = game.map(Base::open).transpose()?;
     if src.is_dir() {
         let id = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let prefix = format!("content\\tracks\\{id}\\");
         let mut files = read_dir(src)?;
-        let st = slim(&mut files, &prefix, base.as_ref(), o)?;
+        let st = slim(&mut files, &prefix, base.as_ref())?;
         write_dir(dst, &files)?;
         Ok(st)
     } else {
         let mut files: BTreeMap<String, Vec<u8>> = crate::io::kspkg::read(src, "")?.into_iter().collect();
-        let st = slim(&mut files, "", base.as_ref(), o)?;
+        let st = slim(&mut files, "", base.as_ref())?;
         let mut list: Vec<(String, Vec<u8>)> = files.into_iter().collect();
         crate::io::kspkg::write(dst, &mut list)?;
         // the car's <id>.json goes along

@@ -228,9 +228,6 @@ fn v3_of(v: &Value) -> Option<V3> {
 }
 
 impl Object {
-    pub fn has(&self, k: &str) -> bool {
-        self.more.get(k).map_or(false, |v| !v.is_null())
-    }
     pub fn f(&self, k: &str) -> Option<f32> {
         self.more.get(k).and_then(|v| v.as_f64()).map(|x| x as f32).filter(|x| x.is_finite())
     }

@@ -44,17 +44,43 @@ impl Falloff {
         Falloff { mu0t, sens: (-kept.ln()).sqrt() / g, t_sens: 0.0, t_ref, ref_speed }
     }
 
-    /// Peak friction `d` with the patch sliding at `v_slip` m/s, the tread at
-    /// the falloff's reference temperature (as evoview runs it).
-    pub fn apply(&self, v_slip: f64, d: f64) -> f64 {
+    /// Peak friction `d` with the patch sliding (`left` of its speed), the
+    /// tread at the falloff's reference temperature (as evoview runs it).
+    pub(crate) fn apply(&self, left: Option<f64>, d: f64) -> f64 {
+        let Some(left) = left else { return d };
+        let keep = self.mu0t * d;
+        left * (d - keep) + keep
+    }
+
+    /// The share of the fading part left at `v_slip` m/s; None: it does not slide.
+    pub(crate) fn left(&self, v_slip: f64) -> Option<f64> {
         if v_slip <= 0.0 {
-            return d;
+            return None;
         }
         let x = (v_slip / (self.ref_speed.max(0.0) + 1e-4)).abs();
         let g = ((-x).exp() + x).ln();
-        let keep = self.mu0t * d;
-        (-(g * self.sens) * (g * self.sens)).exp() * (d - keep) + keep
+        Some((-(g * self.sens) * (g * self.sens)).exp())
     }
+}
+
+/// What `Sctm::force` takes from the slip alone: the same for every compound
+/// that differs only in what `tyrefit` fits.
+#[derive(Clone, Copy)]
+pub struct Slip {
+    sx: f64,
+    sy: f64,
+    s: f64,
+    left_y: Option<f64>,
+    left_x: Option<f64>,
+}
+
+/// What `Sctm::force` takes from the load alone.
+pub struct Load {
+    fz: f64,
+    dy: f64,
+    dx: f64,
+    ky: f64,
+    kx: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,33 +192,53 @@ impl Sctm {
         if fz <= 0.0 || (alpha == 0.0 && sr == 0.0) {
             return (0.0, 0.0);
         }
-        let mut dy = self.d_y(fz);
-        let mut dx = self.d_x(fz);
-        if sr < 0.0 {
-            dx *= 1.0 + self.brake_dx_mod;
-        }
+        let (l, p) = (self.load(fz), self.slip(alpha, sr, speed));
+        (self.fy(&l, &p), self.fx(&l, &p))
+    }
+
+    fn comb(&self, a: f64, b: f64) -> f64 {
+        let n = self.combined_exp;
+        if n <= 0.0 || n == 2.0 { (a * a + b * b).sqrt() } else { (a.abs().powf(n) + b.abs().powf(n)).powf(1.0 / n) }
+    }
+
+    pub fn slip(&self, alpha: f64, sr: f64, speed: f64) -> Slip {
         let v_slip = ((speed * alpha.sin()).powi(2) + (alpha.cos() * speed * sr).powi(2)).sqrt();
-        dy = self.falloff_y.apply(v_slip, dy);
-        dx = self.falloff_x.apply(v_slip, dx);
+        let sy = alpha.sin() / alpha.cos().abs().max(0.2);
+        Slip { sx: sr, sy, s: self.comb(sr, sy), left_y: self.falloff_y.left(v_slip), left_x: self.falloff_x.left(v_slip) }
+    }
+
+    pub fn load(&self, fz: f64) -> Load {
         let dl = (fz - self.fz0) / self.fz0;
         let ky = 1.0 / self.tan_peak(fz);
         let kx = if self.sr_peak > 0.0 { 1.0 / ((self.sr_peak * self.sr_gain) * dl + self.sr_peak) } else { self.cf_x_mult * ky };
-        let sy = alpha.sin() / alpha.cos().abs().max(0.2);
-        let sx = sr;
-        let n = self.combined_exp;
-        let comb = |a: f64, b: f64| if n <= 0.0 || n == 2.0 { (a * a + b * b).sqrt() } else { (a.abs().powf(n) + b.abs().powf(n)).powf(1.0 / n) };
-        let s = comb(sx, sy);
-        if s <= 0.0 {
-            return (0.0, 0.0);
+        Load { fz, dy: self.d_y(fz), dx: self.d_x(fz), ky, kx }
+    }
+
+    /// Fy of `force`.
+    pub fn fy(&self, l: &Load, p: &Slip) -> f64 {
+        if p.s <= 0.0 {
+            return 0.0;
         }
+        let f = || self.brush(self.falloff_y.apply(p.left_y, l.dy), l.ky, p.s, self.post_y);
         if !self.new_combined {
-            return (self.brush(dy, ky, s, self.post_y) * (sy / s) * fz, self.brush(dx, kx, s, self.post_x) * (sx / s) * fz);
+            return f() * (p.sy / p.s) * l.fz;
         }
-        let ys = comb(self.fy_shift_sr * sx, sy);
-        let xs = comb(sx, self.fx_shift_sa * sy);
-        let fy = if ys > 0.0 { (1.0 - (sx.abs() * self.fy_scale_sr).min(0.99)) * self.brush(dy, ky, s, self.post_y) * (sy / ys) * fz } else { 0.0 };
-        let fx = if xs > 0.0 { (1.0 - (sy.abs() * self.fx_scale_sa).min(0.99)) * self.brush(dx, kx, s, self.post_x) * (sx / xs) * fz } else { 0.0 };
-        (fy, fx)
+        let ys = self.comb(self.fy_shift_sr * p.sx, p.sy);
+        if ys > 0.0 { (1.0 - (p.sx.abs() * self.fy_scale_sr).min(0.99)) * f() * (p.sy / ys) * l.fz } else { 0.0 }
+    }
+
+    /// Fx of `force`.
+    pub fn fx(&self, l: &Load, p: &Slip) -> f64 {
+        if p.s <= 0.0 {
+            return 0.0;
+        }
+        let dx = if p.sx < 0.0 { l.dx * (1.0 + self.brake_dx_mod) } else { l.dx };
+        let f = || self.brush(self.falloff_x.apply(p.left_x, dx), l.kx, p.s, self.post_x);
+        if !self.new_combined {
+            return f() * (p.sx / p.s) * l.fz;
+        }
+        let xs = self.comb(p.sx, self.fx_shift_sa * p.sy);
+        if xs > 0.0 { (1.0 - (p.sy.abs() * self.fx_scale_sa).min(0.99)) * f() * (p.sx / xs) * l.fz } else { 0.0 }
     }
 }
 

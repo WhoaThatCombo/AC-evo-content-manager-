@@ -644,7 +644,6 @@ pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<V
         }
         (cs, ws)
     }).collect();
-    let (mut img, mut mask) = (Vec::with_capacity(n * n * 4), Vec::with_capacity(n * n * 4));
     // which patterns the square needs: grass and soil, and rock or tarmac
     let mut tot = [0f64; 4];
     for (_, w) in &rows {
@@ -656,18 +655,19 @@ pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<V
     }
     let third = if tot[3] > tot[2] { 3 } else { 2 };
     let mut mean = [0f64; 3];
-    for (c, w) in &rows {
-        for (c, w) in c.iter().zip(w) {
-            img.extend([srgb(c[0].clamp(0.0, 1.0)), srgb(c[1].clamp(0.0, 1.0)), srgb(c[2].clamp(0.0, 1.0)), 255]);
-            for k in 0..3 {
-                mean[k] += c[k] as f64;
-            }
-            // the one left out wears the soil's pattern
-            let q = [w[0], w[1] + if third == 3 { w[2] } else { w[3] }, w[third]];
-            let s: f32 = q.iter().sum::<f32>().max(1e-3);
-            mask.extend([(q[0] / s * 255.0) as u8, (q[1] / s * 255.0) as u8, (q[2] / s * 255.0) as u8, 255]);
+    for c in rows.iter().flat_map(|r| &r.0) {
+        for k in 0..3 {
+            mean[k] += c[k] as f64;
         }
     }
+    let img: Vec<u8> = rows.par_iter().flat_map_iter(|r| r.0.iter().flat_map(|c| [srgb(c[0].clamp(0.0, 1.0)), srgb(c[1].clamp(0.0, 1.0)), srgb(c[2].clamp(0.0, 1.0)), 255])).collect();
+    let mask: Vec<u8> = rows.par_iter().flat_map_iter(|r| r.1.iter().flat_map(|w| {
+        // the one left out wears the soil's pattern
+        let q = [w[0], w[1] + if third == 3 { w[2] } else { w[3] }, w[third]];
+        let s: f32 = q.iter().sum::<f32>().max(1e-3);
+        [(q[0] / s * 255.0) as u8, (q[1] / s * 255.0) as u8, (q[2] / s * 255.0) as u8, 255]
+    })).collect();
+    drop(rows);
     let mean = mean.map(|x| (x / (n * n) as f64) as f32);
     let stem = format!("ground_{}_{}", t.0, t.1);
     let img = Image { w: n as u32, h: n as u32, px: img };

@@ -142,10 +142,6 @@ impl LayoutDecl {
     }
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 fn double(v: f64) -> Val {
     Val::F64(v.to_le_bytes())
 }
@@ -322,7 +318,7 @@ pub fn json(id: &str, display: &str, source: &str, geo: &Geo, layouts: &[LayoutD
     let mut index_of: Vec<Vec<usize>> = vec![Vec::new(); layouts.len()];
     for (li, k) in order {
         index_of[li].push(rows.len());
-        rows.push(json!(hex(&per[li][k].1.encode())));
+        rows.push(json!(crate::share::hex(&per[li][k].1.encode())));
     }
     for (li, l) in layouts.iter().enumerate() {
         // (the game's own rows are not always "<layout> <mode>")
@@ -348,7 +344,7 @@ pub fn json(id: &str, display: &str, source: &str, geo: &Geo, layouts: &[LayoutD
         "track_id": id,
         "display_name": display,
         "aceconv_source": source,
-        "tracks_table_row": hex(&row.encode()),
+        "tracks_table_row": crate::share::hex(&row.encode()),
         "container_rows": rows,
         "layouts": lay,
         "geo": {

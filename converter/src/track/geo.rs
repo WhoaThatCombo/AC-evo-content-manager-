@@ -221,6 +221,7 @@ pub fn continent_word(c: &str) -> String {
 }
 
 /// Geography from the AC1 ui fields.
+#[cfg(test)]
 pub fn of(country_text: &str, geo: Option<(f64, f64)>) -> Geo {
     of_with(country_text, geo, None, None).0
 }

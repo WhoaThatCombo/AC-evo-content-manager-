@@ -60,7 +60,11 @@
 
 use anyhow::{anyhow, Result};
 use crate::det::{HashMap, HashSet};
+use rayon::prelude::*;
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::ac1::kn5::{Kn5, Material};
 use crate::files::Files;
@@ -531,6 +535,40 @@ pub struct Tex<'a> {
     pub upscaled: crate::car::upscale::Upscaled,
     /// UV units per metre of each kn5 material's surface (`uv_density`)
     density: Vec<f32>,
+    seen: RefCell<Seen>,
+}
+
+/// What `Tex::image` read last: every livery asks for the same few pictures
+/// again and again, and reading and decoding them was half of a conversion.
+#[derive(Default)]
+struct Seen {
+    /// a skin folder's file names, lower case
+    dirs: HashMap<PathBuf, HashSet<String>>,
+    /// content hash (`h64`) by where the bytes are
+    hash: HashMap<Place, u64>,
+    /// decoded pictures by content hash, the latest last
+    images: Vec<(u64, Arc<Image>)>,
+}
+
+/// Where a texture's bytes are: a skin's own file, or the kn5's n-th.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Place {
+    File(PathBuf),
+    Kn5(usize),
+}
+
+/// Bytes of decoded pictures `Seen` keeps.
+const SEEN_BYTES: usize = 160 << 20;
+
+/// `f` on every texel.
+fn map_px(img: &Image, f: impl Fn([u8; 4]) -> [u8; 4] + Sync) -> Image {
+    let mut px = vec![0u8; img.px.len()];
+    px.par_chunks_mut(1 << 16).zip(img.px.par_chunks(1 << 16)).for_each(|(o, s)| {
+        for (o, s) in o.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            o.copy_from_slice(&f([s[0], s[1], s[2], s[3]]));
+        }
+    });
+    Image { w: img.w, h: img.h, px }
 }
 
 /// UV units per metre each kn5 material is mapped at (the root of its
@@ -786,7 +824,7 @@ impl<'a> Tex<'a> {
         Tex {
             k, by_name, base: format!("content\\cars\\{id}"), done: HashMap::default(), used_names: HashSet::default(), means: HashMap::default(), means_under: HashMap::default(), cover: HashMap::default(),
             max_color: lim.min(4096), max_other: lim.min(2048), default_skin: None, count: 0, bytes: 0, notes: Vec::new(),
-            upscaled: Default::default(), density: uv_density(k),
+            upscaled: Default::default(), density: uv_density(k), seen: Default::default(),
         }
     }
 
@@ -852,30 +890,89 @@ impl<'a> Tex<'a> {
         Some([(s[0] / n) as f32, (s[1] / n) as f32, (s[2] / n) as f32, (s[3] / n) as f32])
     }
 
+    /// `find_ci` in a skin folder, which is listed once.
+    fn skin_file(&self, dir: &Path, name: &str) -> Option<PathBuf> {
+        // (a name the listing cannot answer for: a path, or one Windows
+        // compares by more than ASCII)
+        if !name.is_ascii() || name.contains(['/', '\\', ':', '~']) || name.ends_with(['.', ' ']) {
+            return crate::ac1::car::find_ci(dir, name);
+        }
+        let mut seen = self.seen.borrow_mut();
+        if !seen.dirs.contains_key(dir) {
+            let l = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect();
+            seen.dirs.insert(dir.to_path_buf(), l);
+        }
+        seen.dirs[dir].contains(&name.to_ascii_lowercase()).then(|| dir.join(name))
+    }
+
     /// The source bytes of a texture: the skin's own file when the skin
     /// replaces it, else the kn5's embedded one.
-    pub fn source(&self, name: &str, skin: Option<&Path>) -> Option<(Vec<u8>, bool)> {
-        if name.is_empty() || name.eq_ignore_ascii_case("null.dds") {
-            return None;
-        }
-        if let Some(dir) = skin {
-            if let Some(p) = crate::ac1::car::find_ci(dir, name) {
-                if let Ok(b) = std::fs::read(&p) {
-                    return Some((b, true));
-                }
+    fn read(&self, name: &str, skin: Option<&Path>) -> Option<(Cow<'a, [u8]>, Place)> {
+        if let Some(p) = skin.and_then(|d| self.skin_file(d, name)) {
+            if let Ok(b) = std::fs::read(&p) {
+                return Some((b.into(), Place::File(p)));
             }
         }
         let i = *self.by_name.get(&name.to_lowercase())?;
-        Some((self.k.textures[i].data.to_vec(), false))
+        Some((self.k.textures[i].data.into(), Place::Kn5(i)))
     }
 
-    pub fn image(&self, name: &str, skin: Option<&Path>) -> Option<(Image, bool, u64)> {
-        let (b, from_skin) = self.source(name, skin)?;
-        let h = h64(&b);
-        match texture::decode_any(&b) {
-            Ok(img) if img.w > 0 && img.h > 0 => Some((img, from_skin, h)),
-            _ => None,
+    /// The bytes and whether they are the skin's own.
+    pub fn source(&self, name: &str, skin: Option<&Path>) -> Option<(Cow<'a, [u8]>, bool)> {
+        if name.is_empty() || name.eq_ignore_ascii_case("null.dds") {
+            return None;
         }
+        self.read(name, skin).map(|(b, p)| (b, matches!(p, Place::File(_))))
+    }
+
+    /// The content hash of a texture, whether it is the skin's own, and its
+    /// bytes when they had to be read for it.
+    pub fn hash(&self, name: &str, skin: Option<&Path>) -> Option<(u64, bool, Option<Cow<'a, [u8]>>)> {
+        if name.is_empty() || name.eq_ignore_ascii_case("null.dds") {
+            return None;
+        }
+        let p = match skin.and_then(|d| self.skin_file(d, name)) {
+            Some(p) => Place::File(p),
+            None => Place::Kn5(*self.by_name.get(&name.to_lowercase())?),
+        };
+        if let Some(h) = self.seen.borrow().hash.get(&p) {
+            return Some((*h, matches!(p, Place::File(_)), None));
+        }
+        let (b, p) = self.read(name, skin)?;
+        let h = h64(&b);
+        let own = matches!(p, Place::File(_));
+        self.seen.borrow_mut().hash.insert(p, h);
+        Some((h, own, Some(b)))
+    }
+
+    /// Let the pictures read go: the last texture is written.
+    pub fn forget(&mut self) {
+        self.seen = Default::default();
+    }
+
+    pub fn image(&self, name: &str, skin: Option<&Path>) -> Option<(Arc<Image>, bool, u64)> {
+        let (h, from_skin, bytes) = self.hash(name, skin)?;
+        {
+            let mut seen = self.seen.borrow_mut();
+            if let Some(i) = seen.images.iter().position(|x| x.0 == h) {
+                let x = seen.images.remove(i);
+                let img = x.1.clone();
+                seen.images.push(x);
+                return Some((img, from_skin, h));
+            }
+        }
+        let b = match bytes {
+            Some(b) => b,
+            None => self.source(name, skin)?.0,
+        };
+        let img = Arc::new(texture::decode_any(&b).ok().filter(|i| i.w > 0 && i.h > 0)?);
+        let mut seen = self.seen.borrow_mut();
+        seen.images.push((h, img.clone()));
+        let mut n: usize = seen.images.iter().map(|x| x.1.px.len()).sum();
+        while n > SEEN_BYTES {
+            n -= seen.images.remove(0).1.px.len();
+        }
+        Some((img, from_skin, h))
     }
 
     /// The longest side for a new texture (ours): the caps above; a
@@ -950,7 +1047,7 @@ impl<'a> Tex<'a> {
     /// (0 = one constant texel) stays baked, and so does a flat detail on
     /// paint. Returns (image, hash, multiplier, textured: colour variance >
     /// 0.0002; else a flat colour).
-    pub fn tiled_detail(&self, m: &Material, skin: Option<&Path>, paint: bool) -> Option<(Image, u64, f32, bool)> {
+    pub fn tiled_detail(&self, m: &Material, skin: Option<&Path>, paint: bool) -> Option<(Arc<Image>, u64, f32, bool)> {
         let name = m.texture("txDetail").filter(|_| uses_detail(m))?;
         let mult = prop(m, "detailUVMultiplier").unwrap_or(1.0).abs();
         if mult < 1.0 {
@@ -983,7 +1080,7 @@ impl<'a> Tex<'a> {
     pub fn albedo(&mut self, files: &mut Files, m: &Material, skin: Option<(&str, &Path)>, paint: bool, gain: f32) -> Option<(String, [f32; 3])> {
         let gain = snap_gain(gain);
         let dname = m.texture("txDiffuse").unwrap_or("").to_string();
-        let (img, from_skin, h) = self.image(&dname, skin.map(|s| s.1))?;
+        let (h, from_skin, _) = self.hash(&dname, skin.map(|s| s.1))?;
         let detail_name = m.texture("txDetail").filter(|_| uses_detail(m)).unwrap_or("").to_string();
         let layered = self.tiled_detail(m, skin.map(|s| s.1), paint);
         let det = self.image(&detail_name, skin.map(|s| s.1));
@@ -1015,8 +1112,9 @@ impl<'a> Tex<'a> {
             let c = shown(self, &p);
             return Some((p, c));
         }
-        let img = self.upscaled.get(h).unwrap_or(img);
-        let img = texture::resize_to(&img, self.cap(true, skin.map(|s| s.0)), true);
+        let (img, _, _) = self.image(&dname, skin.map(|s| s.1))?;
+        let img = self.upscaled.get(h).map(Arc::new).unwrap_or(img);
+        let img = texture::fit(&img, self.cap(true, skin.map(|s| s.0)), true);
         let det_img = if layered.is_some() { None } else { det.map(|d| d.0) };
         let (dmean, tiled) = match &det_img {
             Some(d) => {
@@ -1034,36 +1132,58 @@ impl<'a> Tex<'a> {
         // the means count only the texels a mesh shows
         let cover = self.coverage(&dname).cloned();
         let mut n = 0f64;
-        for y in 0..hh {
-            for x in 0..w {
-                let i = ((y * w + x) * 4) as usize;
-                let wgt = cover.as_ref().map_or(1.0, |g| {
-                    let (cx, cy) = ((x as usize * COVER) / w as usize, (y as usize * COVER) / hh as usize);
-                    if g[cy * COVER + cx] { 1.0f32 } else { 0.0 }
-                });
-                n += wgt as f64;
-                let c = &img.px[i..i + 4];
-                let a = if has_detail { c[3] as f32 / 255.0 } else { 1.0 };
-                let d = if tiled {
-                    let dd = det_img.as_ref().unwrap();
-                    let dx = ((x as f32 / w as f32 * mult * dd.w as f32) as u32) % dd.w;
-                    let dy = ((y as f32 / hh as f32 * mult * dd.h as f32) as u32) % dd.h;
-                    let j = ((dy * dd.w + dx) * 4) as usize;
-                    [lut[dd.px[j] as usize], lut[dd.px[j + 1] as usize], lut[dd.px[j + 2] as usize]]
-                } else {
-                    dmean
-                };
-                for k in 0..3 {
-                    let mut v = lut[c[k] as usize] * (d[k] + (1.0 - d[k]) * a);
-                    if paint {
-                        v = paint_tone(v);
+        // a texel's colour as shown (linear, sRGB byte), and one channel of it
+        // for every value under every alpha when the detail is one colour
+        let shade = |c: u8, d: f32, a: f32| {
+            let mut v = lut[c as usize] * (d + (1.0 - d) * a);
+            if paint {
+                v = paint_tone(v);
+            }
+            v *= gain;
+            (v, (lin_srgb(v) * 255.0 + 0.5).clamp(0.0, 255.0) as u8)
+        };
+        let alpha = |a: u8| if has_detail { a as f32 / 255.0 } else { 1.0 };
+        let table: Vec<[Vec<(f32, u8)>; 3]> = if tiled || img.px.len() < 1 << 20 { Vec::new() } else {
+            let mut used = [false; 256];
+            img.px.chunks_exact(4).for_each(|c| used[if has_detail { c[3] } else { 0 } as usize] = true);
+            (0..256).into_par_iter().map(|a| [0, 1, 2].map(|k| if used[a] { (0..=255).map(|c| shade(c, dmean[k], alpha(a as u8))).collect() } else { Vec::new() })).collect()
+        };
+        // rows in parallel; the sums one texel after the other, their last bits
+        // depend on the order
+        const BAND: usize = 64;
+        let (wu, hu) = (w as usize, hh as usize);
+        let mut lit = vec![[0f32; 3]; wu * BAND.min(hu)];
+        for y0 in (0..hu).step_by(BAND) {
+            let rows = BAND.min(hu - y0);
+            let at = y0 * wu * 4..(y0 + rows) * wu * 4;
+            px[at.clone()].par_chunks_mut(wu * 4).zip(lit.par_chunks_mut(wu)).zip(img.px[at.clone()].par_chunks(wu * 4)).enumerate().for_each(|(r, ((out, lit), row))| {
+                let y = (y0 + r) as u32;
+                for (x, ((o, l), c)) in out.chunks_exact_mut(4).zip(lit).zip(row.chunks_exact(4)).enumerate() {
+                    let d = if tiled {
+                        let dd = det_img.as_ref().unwrap();
+                        let dx = ((x as f32 / w as f32 * mult * dd.w as f32) as u32) % dd.w;
+                        let dy = ((y as f32 / hh as f32 * mult * dd.h as f32) as u32) % dd.h;
+                        let j = ((dy * dd.w + dx) * 4) as usize;
+                        [lut[dd.px[j] as usize], lut[dd.px[j + 1] as usize], lut[dd.px[j + 2] as usize]]
+                    } else {
+                        dmean
+                    };
+                    let t = table.get(if has_detail { c[3] } else { 0 } as usize);
+                    for k in 0..3 {
+                        (l[k], o[k]) = t.map_or_else(|| shade(c[k], d[k], alpha(c[3])), |t| t[k][c[k] as usize]);
                     }
-                    v *= gain;
-                    sum[k] += (v * wgt) as f64;
-                    under[k] += (v * (1.0 - a) * wgt) as f64;
-                    px[i + k] = (lin_srgb(v) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                    o[3] = if has_detail { 255 } else { c[3] };
                 }
-                px[i + 3] = if has_detail { 255 } else { c[3] };
+            });
+            for (i, (l, c)) in lit.iter().zip(img.px[at].chunks_exact(4)).enumerate() {
+                let (x, y) = (i % wu, y0 + i / wu);
+                let wgt = cover.as_ref().map_or(1.0, |g| if g[y * COVER / hu * COVER + x * COVER / wu] { 1.0f32 } else { 0.0 });
+                n += wgt as f64;
+                let a = alpha(c[3]);
+                for k in 0..3 {
+                    sum[k] += (l[k] * wgt) as f64;
+                    under[k] += (l[k] * (1.0 - a) * wgt) as f64;
+                }
             }
         }
         let n = n.max(1.0);
@@ -1092,11 +1212,12 @@ impl<'a> Tex<'a> {
     /// The EVO path of texture `name` in `role` (None: missing, flat or black
     /// where that means "no map"). `skin`: the skin folder that may replace it.
     pub fn get(&mut self, files: &mut Files, name: &str, role: Role, skin: Option<(&str, &Path)>) -> Option<String> {
-        let (img, from_skin, h) = self.image(name, skin.map(|s| s.1))?;
+        let (h, from_skin, _) = self.hash(name, skin.map(|s| s.1))?;
         let key = (h, role);
         if let Some(p) = self.done.get(&key) {
             return p.clone();
         }
+        let (img, _, _) = self.image(name, skin.map(|s| s.1))?;
         let dir = match (from_skin, skin) {
             (true, Some((sname, _))) => format!("{}\\skins\\{}", self.base, slug(sname)),
             _ => format!("{}\\texture", self.base),
@@ -1105,8 +1226,8 @@ impl<'a> Tex<'a> {
         let src = ac1_name(name, from_skin, skin.map(|s| s.0));
         let out = match role {
             Role::Color => {
-                let img = self.upscaled.get(h).unwrap_or(img);
-                let img = texture::resize_to(&img, self.cap(true, skin.map(|s| s.0)), true);
+                let img = self.upscaled.get(h).map(Arc::new).unwrap_or(img);
+                let img = texture::fit(&img, self.cap(true, skin.map(|s| s.0)), true);
                 let p = self.unique_path(files, &dir, &stem);
                 let fmt = colour_format(&img, false);
                 self.put(files, &p, &img, fmt, true, &src);
@@ -1116,29 +1237,27 @@ impl<'a> Tex<'a> {
                 if is_flat_normal(&img) {
                     None
                 } else {
-                    let img = self.upscaled.get_as(h, crate::car::upscale::Slot::Normal).unwrap_or(img);
-                    let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
+                    let img = self.upscaled.get_as(h, crate::car::upscale::Slot::Normal).map(Arc::new).unwrap_or(img);
+                    let img = texture::fit(&img, self.cap(false, skin.map(|s| s.0)), false);
                     let p = self.unique_path(files, &dir, &format!("{stem}_nm"));
                     self.put(files, &p, &img, Fmt::Bc6h, false, &src);
                     Some(p)
                 }
             }
             Role::Alpha => {
-                let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
-                let px: Vec<u8> = img.px.chunks_exact(4).flat_map(|c| [c[3], c[3], c[3], 255]).collect();
-                let a = Image { w: img.w, h: img.h, px };
+                let img = texture::fit(&img, self.cap(false, skin.map(|s| s.0)), false);
+                let a = map_px(&img, |c| [c[3], c[3], c[3], 255]);
                 let p = self.unique_path(files, &dir, &format!("{stem}_at"));
                 self.put(files, &p, &a, Fmt::Bc4, false, &src);
                 Some(p)
             }
             Role::Mask => {
-                let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
+                let img = texture::fit(&img, self.cap(false, skin.map(|s| s.0)), false);
                 let peak = img.px.chunks_exact(4).map(|c| c[0].max(c[1]).max(c[2])).max().unwrap_or(0).max(1) as f32;
-                let px: Vec<u8> = img.px.chunks_exact(4).flat_map(|c| {
+                let a = map_px(&img, |c| {
                     let v = (c[0].max(c[1]).max(c[2]) as f32 * 255.0 / peak).round().min(255.0) as u8;
                     [v, v, v, 255]
-                }).collect();
-                let a = Image { w: img.w, h: img.h, px };
+                });
                 let p = self.unique_path(files, &dir, &format!("{stem}_mask"));
                 self.put(files, &p, &a, Fmt::Bc4, false, &src);
                 Some(p)
@@ -1147,17 +1266,9 @@ impl<'a> Tex<'a> {
                 // the AC1 detail colours as they multiply the base (linear);
                 // paint: its share of the paint tone curve, d^0.75 (0.85 is
                 // already in the base: tone(b d) = tone(b) x d^0.75)
-                let img = texture::resize_to(&img, self.cap(true, skin.map(|s| s.0)), true);
-                let img = if paint {
-                    let px = img.px.chunks_exact(4).flat_map(|c| {
-                        let f = |v: u8| (lin_srgb(srgb_lin(v as f32 / 255.0).powf(0.75)) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-                        [f(c[0]), f(c[1]), f(c[2]), 255]
-                    }).collect();
-                    Image { w: img.w, h: img.h, px }
-                } else {
-                    let px = img.px.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-                    Image { w: img.w, h: img.h, px }
-                };
+                let img = texture::fit(&img, self.cap(true, skin.map(|s| s.0)), true);
+                let f: Vec<u8> = (0..=255u8).map(|v| if paint { (lin_srgb(srgb_lin(v as f32 / 255.0).powf(0.75)) * 255.0 + 0.5).clamp(0.0, 255.0) as u8 } else { v }).collect();
+                let img = map_px(&img, |c| [f[c[0] as usize], f[c[1] as usize], f[c[2] as usize], 255]);
                 let p = self.unique_path(files, &dir, &format!("{stem}_detail"));
                 self.put(files, &p, &img, Fmt::Bc1D, true, &src);
                 Some(p)
@@ -1166,17 +1277,15 @@ impl<'a> Tex<'a> {
                 // where the detail shows (1 - diffuse alpha), linear, in every
                 // channel: the detail layer reads its own, the template's
                 // other layers are off
-                let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
-                let px: Vec<u8> = img.px.chunks_exact(4).flat_map(|c| [255 - c[3], 255 - c[3], 255 - c[3], 255]).collect();
-                let a = Image { w: img.w, h: img.h, px };
+                let img = texture::fit(&img, self.cap(false, skin.map(|s| s.0)), false);
+                let a = map_px(&img, |c| [255 - c[3], 255 - c[3], 255 - c[3], 255]);
                 let p = self.unique_path(files, &dir, &format!("{stem}_splat"));
                 self.put(files, &p, &a, Fmt::Bc1, false, &src);
                 Some(p)
             }
             Role::Wear(w) => {
-                let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
-                let px: Vec<u8> = img.px.chunks_exact(4).flat_map(|c| wear_px(w, [c[0], c[1], c[2], c[3]])).collect();
-                let a = Image { w: img.w, h: img.h, px };
+                let img = texture::fit(&img, self.cap(false, skin.map(|s| s.0)), false);
+                let a = map_px(&img, |c| wear_px(w, c));
                 let (suffix, fmt) = match w {
                     Wear::Dirt => ("dirt", Fmt::Bc1),
                     Wear::Damage => ("damage", Fmt::Bc1),
@@ -1189,15 +1298,14 @@ impl<'a> Tex<'a> {
             }
             Role::Rough(e, s) => {
                 let (exp, spec) = (e as f32 / 1000.0, s as f32 / 1000.0);
-                let img = self.upscaled.get_as(h, crate::car::upscale::Slot::Mask).unwrap_or(img);
-                let img = texture::resize_to(&img, self.cap(false, skin.map(|s| s.0)), false);
+                let img = self.upscaled.get_as(h, crate::car::upscale::Slot::Mask).map(Arc::new).unwrap_or(img);
+                let img = texture::fit(&img, self.cap(false, skin.map(|s| s.0)), false);
                 // R = specular mask, G = glossiness (exponent multiplier)
-                let px: Vec<u8> = img.px.chunks_exact(4).flat_map(|c| {
+                let rimg = map_px(&img, |c| {
                     let r = roughness((exp * (c[1] as f32 / 255.0)).max(1.0), spec * (c[0] as f32 / 255.0));
                     let v = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
                     [v, v, v, 255]
-                }).collect();
-                let rimg = Image { w: img.w, h: img.h, px };
+                });
                 let p = self.unique_path(files, &dir, &format!("{stem}_r"));
                 self.put(files, &p, &rimg, Fmt::Bc4, false, &src);
                 Some(p)
@@ -1253,12 +1361,7 @@ impl<'a> Tex<'a> {
 /// only, which recolours Red); Green carries the stock micro detail
 /// (`finish_layers`).
 pub fn apply_detail(s: &mut Msg, d: &DetailLayer) {
-    // ACECONV_DETAIL_LAYER=Red: a dev switch for previews in viewers that
-    // draw only the Red layer's map (Red is the primary paint channel; do
-    // not ship it)
-    let l = std::env::var("ACECONV_DETAIL_LAYER").ok().filter(|v| v == "Red" || v == "Green").unwrap_or_else(|| "Blue".into());
-    let l = l.as_str();
-    let k = |n: &str| format!("{l}{n}");
+    let k = |n: &str| format!("Blue{n}");
     setp(s, &k("_Enable"), &[1.0]);
     // colour multiplies; every other attribute has neither flag, which
     // leaves it as the base has it (stock liveries rely on that: a layer
@@ -1290,11 +1393,10 @@ pub fn apply_detail(s: &mut Msg, d: &DetailLayer) {
         }
         None => setp(s, &k("_HasNormalMap"), &[0.0]),
     }
-    let w = match l { "Red" => [1.0, 0.0, 0.0, 0.0], "Green" => [0.0, 1.0, 0.0, 0.0], _ => [0.0, 0.0, 1.0, 0.0] };
     match &d.splat {
         None => {
             setp(s, "Splatmap_UseConstant", &[1.0]);
-            setp(s, "Splatmap_Constant", &w);
+            setp(s, "Splatmap_Constant", &[0.0, 0.0, 1.0, 0.0]);
         }
         Some(p) => {
             set_slot(s, "SpatMap", p);
@@ -1519,6 +1621,7 @@ pub fn uv_fit(s: Surface, density: f32) -> f32 {
 }
 
 /// Every game texture `recipe` references (for tests and the docs).
+#[cfg(test)]
 pub fn recipe_textures() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = Vec::new();
     for s in Surface::ALL {

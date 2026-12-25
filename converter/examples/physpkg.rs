@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let content = aceconv::io::gamedir::evo_content();
-    let (donor, _) = aceconv::batch::donor_paths()?;
+    let (donor, _) = aceconv::donor::paths()?;
     let pd = aceconv::car::physics_donor(&donor)?;
     let out = Path::new(&a[1]);
     std::fs::create_dir_all(out)?;

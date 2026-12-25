@@ -112,7 +112,7 @@ pub struct Manifest {
     pub codec: String,
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -318,10 +318,6 @@ impl Codec {
     /// what the manifest records
     pub fn family(&self) -> &'static str {
         match self { Codec::Xz(_) => "xz", Codec::Zstd(_) => "zstd" }
-    }
-
-    pub fn compress(&self, data: &[u8]) -> Result<Vec<u8>> {
-        self.compress_group(data, "")
     }
 
     /// `group`: [`group_of`] the files in it.
@@ -979,7 +975,7 @@ mod tests {
         let z = xz_at(&big, 1).unwrap();
         assert_eq!(unxz(&z, 1 << 20).unwrap().len(), 1 << 20);
         assert!(unxz(&z, 1000).is_err());
-        let zs = Codec::Zstd(1).compress(&big).unwrap();
+        let zs = Codec::Zstd(1).compress_group(&big, "").unwrap();
         assert!(decompress("zstd", &zs, 1000).is_err());
     }
 

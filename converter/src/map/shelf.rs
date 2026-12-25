@@ -28,9 +28,17 @@ fn dir(also: u64) -> Option<PathBuf> {
     static ROOT: OnceLock<Option<(PathBuf, u64)>> = OnceLock::new();
     let (root, exe) = ROOT.get_or_init(|| {
         let set = std::env::var_os("ACECONV_MAP_SHELF");
-        if set.as_deref().map_or(false, |v| v == "0") || cfg!(test) {
+        if set.as_deref().map_or(false, |v| v == "0") {
             return None;
         }
+        // (the tests have one of their own, empty at the start of each run)
+        let set = if cfg!(test) {
+            let d = std::env::temp_dir().join("aceconv_test_shelf");
+            let _ = std::fs::remove_dir_all(&d);
+            Some(d.into_os_string())
+        } else {
+            set
+        };
         let root = set.map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("aceconv").join("map")))?;
         let exe = stamp(&std::env::current_exe().ok()?) ^ FORM;
         // old versions' things

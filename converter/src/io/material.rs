@@ -14,7 +14,8 @@ fn named(m: &Msg, field: u32, name: &str) -> Option<usize> {
     m.fields.iter().position(|f| {
         f.num == field
             && match &f.val {
-                Val::Bytes(b) => Msg::parse(b).ok().and_then(|s| s.str(1)).as_deref() == Some(name),
+                // (a material has hundreds: only one that holds the name is read)
+                Val::Bytes(b) => memchr::memmem::find(b, name.as_bytes()).is_some() && Msg::parse(b).ok().and_then(|s| s.str(1)).as_deref() == Some(name),
                 Val::Msg(s) => s.str(1).as_deref() == Some(name),
                 _ => false,
             }

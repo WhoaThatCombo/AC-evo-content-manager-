@@ -152,21 +152,6 @@ fn game_dir_of(content: &Path) -> Option<PathBuf> {
     if content.is_dir() { Some(content.to_path_buf()) } else { content.parent().map(Path::to_path_buf) }
 }
 
-/// Debug: each named event's parameters (name, range, initial, seek speed).
-pub fn event_params(car_dir: &Path) -> Result<Vec<String>> {
-    let s = open_source(car_dir)?;
-    let mut out = Vec::new();
-    for (path, g) in &s.paths {
-        let Some(e) = s.ac1.bank.events.get(g) else { continue };
-        let ps: Vec<String> = s.ac1.bank.params.values().filter(|p| e.pinst.iter().any(|i| i.xor(g) == p.id || *i == p.id)).map(|p| {
-            let sk = s.ac1.seek.get(&p.id).map(|sk| format!(" seek {:?}", sk.data.chunks_exact(4).map(|b| (u32::from_le_bytes(b.try_into().unwrap()), f32::from_le_bytes(b.try_into().unwrap()))).collect::<Vec<_>>())).unwrap_or_default();
-            format!("{} {}..{} init {} flags {} type {}{sk}", p.name, p.min, p.max, p.init, p.flags, p.ptype)
-        }).collect();
-        out.push(format!("{path}: {}", ps.join(" | ")));
-    }
-    Ok(out)
-}
-
 /// Debug: every named event of the AC1 bank, decompiled unchanged into a Studio project.
 pub fn dump(car_dir: &Path, content: &Path, out: &Path) -> Result<Vec<String>> {
     let s = open_source(car_dir)?;
@@ -338,7 +323,7 @@ pub struct Opts {
     pub content: PathBuf,
     /// AC1 engine limiter rpm (gates the backfire)
     pub limiter: Option<f32>,
-    /// project folder (kept for inspection); the caller removes it
+    /// scratch folder of the level renders; the caller removes it
     pub work: PathBuf,
     /// Vorbis quality; None = automatic (Vorbis when the AC1 bank is Vorbis, else PCM16)
     pub vorbis: Option<Option<f32>>,
@@ -684,21 +669,6 @@ fn code_params(code: &[u8]) -> Vec<Guid> {
     v
 }
 
-fn term(gp: &Guid, tag: u32, lo: f32, hi: f32) -> Vec<u8> {
-    let mut v = 0x11u32.to_le_bytes().to_vec();
-    v.extend_from_slice(&gp.0);
-    v.extend_from_slice(&tag.to_le_bytes());
-    v.extend_from_slice(&lo.to_le_bytes());
-    v.extend_from_slice(&hi.to_le_bytes());
-    v
-}
-
-fn inst_mut(i: &mut Instrument) -> &mut br::Inst {
-    match i {
-        Instrument::Wave { inst, .. } | Instrument::Multi { inst, .. } | Instrument::Scatter { inst, .. } => inst,
-    }
-}
-
 /// One output event under construction (AC1 ids; parameters already the game's where mapped).
 struct Work<'a> {
     a: &'a Ac1Bank,
@@ -823,9 +793,12 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
     let mut horn_note = String::new();
     // dB on the merged AC1 limiter of each engine event (<= 0)
     let mut lim_trim: HashMap<Role, f32> = HashMap::default();
+    // the last bank built and what with
+    let mut last = None;
     if game_dir.join("fmodstudio.dll").is_file() {
         for round in 0..3 {
-            let b = pass(&src_bank, &gm, o, &cd, &gains, &lim_trim, None)?;
+            last = None;
+            let b = &last.insert((pass(&src_bank, &gm, o, &cd, &gains, &lim_trim, None)?, gains.clone(), lim_trim.clone())).0;
             let ext = b.events.iter().find(|e| e.0 == Role::EngineExt).map(|e| e.1.clone());
             let int = b.events.iter().find(|e| e.0 == Role::EngineInt).map(|e| e.1.clone());
             let (e, i) = (ext.clone().or(int.clone()), int.clone().or(ext.clone()));
@@ -871,9 +844,6 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
             }
             level_note = format!("level: engine ext {:.1} LUFS, int {:.1} LUFS (target {TARGET_EXT} / {TARGET_INT}), limiter {:.1} / {:.1} LUFS (trim {:+.1} / {:+.1}), after round {}",
                 lv[0], lv[1], lv[2], lv[3], lim_trim[&Role::EngineExt], lim_trim[&Role::EngineInt], round);
-            if std::env::var_os("ACECONV_SOUND_DEBUG").is_some() {
-                eprintln!("level round {round}: gains ext {:+.1} int {:+.1} -> {:.1} / {:.1}", gains[&Role::EngineExt], gains[&Role::EngineInt], lv[0], lv[1]);
-            }
             let quiet: Vec<&str> = [("ext", lv[0]), ("int", lv[1])].iter().filter(|x| x.1 < -60.0).map(|x| x.0).collect();
             if !quiet.is_empty() {
                 level_note += &format!(" - engine {} too quiet to set, AC1's own level kept", quiet.join(" and "));
@@ -895,11 +865,15 @@ pub fn build(car_dir: &Path, o: &Opts) -> Result<Built> {
             let _ = std::fs::remove_dir_all(o.work.join("level"));
         }
     }
-    let mut b = pass(&src_bank, &gm, o, &cd, &gains, &lim_trim, q)?;
+    let mut b = match last.filter(|(_, g, t)| q.is_none() && *g == gains && *t == lim_trim) {
+        Some((b, ..)) => b,
+        None => pass(&src_bank, &gm, o, &cd, &gains, &lim_trim, q)?,
+    };
     // OURS: a PCM16 bank this large costs the game that much memory per car: Vorbis (the game's
     // own codec) unless a codec was asked for
     if q.is_none() && o.vorbis.is_none() && b.bank.len() > PCM_LIMIT {
         let mb = b.bank.len() >> 20;
+        drop(b);
         b = pass(&src_bank, &gm, o, &cd, &gains, &lim_trim, Some(0.8))?;
         b.notes.push(format!("sound: PCM16 would be {mb} MB - Vorbis"));
     }
@@ -1084,13 +1058,13 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
                     // AC1 sounds.ini [BACKFIRE]: a pop when the gas falls to MAXGAS or below between MINRPM
                     // and MAXRPM; how often is the event's own business (its instruments' probabilities)
                     Some((maxgas, lo, hi, _)) => {
-                        let extra = term(&rp, 0x5020, lo.round(), hi.min(pmax(&rp)).max(lo.round()));
+                        let extra = ac1bank::term(&rp, 0x5020, lo.round(), hi.min(pmax(&rp)).max(lo.round()));
                         Trigger { sheet: (tp, 0.0, (maxgas + 0.001).min(pmax(&tp)), pmax(&tp)), extra, looping: false, prob: None }
                     }
                     // OURS: pops when the throttle closes from above 25 % at more than half the limiter rpm, 60 % of the time
                     None => {
                         let lim = o.limiter.unwrap_or(7000.0);
-                        let extra = term(&rp, 0x5020, (lim * 0.5).round(), pmax(&rp));
+                        let extra = ac1bank::term(&rp, 0x5020, (lim * 0.5).round(), pmax(&rp));
                         Trigger { sheet: (tp, 0.0, 0.25, pmax(&tp)), extra, looping: false, prob: Some(60.0) }
                     }
                 };
@@ -1395,7 +1369,7 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
         for it in w.insts.values() {
             let mut ni = it.clone();
             {
-                let i = inst_mut(&mut ni);
+                let i = super::ac1nest::inst_mut(&mut ni);
                 i.timeline = f(&i.timeline);
                 i.bus = f(&i.bus);
                 i.ap_param = f(&i.ap_param);
@@ -1589,10 +1563,8 @@ fn pass(src_bank: &Source, gm: &Game, o: &Opts, cd: &CarData, gains: &HashMap<Ro
     // generator notes that only describe how a region / mapping was written are left out
     let quiet = ["has no strings path", "inclusive below the parameter maximum", "differs from the writer's table", "ends exclusively at the parameter maximum"];
     notes.extend(prj.notes.iter().filter(|n| !quiet.iter().any(|q| n.contains(q))).map(|n| format!("sound: {n}")));
-    mkfmod::write(&prj, &o.work, &o.car_id)?;
-    drop(prj);
     drop(out);
-    let b = super::bankwrite::build_dir_with(&o.work, q).context("bank writer")?;
+    let b = super::bankwrite::build_made(prj, q).context("bank writer")?;
     let codec = super::fsb5::blobs_of(&b.bank).ok().and_then(|v| v.first().copied()).and_then(|o| super::fsb5::u32_(&b.bank, o + 24).ok());
     notes.push(format!("sound: {} events, bank {:.1} MB ({})", built.len(), b.bank.len() as f64 / 1048576.0, match codec {
         Some(super::fsb5::MODE_VORBIS) => "Vorbis",
@@ -1615,7 +1587,7 @@ impl Work<'_> {
             c.extend_from_slice(&t.extra);
         }
         if let Some(it) = self.insts.get_mut(&i) {
-            let ins = inst_mut(it);
+            let ins = super::ac1nest::inst_mut(it);
             ins.timeline = Guid::ZERO;
             ins.code = ac1bank::with_sheet(&gp, lo, hi, pmax, &c);
             if t.looping {
@@ -1657,7 +1629,7 @@ impl Work<'_> {
         let outer = br::Inst { loops: 0, start_off: 0.0, ..it.inst().clone() };
         let mut nested = it.clone();
         {
-            let n = inst_mut(&mut nested);
+            let n = super::ac1nest::inst_mut(&mut nested);
             *n = br::Inst { timeline: Guid::ZERO, volume: 0.0, pitch: 0.0, loops: 0, cutoff: 0, prob: 100.0, dmin: 0.0, dmax: 0.0, ap_param: Guid::ZERO,
                 ap_root: 0.0, ap_min: 0.0, bus: Guid::ZERO, tl_off: 0, code: Vec::new(), props: Vec::new(), ..n.clone() };
         }
@@ -1731,7 +1703,7 @@ impl Work<'_> {
         }
         for (old, new) in map.clone() {
             let mut it = self.insts.get(&old).cloned().ok_or_else(|| anyhow!("instrument {old} missing"))?;
-            let ins = inst_mut(&mut it);
+            let ins = super::ac1nest::inst_mut(&mut it);
             for p in ins.props.iter_mut() {
                 for c in p.curves.iter_mut() {
                     let nc = nid(c);
@@ -1894,9 +1866,9 @@ mod tests {
     #[test]
     fn code_parameters_remapped() {
         let (a, b) = (Guid([1; 16]), Guid([2; 16]));
-        let mut c = term(&a, 0x5020, 0.0, 1.0);
+        let mut c = ac1bank::term(&a, 0x5020, 0.0, 1.0);
         c.extend_from_slice(&0x1002u32.to_le_bytes());
-        c.extend(term(&a, 0x5220, 2.0, 3.0));
+        c.extend(ac1bank::term(&a, 0x5220, 2.0, 3.0));
         c.extend_from_slice(&0x30u32.to_le_bytes());
         let r = ac1bank::remap_code(&c, &|g: &Guid| if *g == a { b } else { *g });
         assert_eq!(code_params(&r), vec![b, b]);

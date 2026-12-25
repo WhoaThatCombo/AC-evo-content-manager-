@@ -41,9 +41,14 @@ pollster = { version = "0.4", optional = true }
 default = ["gpu"]
 gpu = ["dep:wgpu", "dep:pollster"]
 
+# (no examples in the comments, no tests in the command line: nothing to build for them)
+[lib]
+doctest = false
+
 [[bin]]
 name = "aceconv"
 path = "src/bin/aceconv.rs"
+test = false
 
 [profile.release]
 debug = 1

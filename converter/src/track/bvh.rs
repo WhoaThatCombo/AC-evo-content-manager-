@@ -3,9 +3,8 @@
 //!
 //! Compact on purpose (huge AC1 maps carry 20M+ triangles): a triangle is
 //! its first vertex and two edges (36 bytes) plus a 4-byte payload, a node
-//! 32 bytes, leaves of up to 4 triangles. The build is single-threaded and
-//! deterministic (same input, same tree); queries are `&self` and run from
-//! any number of threads.
+//! 32 bytes, leaves of up to 4 triangles. The build is deterministic (same
+//! input, same tree, on any number of threads), and so are the queries.
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -61,6 +60,150 @@ fn area(lo: [f32; 3], hi: [f32; 3]) -> f32 {
     d[0] * d[1] + d[1] * d[2] + d[2] * d[0]
 }
 
+/// The triangles a tree is built over, each with its payload and bounds.
+struct Build<'a> {
+    keep: &'a [(Tri, u32, [f32; 3], [f32; 3])],
+    cent: &'a [[f32; 3]],
+}
+
+/// Triangles from which a node's two halves are built side by side.
+const SIDE_BY_SIDE: usize = 8192;
+
+impl Build<'_> {
+    /// The node over triangles `ix`, which start at `first` in tree order.
+    fn leaf(&self, ix: &[u32], first: usize) -> Node {
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for &i in ix {
+            let k = &self.keep[i as usize];
+            for a in 0..3 {
+                lo[a] = lo[a].min(k.2[a]);
+                hi[a] = hi[a].max(k.3[a]);
+            }
+        }
+        Node { lo, hi, first: first as u32, count: ix.len() as u32 }
+    }
+
+    /// Split node `ni` of `nodes`, over triangles `order` (`s`: the place of
+    /// the first in tree order), and all under it: a pair of children, then
+    /// all under the left one, then all under the right one.
+    fn grow(&self, order: &mut [u32], s: usize, ni: usize, nodes: &mut Vec<Node>) {
+        let mut stack = vec![(ni, 0, order.len())];
+        while let Some((ni, a, e)) = stack.pop() {
+            if e - a <= LEAF {
+                continue;
+            }
+            let mid = a + self.split(&mut order[a..e]);
+            let left = nodes.len();
+            nodes.push(self.leaf(&order[a..mid], s + a));
+            nodes.push(self.leaf(&order[mid..e], s + mid));
+            (nodes[ni].first, nodes[ni].count) = (left as u32, 0);
+            if e - a < SIDE_BY_SIDE {
+                stack.push((left + 1, mid, e));
+                stack.push((left, a, mid));
+                continue;
+            }
+            let (lo, ro) = order[a..e].split_at_mut(mid - a);
+            let half = |o: &mut [u32], at: usize, n: Node| {
+                let mut v = vec![n];
+                self.grow(o, at, 0, &mut v);
+                v
+            };
+            let (ln, rn) = (nodes[left], nodes[left + 1]);
+            let (l, r) = rayon::join(|| half(lo, s + a, ln), || half(ro, s + mid, rn));
+            for (k, v) in [l, r].into_iter().enumerate() {
+                // (its own node is there already: the others' places move)
+                let by = nodes.len() as u32 - 1;
+                let mut v = v.into_iter().map(|mut n| {
+                    if n.count == 0 {
+                        n.first += by;
+                    }
+                    n
+                });
+                nodes[left + k] = v.next().unwrap();
+                nodes.extend(v);
+            }
+        }
+    }
+
+    /// Bring the triangles of the left half to the front; how many they are.
+    fn split(&self, order: &mut [u32]) -> usize {
+        let (keep, cent, cnt) = (self.keep, self.cent, order.len());
+        // centroid bounds
+        let (mut clo, mut chi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for &i in &*order {
+            let c = cent[i as usize];
+            for a in 0..3 {
+                clo[a] = clo[a].min(c[a]);
+                chi[a] = chi[a].max(c[a]);
+            }
+        }
+        let mut best = (f32::INFINITY, 0usize, 0usize);
+        for a in 0..3 {
+            let ext = chi[a] - clo[a];
+            if ext <= 1e-6 {
+                continue;
+            }
+            let mut bin_n = [0usize; BINS];
+            let mut bin_lo = [[f32::INFINITY; 3]; BINS];
+            let mut bin_hi = [[f32::NEG_INFINITY; 3]; BINS];
+            for &i in &*order {
+                let b = (((cent[i as usize][a] - clo[a]) / ext * BINS as f32) as usize).min(BINS - 1);
+                bin_n[b] += 1;
+                let k = &keep[i as usize];
+                for q in 0..3 {
+                    bin_lo[b][q] = bin_lo[b][q].min(k.2[q]);
+                    bin_hi[b][q] = bin_hi[b][q].max(k.3[q]);
+                }
+            }
+            // sweep: cost of splitting after bin j
+            let mut right_area = [0f32; BINS];
+            let mut right_n = [0usize; BINS];
+            let (mut rlo, mut rhi, mut rn) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0usize);
+            for j in (1..BINS).rev() {
+                rn += bin_n[j];
+                for q in 0..3 {
+                    rlo[q] = rlo[q].min(bin_lo[j][q]);
+                    rhi[q] = rhi[q].max(bin_hi[j][q]);
+                }
+                right_area[j] = area(rlo, rhi);
+                right_n[j] = rn;
+            }
+            let (mut llo, mut lhi, mut ln) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0usize);
+            for j in 0..BINS - 1 {
+                ln += bin_n[j];
+                for q in 0..3 {
+                    llo[q] = llo[q].min(bin_lo[j][q]);
+                    lhi[q] = lhi[q].max(bin_hi[j][q]);
+                }
+                if ln == 0 || right_n[j + 1] == 0 {
+                    continue;
+                }
+                let c = area(llo, lhi) * ln as f32 + right_area[j + 1] * right_n[j + 1] as f32;
+                if c < best.0 {
+                    best = (c, a, j);
+                }
+            }
+        }
+        let mid = if best.0.is_finite() {
+            let (a, j) = (best.1, best.2);
+            let ext = chi[a] - clo[a];
+            let mut l = 0;
+            for r in 0..order.len() {
+                let b = (((cent[order[r] as usize][a] - clo[a]) / ext * BINS as f32) as usize).min(BINS - 1);
+                if b <= j {
+                    order.swap(l, r);
+                    l += 1;
+                }
+            }
+            l
+        } else {
+            // every centroid in one point: split in the middle
+            cnt / 2
+        };
+        if mid == 0 || mid == cnt { cnt / 2 } else { mid }
+    }
+}
+
 impl Bvh {
     /// Build over triangles given as three vertices each, with a payload
     /// per triangle. Degenerate and non-finite triangles are dropped.
@@ -87,112 +230,9 @@ impl Bvh {
         if n == 0 {
             return Bvh { nodes, tris: Vec::new(), payload: Vec::new() };
         }
-        let bounds = |ix: &[u32]| {
-            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-            for &i in ix {
-                let k = &keep[i as usize];
-                for a in 0..3 {
-                    lo[a] = lo[a].min(k.2[a]);
-                    hi[a] = hi[a].max(k.3[a]);
-                }
-            }
-            (lo, hi)
-        };
-        // (node index, start, end)
-        let (lo, hi) = bounds(&order);
-        nodes.push(Node { lo, hi, first: 0, count: 0 });
-        let mut stack = vec![(0usize, 0usize, n)];
-        while let Some((ni, s, e)) = stack.pop() {
-            let cnt = e - s;
-            if cnt <= LEAF {
-                nodes[ni].first = s as u32;
-                nodes[ni].count = cnt as u32;
-                continue;
-            }
-            // centroid bounds
-            let (mut clo, mut chi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-            for &i in &order[s..e] {
-                let c = cent[i as usize];
-                for a in 0..3 {
-                    clo[a] = clo[a].min(c[a]);
-                    chi[a] = chi[a].max(c[a]);
-                }
-            }
-            let mut best = (f32::INFINITY, 0usize, 0usize);
-            for a in 0..3 {
-                let ext = chi[a] - clo[a];
-                if ext <= 1e-6 {
-                    continue;
-                }
-                let mut bin_n = [0usize; BINS];
-                let mut bin_lo = [[f32::INFINITY; 3]; BINS];
-                let mut bin_hi = [[f32::NEG_INFINITY; 3]; BINS];
-                for &i in &order[s..e] {
-                    let b = (((cent[i as usize][a] - clo[a]) / ext * BINS as f32) as usize).min(BINS - 1);
-                    bin_n[b] += 1;
-                    let k = &keep[i as usize];
-                    for q in 0..3 {
-                        bin_lo[b][q] = bin_lo[b][q].min(k.2[q]);
-                        bin_hi[b][q] = bin_hi[b][q].max(k.3[q]);
-                    }
-                }
-                // sweep: cost of splitting after bin j
-                let mut right_area = [0f32; BINS];
-                let mut right_n = [0usize; BINS];
-                let (mut rlo, mut rhi, mut rn) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0usize);
-                for j in (1..BINS).rev() {
-                    rn += bin_n[j];
-                    for q in 0..3 {
-                        rlo[q] = rlo[q].min(bin_lo[j][q]);
-                        rhi[q] = rhi[q].max(bin_hi[j][q]);
-                    }
-                    right_area[j] = area(rlo, rhi);
-                    right_n[j] = rn;
-                }
-                let (mut llo, mut lhi, mut ln) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0usize);
-                for j in 0..BINS - 1 {
-                    ln += bin_n[j];
-                    for q in 0..3 {
-                        llo[q] = llo[q].min(bin_lo[j][q]);
-                        lhi[q] = lhi[q].max(bin_hi[j][q]);
-                    }
-                    if ln == 0 || right_n[j + 1] == 0 {
-                        continue;
-                    }
-                    let c = area(llo, lhi) * ln as f32 + right_area[j + 1] * right_n[j + 1] as f32;
-                    if c < best.0 {
-                        best = (c, a, j);
-                    }
-                }
-            }
-            let mid = if best.0.is_finite() {
-                let (a, j) = (best.1, best.2);
-                let ext = chi[a] - clo[a];
-                let slice = &mut order[s..e];
-                let mut l = 0;
-                for r in 0..slice.len() {
-                    let b = (((cent[slice[r] as usize][a] - clo[a]) / ext * BINS as f32) as usize).min(BINS - 1);
-                    if b <= j {
-                        slice.swap(l, r);
-                        l += 1;
-                    }
-                }
-                s + l
-            } else {
-                // every centroid in one point: split in the middle
-                s + cnt / 2
-            };
-            let mid = if mid == s || mid == e { s + cnt / 2 } else { mid };
-            let (llo, lhi) = bounds(&order[s..mid]);
-            let (rlo, rhi) = bounds(&order[mid..e]);
-            let left = nodes.len();
-            nodes.push(Node { lo: llo, hi: lhi, first: 0, count: 0 });
-            let right = nodes.len();
-            nodes.push(Node { lo: rlo, hi: rhi, first: 0, count: 0 });
-            nodes[ni].first = left as u32;
-            stack.push((right, mid, e));
-            stack.push((left, s, mid));
-        }
+        let b = Build { keep: &keep, cent: &cent };
+        nodes.push(b.leaf(&order, 0));
+        b.grow(&mut order, 0, 0, &mut nodes);
         let tris: Vec<Tri> = order.iter().map(|&i| keep[i as usize].0).collect();
         let payload: Vec<u32> = order.iter().map(|&i| keep[i as usize].1).collect();
         Bvh { nodes, tris, payload }
@@ -200,10 +240,6 @@ impl Bvh {
 
     pub fn len(&self) -> usize {
         self.tris.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.tris.is_empty()
     }
 
     /// Bytes held (for the memory budget report).

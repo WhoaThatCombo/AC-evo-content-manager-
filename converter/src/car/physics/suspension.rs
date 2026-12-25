@@ -32,7 +32,7 @@
 //!   pose. AC1 draws body and wheels where the physics puts them; the stock
 //!   EVO cars rest below their own drawn pose (setup target heights vs the
 //!   WHEEL_xx binds touching the ground: 132 of 150 stock axles lower,
-//!   median -25 mm, mx5_na -39 / -43 mm; examples/ridetwins.rs), and the
+//!   median -25 mm, mx5_na -39 / -43 mm; examples/dev/ridetwins.rs), and the
 //!   game spawns on the stored collars. AC1 models are often drawn at droop:
 //!   ks_mazda_miata's AC1 rest is 30 / 35 mm lower than its model (the same
 //!   size as Kunos' own mx5_na), ks_lamborghini_countach's front 33 mm,
@@ -87,7 +87,7 @@ const STOP_CLEAR: f64 = 0.005;
 const BUMP_MAX: f64 = 0.09;
 /// BumpStopData 6 `damping`: the stock median over the stops that carry it,
 /// bump 400 (135 of 142 stock stops) / droop 500 (132 of 142), measured by
-/// examples/bumpstops.rs (tools/bumpstops_stock.tsv).
+/// examples/dev/bumpstops.rs (tools/bumpstops_stock.tsv).
 const BUMP_DAMPING_UP: f64 = 400.0;
 const BUMP_DAMPING_DOWN: f64 = 500.0;
 const DROOP_MAX: f64 = 0.05;

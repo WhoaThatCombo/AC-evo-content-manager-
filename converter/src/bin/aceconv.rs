@@ -431,9 +431,8 @@ fn run() -> Result<()> {
             print!("{out}");
         }
         "slim" => {
-            let o = aceconv::slim::Opts::from_env();
             let game = content(None);
-            let st = aceconv::slim::slim_path(Path::new(arg(2)?), Path::new(arg(3)?), game.is_file().then_some(game.as_path()), &o)?;
+            let st = aceconv::slim::slim_path(Path::new(arg(2)?), Path::new(arg(3)?), game.is_file().then_some(game.as_path()))?;
             for l in &st.lines {
                 println!("{l}");
             }
@@ -615,7 +614,7 @@ fn run() -> Result<()> {
         }
         "car-phys" if a.get(2).map(|s| s == "--ac1").unwrap_or(false) => {
             // physics stage only, on AC1 car folders: one json line per car
-            let (donor, _) = aceconv::batch::donor_paths()?;
+            let (donor, _) = aceconv::donor::paths()?;
             let pd = aceconv::car::physics_donor(&donor)?;
             let c = content(None);
             for dir in &a[3..] {

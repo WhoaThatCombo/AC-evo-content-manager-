@@ -28,14 +28,11 @@ pub struct Model {
     pub roll_front: f64,
     pub cl_area: [f64; 2],
     pub brake_front: f64,
-    pub brake_torque: f64,
-    pub radius: [f64; 2],
 }
 
 impl Model {
     pub fn from_source(s: &SourceCar) -> Model {
         let k = |a: usize| s.axles[a].track.powi(2) * (s.axles[a].spring / 2.0 + s.axles[a].arb);
-        let r = s.compounds.get(s.default_compound).map(|c| [c.tyres[0].radius, c.tyres[1].radius]).unwrap_or([0.3, 0.3]);
         Model {
             mass: s.mass_static(),
             cg_front: s.cg_front,
@@ -45,8 +42,6 @@ impl Model {
             roll_front: k(0) / (k(0) + k(1)).max(1.0),
             cl_area: s.aero.cl_area,
             brake_front: s.brake_front,
-            brake_torque: s.brake_torque,
-            radius: r,
         }
     }
 
@@ -139,7 +134,7 @@ mod tests {
     use super::*;
 
     fn car() -> Model {
-        Model { mass: 1000.0, cg_front: 0.5, cg_height: 0.45, wheelbase: 2.4, track: [1.4, 1.4], roll_front: 0.5, cl_area: [0.0; 2], brake_front: 0.5, brake_torque: 1e9, radius: [0.3; 2] }
+        Model { mass: 1000.0, cg_front: 0.5, cg_height: 0.45, wheelbase: 2.4, track: [1.4, 1.4], roll_front: 0.5, cl_area: [0.0; 2], brake_front: 0.5 }
     }
 
     #[test]

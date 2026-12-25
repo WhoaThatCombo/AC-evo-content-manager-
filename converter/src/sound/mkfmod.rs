@@ -192,20 +192,8 @@ fn dg(seed: &str) -> Guid {
     Guid(b)
 }
 
-fn rank(m: u32) -> u32 {
-    match m {
-        2 => 1,
-        3 => 2,
-        4 => 4,
-        5 => 5,
-        6 => 6,
-        7 => 8,
-        8 => 12,
-        _ => 0,
-    }
-}
 fn wider(a: u32, b: u32) -> u32 {
-    if rank(b) > rank(a) { b } else { a }
+    if super::bankwrite::compile_mixer::rank(b) > super::bankwrite::compile_mixer::rank(a) { b } else { a }
 }
 /// FMOD speaker mode -> Studio channel-format enum.
 fn studio_fmt(m: u32) -> i64 {
@@ -1801,9 +1789,6 @@ fn wav(s: &br::Sample) -> Vec<u8> {
 
 /// The game is built for a 7.1 platform, the template (and the in-house writer) for 5.1: platform-surround formats (7.1) become 5.1, as Studio would build them there.
 fn platform_51(bk: &mut Bank) -> bool {
-    if std::env::var("ACECONV_FMOD_KEEP_PLATFORM").as_deref() == Ok("1") {
-        return false; // verification against the game banks
-    }
     let mut hit = false;
     for b in bk.buses.values_mut() {
         for m in [&mut b.in_mode, &mut b.out_mode] {

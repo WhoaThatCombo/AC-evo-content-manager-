@@ -31,8 +31,6 @@ const MOST: usize = 4000;
 const FACES: usize = 10;
 pub const PREFIX: &str = "people_";
 pub const CAR_PREFIX: &str = "parked_";
-pub const CONTAINER: &str = "map_people";
-pub const CAR_CONTAINER: &str = "map_parked_cars";
 
 /// Light figures for crowds (60..100 KB, seen up to 250..500 m; the ones on
 /// every stock track).
@@ -80,14 +78,6 @@ impl Pose {
             _ => Pose::Stand,
         }
     }
-
-    /// The names an editor can offer: (value, text).
-    pub const ALL: [(&'static str, &'static str); 15] = [
-        ("stand", "Standing"), ("sit", "Sitting"), ("cheer", "Cheering"), ("fan", "Fan"), ("flag", "Waving a flag"),
-        ("phone", "On the phone"), ("film", "Filming"), ("talk", "Two or three talking"), ("walk", "Walking up and down"),
-        ("dog", "With a dog"), ("marshal", "Marshal"), ("photographer", "Photographer"), ("worker", "Road worker"),
-        ("medic", "Medic"), ("mechanic", "Mechanic"),
-    ];
 
     /// Walkers go 6 m ahead and back: along the road, not on to it.
     fn turned(self) -> f32 {
@@ -164,7 +154,7 @@ pub struct Figure {
     pub scale: f32,
 }
 
-/// What becomes of the figures: entities for [`CONTAINER`], how many, notes.
+/// What becomes of the figures: their entities, how many, notes.
 /// As stock places cows (eifel) and the tube man (kyalami, sebring): an
 /// ISMesh without a collider, whose mesh names its own movement. `has`: is
 /// the mesh in the game's files? (a scene naming one that is not there does
@@ -238,9 +228,7 @@ pub type GroundAt<'a> = dyn Fn([f32; 3]) -> Option<([f32; 3], [f32; 3])> + 'a;
 
 #[derive(Default)]
 pub struct Placed {
-    /// container [`CONTAINER`]
     pub people: Vec<(u64, Entity)>,
-    /// container [`CAR_CONTAINER`]
     pub cars: Vec<(u64, Entity)>,
     pub count: usize,
     pub notes: Vec<String>,
@@ -474,18 +462,6 @@ pub fn place(track: &str, persons: &[Person], crowds: &[Crowd], parked: &[Parked
         out.cars.push((ids.unique("ISMesh", &e.name), e));
     }
     out
-}
-
-/// A container file for `entities` and the entity that loads it with the
-/// main scene: ((id, entity) for the main scene, (path, bytes)).
-pub fn container(track: &str, stem: &str, entities: Vec<(u64, Entity)>) -> ((u64, Entity), (String, Vec<u8>)) {
-    let s = crate::track::scene::Scene { entities, graphics: None };
-    let mut d = Msg::default();
-    d.set_str(1, &format!("content\\tracks\\{track}\\containers\\{stem}.scene"));
-    let mut e = Entity::new(stem, "Container", 121, d);
-    // the game loads only the kinds named here
-    e.kinds.extend(s.tags());
-    ((Ids::new(track).of("Container", stem), e), (format!("containers\\{stem}.scene"), s.encode()))
 }
 
 #[cfg(test)]

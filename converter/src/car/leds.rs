@@ -54,6 +54,7 @@ use crate::ac1::kn5::Kn5;
 use crate::files::Files;
 use crate::io::material::{get_slot, set_prop, set_slot};
 use crate::io::pb::{Field, Msg, Val};
+use crate::io::texture::srgb_to_lin;
 
 #[derive(Clone, Debug)]
 pub struct Led {
@@ -106,10 +107,6 @@ pub struct LedPlan {
     pub notes: Vec<String>,
 }
 
-fn srgb_lin(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
 /// The colour a first-method AC1 LED shows: texture (linear mean) times its
 /// EMISSIVE, as a hue (brightest channel 1). The product's own ratios: the
 /// lit LED is bright enough that the render's tonemap shoulder lifts the
@@ -138,7 +135,7 @@ fn covered_mean(k: &Kn5, name: &str, insts: &[Inst], node: &str, raw: &mut HashM
         let x = ((uv[0] - uv[0].floor()) * img.w as f32) as usize % img.w as usize;
         let y = ((uv[1] - uv[1].floor()) * img.h as f32) as usize % img.h as usize;
         let o = (y * img.w as usize + x) * 4;
-        [0, 1, 2].map(|c| srgb_lin(img.px[o + c] as f32 / 255.0))
+        [0, 1, 2].map(|c| srgb_to_lin(img.px[o + c]))
     };
     let (mut sum, mut wsum) = ([0f64; 3], 0f64);
     for i in insts.iter().filter(|i| i.path.split('/').any(|c| c.eq_ignore_ascii_case(node))) {
@@ -174,7 +171,7 @@ fn tex_info(k: &Kn5, name: &str) -> Option<([f32; 3], crate::io::texture::Image)
     let mut sum = [0f64; 3];
     let mut lum = Vec::with_capacity(n);
     for p in img.px.chunks_exact(4) {
-        let l = [0, 1, 2].map(|i| srgb_lin(p[i] as f32 / 255.0));
+        let l = [0, 1, 2].map(|i| srgb_to_lin(p[i]));
         for i in 0..3 {
             sum[i] += l[i] as f64;
         }
@@ -829,10 +826,6 @@ pub fn write(files: &mut Files, id: &str, plan: &Plan, insts: &[Inst], lp: &LedP
     let mut batches = Vec::new();
     for s in plan.sections.iter().filter(|s| s.kind == Kind::Led) {
         let Some(led) = s.parts.iter().find_map(|(ii, _)| lp.leds.iter().find(|l| l.node == insts[*ii].node.to_lowercase())) else { continue };
-        if std::env::var_os("ACECONV_LED_LOG").is_some() {
-            let nodes: Vec<String> = s.parts.iter().map(|(ii, _)| insts[*ii].node.clone()).collect();
-            notes.push(format!("leds: section {} -> led {} ({}) parts {:?}", s.name, led.index, led.node, nodes));
-        }
         let Some((_, _, _, _, mat)) = written.iter().find(|w| w.0 == s.name) else { continue };
         let generic = files.get(mat).and_then(|b| Msg::parse(b).ok()).unwrap_or_default();
         let Some(mut m) = lp.template.clone() else {

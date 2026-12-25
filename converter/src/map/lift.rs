@@ -117,50 +117,56 @@ mod tests {
         std::fs::copy(from.join("terrain.u8"), to.join("terrain.u8")).unwrap();
     }
 
-    /// Two maps, each once as drawn, once 78 m deep in the ground and once at
-    /// the height it is lifted to from there: the last two give the same
-    /// files.
     #[test]
-    fn a_deep_map_comes_out_as_one_drawn_higher() {
-        let t = std::env::temp_dir().join("aceconv_map_lift");
-        for (template, id) in [("touge", "deep_pass"), ("island", "deep_coast")] {
-            let _ = std::fs::remove_dir_all(&t);
-            crate::map::templates::new(&t.join("as_drawn"), id, template, None).unwrap();
-            // every kind of place there is
-            let f = t.join("as_drawn").join("map.json");
-            let mut j: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
-            let more: Vec<Value> = serde_json::from_str(r#"[
-                {"id":"tv","kind":"tv_camera","pos":[10,40,20],"target":[0,31,5]}, {"id":"tv2","kind":"tv_camera","pos":[30,40,20],"target":"car"},
-                {"id":"fly","kind":"flyover_camera","pos":[0,0,0],"keys":[{"pos":[0,60,0],"look":[0,30,20],"fov":35,"t":0},{"pos":[10,61,0],"look":[0,30,20],"fov":35,"t":5}]},
-                {"id":"lamp","kind":"light","pos":[5,44,5],"look":[5,30,9],"color":[1,0.9,0.8]}, {"id":"snd","kind":"sound","pos":[3,33,3],"event":"event:/free_roam/forest","radius":90,"fade":true},
-                {"id":"mark","kind":"marking","pos":[0,30,0],"points":[[0,30,0],[4,30,9]],"color":"red"},
-                {"id":"moo","kind":"figure","pos":[8,41,8],"mesh":"content\\characters\\npc_characters\\Animated_various\\deer\\deer_lod0.mesh","scale":1},
-                {"id":"sect","kind":"sector_line","pos":[0,30,0],"left":[-9,30,0],"right":[9,30,0],"order":1}]"#).unwrap();
-            j["objects"].as_array_mut().unwrap().extend(more);
-            std::fs::write(&f, j.to_string()).unwrap();
+    fn a_deep_pass_comes_out_as_one_drawn_higher() {
+        deep_as_drawn_higher("touge", "deep_pass");
+    }
 
-            write(&t.join("as_drawn"), &t.join("deep"), -78.0);
-            let mut p = Project::read(&t.join("deep")).unwrap();
-            let by = above_zero(&mut p).unwrap();
-            assert!(by == by.floor() && lowest(&p) >= 1.0 && lowest(&p) < 2.0, "{by} {}", lowest(&p));
-            assert_eq!(above_zero(&mut p), None);
-            write(&t.join("as_drawn"), &t.join("hand"), by - 78.0);
-            assert_eq!(above_zero(&mut Project::read(&t.join("hand")).unwrap()), None);
+    #[test]
+    fn a_deep_coast_comes_out_as_one_drawn_higher() {
+        deep_as_drawn_higher("island", "deep_coast");
+    }
 
-            let build = |d: &str| {
-                let opt = crate::map::build::Options { content: Some(t.join("no game here")), quick: true, ..Default::default() };
-                let r = crate::map::build::build_with(&t.join(d), &t.join(format!("out_{d}")), &opt, &|_, _| {}).unwrap();
-                let mut m = BTreeMap::new();
-                files(&r.dir, &r.dir, &mut m);
-                (m, r.notes)
-            };
-            let ((deep, said), (hand, quiet)) = (build("deep"), build("hand"));
-            assert!(said.iter().any(|n| n.contains("higher")) && !quiet.iter().any(|n| n.contains("higher")));
-            assert_eq!(deep.keys().collect::<Vec<_>>(), hand.keys().collect::<Vec<_>>());
-            // (all but the words about it)
-            let other: Vec<&String> = deep.iter().filter(|(k, b)| hand[*k] != **b && !k.starts_with("ui/build_report") && k.as_str() != "ui/track_decl.json").map(|x| x.0).collect();
-            assert!(other.is_empty() && deep.len() > 100, "{template}: {} of {} files differ: {:?}", other.len(), deep.len(), &other[..other.len().min(8)]);
-        }
+    /// A map once as drawn, once 78 m deep in the ground and once at the
+    /// height it is lifted to from there: the last two give the same files.
+    fn deep_as_drawn_higher(template: &str, id: &str) {
+        let t = std::env::temp_dir().join(format!("aceconv_map_lift_{id}"));
+        let _ = std::fs::remove_dir_all(&t);
+        crate::map::templates::new(&t.join("as_drawn"), id, template, None).unwrap();
+        // every kind of place there is
+        let f = t.join("as_drawn").join("map.json");
+        let mut j: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        let more: Vec<Value> = serde_json::from_str(r#"[
+            {"id":"tv","kind":"tv_camera","pos":[10,40,20],"target":[0,31,5]}, {"id":"tv2","kind":"tv_camera","pos":[30,40,20],"target":"car"},
+            {"id":"fly","kind":"flyover_camera","pos":[0,0,0],"keys":[{"pos":[0,60,0],"look":[0,30,20],"fov":35,"t":0},{"pos":[10,61,0],"look":[0,30,20],"fov":35,"t":5}]},
+            {"id":"lamp","kind":"light","pos":[5,44,5],"look":[5,30,9],"color":[1,0.9,0.8]}, {"id":"snd","kind":"sound","pos":[3,33,3],"event":"event:/free_roam/forest","radius":90,"fade":true},
+            {"id":"mark","kind":"marking","pos":[0,30,0],"points":[[0,30,0],[4,30,9]],"color":"red"},
+            {"id":"moo","kind":"figure","pos":[8,41,8],"mesh":"content\\characters\\npc_characters\\Animated_various\\deer\\deer_lod0.mesh","scale":1},
+            {"id":"sect","kind":"sector_line","pos":[0,30,0],"left":[-9,30,0],"right":[9,30,0],"order":1}]"#).unwrap();
+        j["objects"].as_array_mut().unwrap().extend(more);
+        std::fs::write(&f, j.to_string()).unwrap();
+
+        write(&t.join("as_drawn"), &t.join("deep"), -78.0);
+        let mut p = Project::read(&t.join("deep")).unwrap();
+        let by = above_zero(&mut p).unwrap();
+        assert!(by == by.floor() && lowest(&p) >= 1.0 && lowest(&p) < 2.0, "{by} {}", lowest(&p));
+        assert_eq!(above_zero(&mut p), None);
+        write(&t.join("as_drawn"), &t.join("hand"), by - 78.0);
+        assert_eq!(above_zero(&mut Project::read(&t.join("hand")).unwrap()), None);
+
+        let build = |d: &str| {
+            let opt = crate::map::build::Options { content: Some(t.join("no game here")), quick: true, ..Default::default() };
+            let r = crate::map::build::build_with(&t.join(d), &t.join(format!("out_{d}")), &opt, &|_, _| {}).unwrap();
+            let mut m = BTreeMap::new();
+            files(&r.dir, &r.dir, &mut m);
+            (m, r.notes)
+        };
+        let ((deep, said), (hand, quiet)) = (build("deep"), build("hand"));
+        assert!(said.iter().any(|n| n.contains("higher")) && !quiet.iter().any(|n| n.contains("higher")));
+        assert_eq!(deep.keys().collect::<Vec<_>>(), hand.keys().collect::<Vec<_>>());
+        // (all but the words about it)
+        let other: Vec<&String> = deep.iter().filter(|(k, b)| hand[*k] != **b && !k.starts_with("ui/build_report") && k.as_str() != "ui/track_decl.json").map(|x| x.0).collect();
+        assert!(other.is_empty() && deep.len() > 100, "{template}: {} of {} files differ: {:?}", other.len(), deep.len(), &other[..other.len().min(8)]);
         let _ = std::fs::remove_dir_all(&t);
     }
 

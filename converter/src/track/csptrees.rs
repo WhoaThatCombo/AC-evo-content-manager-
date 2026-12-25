@@ -76,15 +76,6 @@ pub fn uniform(state: &mut u64) -> f32 {
     (splitmix(state) >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// FNV-1a 64 of a string.
-pub fn fnv(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
 fn pair(v: &str) -> Option<[f32; 2]> {
     let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     (n.len() >= 2).then(|| [n[0], n[1]])
@@ -196,7 +187,7 @@ pub fn read(scan: &Scan, track_id: &str) -> Lists {
                     (10.0, 7.0, None)
                 }
             };
-            let mut st = fnv(&format!("{track_id}|{li}|{ei}"));
+            let mut st = crate::ids::fnv1a64(&format!("{track_id}|{li}|{ei}"));
             let size = var.size[0] + (var.size[1] - var.size[0]) * uniform(&mut st);
             let wf = var.width[0] + (var.width[1] - var.width[0]) * uniform(&mut st);
             let yaw = var.angle[0] + (var.angle[1] - var.angle[0]) * uniform(&mut st);
@@ -216,10 +207,10 @@ mod tests {
 
     #[test]
     fn seeded_draws_repeat() {
-        let mut a = fnv("x|0|5");
-        let mut b = fnv("x|0|5");
+        let mut a = crate::ids::fnv1a64("x|0|5");
+        let mut b = crate::ids::fnv1a64("x|0|5");
         assert_eq!(uniform(&mut a), uniform(&mut b));
-        let mut c = fnv("x|0|6");
+        let mut c = crate::ids::fnv1a64("x|0|6");
         assert_ne!(uniform(&mut a), uniform(&mut c));
         assert_eq!(pair(" 0.15,0.2"), Some([0.15, 0.2]));
     }

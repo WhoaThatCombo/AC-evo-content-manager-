@@ -2,7 +2,7 @@
 //! mechanical preset's spec sheet.
 //!
 //! Physics hints (AiPhysicsHints): models fitted on the 71 stock cars by
-//! tools/aifit.py from the per-car table examples/aifit.rs writes
+//! tools/aifit.py from the per-car table examples/dev/aifit.rs writes
 //! (tools/aifit_stock.tsv; fit report tools/aifit_summary.txt, per-car
 //! residuals tools/aifit_fit.tsv; docs/FORMATS.md, "Car physics"). Inputs are
 //! the `Derived` numbers (stats.rs reads the same ones off stock CarData):
@@ -45,7 +45,7 @@
 //! AI steering (AiSteer 10 front_slip_deg_per_g, 11 rear_slip_deg_per_g;
 //! `slip_deg_per_g`): the stock values fall in two groups by tyre, with no
 //! clear trend on the tyre's slope or peak slip angle inside the road group
-//! (examples/aislip.rs -> tools/aislip_stock.tsv, 75 cars): road and sport
+//! (examples/dev/aislip.rs -> tools/aislip_stock.tsv, 75 cars): road and sport
 //! tyres (mu_y <= 1.37) median 3.88 / 2.50 (p10 .. p90 3.30 .. 4.32 /
 //! 2.15 .. 2.88), slicks (mu_y >= 1.45) median 1.92 / 1.315 (1.73 .. 2.22 /
 //! 1.23 .. 1.60); split at the gap's middle, 1.407. The donor's (the Abarth's 4.09 / 2.58) stood on

@@ -71,6 +71,7 @@
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use crate::det::HashMap;
 
 use super::bakes::hash3;
@@ -181,9 +182,6 @@ impl LineIndex {
             }
         }
         LineIndex { cell, cells }
-    }
-    pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
     }
     /// Distance in xz to the nearest line point (searched up to `reach`;
     /// `reach` when nothing is that close).
@@ -477,10 +475,6 @@ impl Feat {
     }
 }
 
-fn fmt3(c: [f32; 3]) -> String {
-    format!("{:.3},{:.3},{:.3}", c[0], c[1], c[2])
-}
-
 fn chroma(c: [f32; 3]) -> ([f32; 3], f32) {
     let s = (c[0] + c[1] + c[2]).max(1e-4);
     ([c[0] / s, c[1] / s, c[2] / s], s / 3.0)
@@ -599,20 +593,6 @@ pub fn plan(inp: &Inputs) -> Plan {
     let frs: Vec<Fragment> = near.par_iter().flat_map_iter(|&(i, k)| fragments(scan, i, k)).collect();
     let mats: Vec<usize> = { let mut v: Vec<usize> = frs.iter().map(|f| f.material).collect(); v.sort(); v.dedup(); v };
     let colours = material_colours(scan, &mats);
-    // dev: ACECONV_VEG_FRAGS=<file> lists every fragment
-    if let Ok(f) = std::env::var("ACECONV_VEG_FRAGS") {
-        let mut rows = vec!["mesh\tmaterial\tlo_x\tlo_y\tlo_z\thi_x\thi_y\thi_z\tarea\tlen\tstrip\tflat\tup".to_string()];
-        for fr in &frs {
-            rows.push(format!("{}\t{}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{:.2}\t{}\t{}\t{:.2}", fr.mesh, scan.material(fr.material).name,
-                fr.lo[0], fr.lo[1], fr.lo[2], fr.hi[0], fr.hi[1], fr.hi[2], fr.area, fr.len, fr.strip() as u8, fr.flat() as u8, fr.up));
-        }
-        let _ = std::fs::write(&f, rows.join("\n"));
-        // and the footprint cells of the long ones (x, z, lo y, hi y)
-        let cells: Vec<String> = frs.iter().filter_map(|fr| fr.cells.as_ref().map(|c| (fr, c)))
-            .flat_map(|(fr, c)| c.iter().map(move |k| format!("{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}", fr.mesh, scan.material(fr.material).name, k[0], k[1], k[2], k[3])))
-            .collect();
-        let _ = std::fs::write(format!("{f}.cells"), cells.join("\n"));
-    }
     let hint_of = |g: usize| -> String {
         let m = scan.material(g);
         format!("{} {} {}", m.name, m.texture("txDiffuse").unwrap_or(""), m.shader).to_lowercase()
@@ -667,10 +647,12 @@ pub fn plan(inp: &Inputs) -> Plan {
         clusters.entry(find(&mut par, i)).or_default().push(i);
     }
     // ---- seeds
-    let mut seeds: Vec<(Seed, Vec<usize>)> = Vec::new();
+    // (each with the card meshes it stands for: thousands of seeds of one
+    // dense stand share them)
+    let mut seeds: Vec<(Seed, Arc<Vec<usize>>)> = Vec::new();
     let spacing = |h: f32| (0.6 * h).clamp(3.0, 10.0);
     let mut strips = 0usize;
-    for (i, f) in frs.iter().enumerate() {
+    for f in &frs {
         if !f.strip() {
             continue;
         }
@@ -716,7 +698,7 @@ pub fn plan(inp: &Inputs) -> Plan {
                 let (px, pz) = (-(nz - z) / l, (nx - x) / l);
                 for side in [-1.0f32, 1.0] {
                     let (ex, ez) = (x + side * px * DEPTH_ROW * s, z + side * pz * DEPTH_ROW * s);
-                    if kept.iter().chain(extra.iter().map(|e| [e.0, e.1]).collect::<Vec<_>>().iter()).any(|k| (k[0] - ex).hypot(k[1] - ez) < 0.9 * s) {
+                    if kept.iter().copied().chain(extra.iter().map(|e| [e.0, e.1])).any(|k| (k[0] - ex).hypot(k[1] - ez) < 0.9 * s) {
                         continue;
                     }
                     extra.push((ex, ez, bottom, top));
@@ -725,7 +707,7 @@ pub fn plan(inp: &Inputs) -> Plan {
         }
         for (x, z, bottom, top) in row.into_iter().chain(extra) {
             // a wall tells nothing of crown shapes: a neutral width / height
-            seeds.push((Seed { x, z, bottom, top, width: 0.6 * (top - bottom), colour: colours[&f.material], hints: hint_of(f.material), csp: false, yaw: None, carpet: false }, vec![i]));
+            seeds.push((Seed { x, z, bottom, top, width: 0.6 * (top - bottom), colour: colours[&f.material], hints: hint_of(f.material), csp: false, yaw: None, carpet: false }, Arc::new(vec![f.mesh])));
         }
     }
     for members in clusters.values() {
@@ -765,6 +747,7 @@ pub fn plan(inp: &Inputs) -> Plan {
         let h = hi[1] - lo[1];
         let w = (hi[0] - lo[0]).max(hi[2] - lo[2]);
         let ms: Vec<usize> = members.iter().map(|&m| m as usize).collect();
+        let meshes = Arc::new(ms.iter().map(|&m| frs[m].mesh).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
         // grass tufts chained across a bank: no card reaches GRASS_MAX,
         // the cluster's height is the slope (Brands Hatch's `bushes` tufts,
         // 0.18 m each, made 1..4 m "bushes" over the Paddock Hill banks)
@@ -782,10 +765,10 @@ pub fn plan(inp: &Inputs) -> Plan {
                 e.2 = e.2.max(f.hi[1]);
             }
             for (c, b, t) in cells.into_values() {
-                seeds.push((Seed { x: c[0], z: c[1], bottom: b, top: t, width: 0.6 * (t - b), colour, hints: hints.clone(), csp: false, yaw: None, carpet }, ms.clone()));
+                seeds.push((Seed { x: c[0], z: c[1], bottom: b, top: t, width: 0.6 * (t - b), colour, hints: hints.clone(), csp: false, yaw: None, carpet }, meshes.clone()));
             }
         } else {
-            seeds.push((Seed { x: (cx / a) as f32, z: (cz / a) as f32, bottom: lo[1], top: hi[1], width: w, colour, hints, csp: false, yaw: None, carpet }, ms));
+            seeds.push((Seed { x: (cx / a) as f32, z: (cz / a) as f32, bottom: lo[1], top: hi[1], width: w, colour, hints, csp: false, yaw: None, carpet }, meshes));
         }
     }
     let card_seeds = seeds.len();
@@ -806,7 +789,7 @@ pub fn plan(inp: &Inputs) -> Plan {
         seeds.retain(|(s, _)| !cleared(s.x, s.z));
         out.report.push(format!("  vegetation: {} CSP list(s), {} trees; they clear {} card plants", lists.lists, lists.trees.len(), before - seeds.len()));
         for t in &lists.trees {
-            seeds.push((Seed { x: t.pos[0], z: t.pos[2], bottom: t.pos[1], top: t.pos[1] + t.height, width: t.width, colour: t.colour, hints: t.model.clone(), csp: true, yaw: Some(t.yaw), carpet: false }, Vec::new()));
+            seeds.push((Seed { x: t.pos[0], z: t.pos[2], bottom: t.pos[1], top: t.pos[1] + t.height, width: t.width, colour: t.colour, hints: t.model.clone(), csp: true, yaw: Some(t.yaw), carpet: false }, Arc::default()));
         }
     }
     // ---- drawn ground near the plants (the soil outside the physics area)
@@ -933,17 +916,6 @@ pub fn plan(inp: &Inputs) -> Plan {
     }).collect();
     let dropped_road = placed.iter().filter(|p| matches!(p, Err(true))).count();
     let too_low = placed.iter().filter(|p| matches!(p, Err(false))).count();
-    // dev: ACECONV_VEG_DEBUG=<file> lists the seeds that found no place
-    if let Ok(f) = std::env::var("ACECONV_VEG_DEBUG") {
-        let mut rows = vec!["x\tz\tbottom\ttop\tsurface\thints".to_string()];
-        for (p, (s, _)) in placed.iter().zip(&seeds) {
-            if p.is_err() {
-                let k = g.below(s.x, s.bottom + 1.5, s.z).map(|h| scan.surfaces[h.surface].key.clone()).unwrap_or_default();
-                rows.push(format!("{:.1}\t{:.1}\t{:.1}\t{:.1}\t{k}\t{}", s.x, s.z, s.bottom, s.top, s.hints));
-            }
-        }
-        let _ = std::fs::write(f, rows.join("\n"));
-    }
     // ---- species and instances: first the family and the best species of
     // every plant; the most wanted species per family form the track's
     // palette; then each plant picks within the palette
@@ -959,12 +931,12 @@ pub fn plan(inp: &Inputs) -> Plan {
     }
     let mut wants: Vec<Want> = Vec::new();
     for p in placed.into_iter().flatten() {
-        let (s, members) = &seeds[p.seed];
+        let (s, meshes) = &seeds[p.seed];
         let fam = if (p.height < GRASS_MAX || s.carpet) && !s.csp {
             grass_cards += 1;
             if inp.grass_on {
-                for &m in members {
-                    used_meshes[frs[m].mesh] = true;
+                for &m in &**meshes {
+                    used_meshes[m] = true;
                 }
             }
             continue;
@@ -994,12 +966,9 @@ pub fn plan(inp: &Inputs) -> Plan {
     }
     let mut plants: Vec<Plant> = Vec::new();
     let mut narrowed = 0usize;
-    // dev: ACECONV_VEG_PLANTS=<file> lists every placed plant and its seed
-    let dump_to = std::env::var("ACECONV_VEG_PLANTS").ok();
-    let mut dump = dump_to.as_ref().map(|_| vec!["x\ty\tz\theight\twidth\tfamily\tcarpet\tmembers\tmaterials\tseed_h\tspecies\tcrown\troom\tcolour\tspecies_colour".to_string()]);
     for w in wants {
         let Want { p, fam, f, h, dist } = w;
-        let (s, members) = &seeds[p.seed];
+        let (s, meshes) = &seeds[p.seed];
         let Some(sp) = pick_in(inp.cat, fam, &f, inp.climate, h, palette.get(&fam).map(|v| v.as_slice())) else {
             no_species += 1;
             continue;
@@ -1023,20 +992,13 @@ pub fn plan(inp: &Inputs) -> Plan {
         let yaw = if card { 0.0 } else { s.yaw.unwrap_or_else(|| super::bakes::unit_of(h.rotate_left(17)) * 360.0 - 180.0) };
         let scale = if card { [k; 3] } else { [k * wk * j(5), k, k * wk * j(11)] };
         let wk = if card { 1.0 } else { wk };
-        if let Some(d) = dump.as_mut() {
-            let mats: std::collections::BTreeSet<&str> = members.iter().map(|&m| scan.material(frs[m].material).name.as_str()).collect();
-            d.push(format!("{:.1}\t{:.1}\t{:.1}\t{:.2}\t{:.2}\t{:?}\t{}\t{}\t{}\t{:.2}\t{}\t{:.2}\t{:.1}\t{}\t{}", p.pos[0], p.pos[1], p.pos[2], p.height, p.width, fam, s.carpet, members.len(), mats.into_iter().collect::<Vec<_>>().join(","), s.top - s.bottom, spc.name, spc.width * k * wk, p.room, fmt3(s.colour), fmt3(spc.colour)));
-        }
         plants.push(Plant {
             species: sp, pos: [p.pos[0], p.pos[1] - SINK, p.pos[2]], yaw, scale,
             height: spc.height * k, width: spc.width * k * wk, csp: s.csp, dist,
         });
-        for &m in members {
-            used_meshes[frs[m].mesh] = true;
+        for &m in &**meshes {
+            used_meshes[m] = true;
         }
-    }
-    if let (Some(f), Some(d)) = (dump_to, dump) {
-        let _ = std::fs::write(f, d.join("\n"));
     }
     // ---- drop the replaced cards (meshes mostly of flat fragments stay:
     // one lying leaf in a mesh kept all of Ebisu's 580 000 m2 of tree
@@ -1201,8 +1163,7 @@ pub fn canopies(plan: &Plan, cat: &Catalogue) -> (Occ, Occ) {
             out.push(([bot, u, v], a));
         }
     };
-    // calibration knob (ACECONV_CANOPY_SCALE): crown radii x this
-    let k = std::env::var("ACECONV_CANOPY_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(CANOPY_SCALE);
+    let k = CANOPY_SCALE;
     for p in &plan.plants {
         let s = &cat.species[p.species];
         let (cy, ry) = if s.conifer { (0.5, 0.45) } else { (0.62, 0.35) };

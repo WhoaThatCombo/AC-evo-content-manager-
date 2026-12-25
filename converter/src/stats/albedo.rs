@@ -20,11 +20,7 @@ use crate::det::HashMap;
 
 use crate::io::material::{get_prop, get_slot};
 use crate::io::pb::{self, Msg};
-
-fn lin(v: u8) -> f32 {
-    let c = v as f32 / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
+use crate::io::texture::srgb_to_lin as lin;
 
 /// One small single-page mip of a `.texture` (`page(i)` returns page i of
 /// its `.texturemips`, 64 KiB), decoded: (width, height, RGBA texels,

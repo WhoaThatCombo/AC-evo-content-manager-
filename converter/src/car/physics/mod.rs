@@ -174,9 +174,6 @@ impl<'a> Ctx<'a> {
     pub fn ini(&self, name: &str) -> &Ini {
         self.car.ini(name)
     }
-    pub fn data_path(&self, file: &str) -> String {
-        format!("{}\\data\\{file}", self.base)
-    }
     /// A file of the package or (read-only) of the game.
     pub fn read_any(&self, path: &str) -> Option<Vec<u8>> {
         if let Some(k) = self.files.find_ci(path) {
@@ -205,10 +202,6 @@ impl<'a> Ctx<'a> {
     }
     pub fn note(&mut self, s: impl Into<String>) {
         self.notes.push(s.into());
-    }
-    /// A CarData path field's value (a donor file renamed by the identity stage).
-    pub fn cd_path_of(&self, num: u32) -> Option<String> {
-        self.cd.str(num)
     }
 }
 

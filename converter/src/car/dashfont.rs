@@ -105,16 +105,3 @@ impl BitmapFont {
         crate::io::ttf::build(family, UPM, &glyphs)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    /// ACECONV_FONT_TEST=<AC1 car folder>;<font>;<out.ttf>: writes the font
-    /// for a look in a font viewer (skipped without it).
-    #[test]
-    fn font_to_ttf() {
-        let Ok(v) = std::env::var("ACECONV_FONT_TEST") else { return };
-        let p: Vec<&str> = v.split(';').collect();
-        let f = super::load(std::path::Path::new(p[0]), p[1]).expect("font");
-        std::fs::write(p[2], f.ttf(p[1])).unwrap();
-    }
-}

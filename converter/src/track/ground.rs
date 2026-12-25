@@ -232,25 +232,6 @@ impl Ground {
         best
     }
 
-    /// Like `nearest`, preferring drivable surfaces within `reach` metres
-    /// of `y` over anything else (spawn snapping: a car above a road under
-    /// a bridge).
-    pub fn nearest_drivable(&self, x: f32, y: f32, z: f32, reach: f32) -> Option<Hit> {
-        let hs = self.hits(x, z);
-        hs.iter().filter(|h| h.drivable && (h.y - y).abs() <= reach).min_by(|a, b| (a.y - y).abs().partial_cmp(&(b.y - y).abs()).unwrap()).copied()
-            .or_else(|| self.nearest(x, y, z))
-    }
-
-    /// The surface index at a point (the nearest surface in height).
-    pub fn surface_at(&self, x: f32, y: f32, z: f32) -> Option<usize> {
-        self.nearest(x, y, z).map(|h| h.surface)
-    }
-
-    /// Every triangle whose surface is in `surfaces`.
-    pub fn triangles_of<'a>(&'a self, surfaces: &'a [usize]) -> impl Iterator<Item = &'a Tri> + 'a {
-        self.tris.iter().filter(move |t| surfaces.contains(&(t.surface as usize)))
-    }
-
     /// Every triangle.
     pub fn triangles(&self) -> &[Tri] {
         &self.tris
@@ -302,12 +283,9 @@ mod tests {
         assert_eq!((h.y, h.surface, h.drivable), (1.0, 0, true));
         assert!(g.below(5.0, 0.5, 5.0).is_none());
         assert_eq!(g.nearest(5.0, 4.5, 5.0).unwrap().y, 6.0);
-        assert_eq!(g.nearest_drivable(5.0, 4.5, 5.0, 4.0).unwrap().y, 1.0);
         assert_eq!(g.hits(2.0, 7.0).len(), 2);
         assert!(g.below(-1.0, 10.0, 5.0).is_none());
-        assert_eq!(g.surface_at(9.9, 1.2, 0.1), Some(0));
         assert_eq!(g.drivable_bounds(), ([0.0, 0.0], [10.0, 10.0]));
-        assert_eq!(g.triangles_of(&[1]).count(), 2);
         // a slope: y = x / 10
         let s = vec![Tri { v: [[0.0, 0.0, 0.0], [10.0, 1.0, 0.0], [0.0, 0.0, 10.0]], surface: 0 }];
         let g = Ground::from_triangles(s, vec![true]);

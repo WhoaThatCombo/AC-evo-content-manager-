@@ -54,7 +54,6 @@ pub struct Identity {
     /// the brand is a stock one (branding comes from the game)
     pub stock_brand: bool,
     pub year: u32,
-    pub folder: String,
 }
 
 impl Identity {
@@ -81,7 +80,7 @@ pub fn identity(car: &Car, id: Option<&str>, taken: &HashSet<String>, brands: &c
     let year = car.ui("year").and_then(|y| y.parse::<f64>().ok()).map(|y| y as u32).filter(|y| (1880..=2100).contains(y))
         .or_else(|| year_in_text(&display, car.ui("description").as_deref()))
         .unwrap_or(YEAR_UNKNOWN);
-    Identity { id, stem, display, brand, brand_name, brand_display, stock_brand, year, folder: car.folder.clone() }
+    Identity { id, stem, display, brand, brand_name, brand_display, stock_brand, year }
 }
 
 /// The rename pairs of a clone.
@@ -426,7 +425,7 @@ mod tests {
 
     #[test]
     fn clone_renames() {
-        let ident = Identity { id: "ks_bmw_m3_e30_x1y2z".into(), stem: "bmw_m3_e30_x1y2z".into(), display: "BMW".into(), brand: "bmw".into(), brand_name: "BMW".into(), brand_display: "BMW".into(), stock_brand: true, year: 1988, folder: "bmw".into() };
+        let ident = Identity { id: "ks_bmw_m3_e30_x1y2z".into(), stem: "bmw_m3_e30_x1y2z".into(), display: "BMW".into(), brand: "bmw".into(), brand_name: "BMW".into(), brand_display: "BMW".into(), stock_brand: true, year: 1988 };
         let mut m = Msg::default();
         m.set_str(1, "content\\cars\\ks_modded_car\\presets\\preset_modded_car_mech_1.mechanicalcarpreset");
         m.set_str(2, "modded_brand");

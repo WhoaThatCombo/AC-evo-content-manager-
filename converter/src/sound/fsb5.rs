@@ -4,7 +4,7 @@
 //!
 //! A second decoder drives FMOD Core from the game's own fmod.dll
 //! (CreateSound OPENMEMORY|OPENONLY|CREATESTREAM, one subsound per sample,
-//! ReadData) to cross-check the in-house one: ACECONV_FMOD_DECODE=1.
+//! ReadData) to cross-check the in-house one (examples/dev/sounddecode.rs).
 
 use anyhow::{anyhow, bail, Result};
 use std::ffi::{c_char, c_int, c_uint, c_void};
@@ -185,11 +185,6 @@ pub fn decode_blob(b: &[u8], info: &BlobInfo) -> Result<Vec<Vec<u8>>> {
         p.resize(frames * s.channels as usize * 2, 0);
         Ok(p)
     }).collect()
-}
-
-/// ACECONV_FMOD_DECODE=1: decode through the game's fmod.dll instead.
-pub fn use_fmod() -> bool {
-    std::env::var("ACECONV_FMOD_DECODE").as_deref() == Ok("1")
 }
 
 // ---------------------------------------------------------------- FMOD decode (cross-check)

@@ -82,7 +82,7 @@ fn vec3(m: Option<Msg>, d: f32) -> V3 {
 /// folder). Most of the game's tracks have some that lie and look elsewhere:
 /// imola's pit places are written from the middle of its pit lane. One put
 /// in several places is left out.
-pub fn places(main: &Scene) -> BTreeMap<String, Xf> {
+pub(super) fn places(main: &Scene) -> BTreeMap<String, Xf> {
     let mut out: BTreeMap<String, Xf> = BTreeMap::new();
     let mut twice = BTreeSet::new();
     for e in main.entities() {
@@ -272,7 +272,7 @@ pub fn wanted(p: &Project) -> bool {
 /// the main one; `reach`: which of them the layout loads that is changed.
 /// `read`: a mesh by its path. `guid`: a new entity's number.
 #[allow(clippy::too_many_arguments)]
-pub fn change(p: &Project, id: &str, scenes: &mut BTreeMap<String, Scene>, main: &str, reach: &dyn Fn(&str) -> bool, read: &dyn Fn(&str) -> Option<Vec<u8>>, guid: &mut dyn FnMut(&str) -> u64) -> Result<Did> {
+pub(super) fn change(p: &Project, id: &str, scenes: &mut BTreeMap<String, Scene>, main: &str, reach: &dyn Fn(&str) -> bool, read: &dyn Fn(&str) -> Option<Vec<u8>>, guid: &mut dyn FnMut(&str) -> u64) -> Result<Did> {
     let mut did = Did::default();
     let mut gone: Vec<(String, V3, bool)> = p.removed.iter().filter_map(|r| unkey(r)).map(|(n, at)| (n, at, false)).collect();
     let moved: Vec<(&Object, String, V3)> = p.of_kind("scenery").filter_map(|o| Some((o, base_name(o.s("mesh")?), o.v3("was")?))).collect();

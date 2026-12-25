@@ -235,19 +235,9 @@ pub fn net(kind: Kind, scale: u32) -> Option<&'static Net> {
     nets().iter().find(|n| n.kind == kind.id() && n.scale == scale)
 }
 
-/// The scales there are networks for.
-pub fn scales(kind: Kind) -> Vec<u32> {
-    nets().iter().filter(|n| n.kind == kind.id()).map(|n| n.scale).collect()
-}
-
 /// FNV-1a of the embedded weights (part of the upscale cache key).
 pub fn weights_hash() -> u64 {
     WEIGHTS.iter().fold(0xcbf29ce484222325u64, |h, &c| (h ^ c as u64).wrapping_mul(0x100000001b3))
-}
-
-/// Weight bytes and parameter count (for notes / docs).
-pub fn size() -> (usize, usize) {
-    (WEIGHTS.len(), nets().iter().flat_map(|n| &n.layers).map(|l| l.w.len() + l.b.len() + 2 * l.mp.len()).sum())
 }
 
 /// The requantisation: (acc x M + 2^(sh-1)) >> sh, M by the sign of acc.
@@ -260,6 +250,7 @@ pub fn requant(acc: i32, mp: i32, mn: i32, sh: u32) -> i32 {
 /// The same value in 32-bit pieces, as the GPU shader and the AVX2 path
 /// compute it (|M| <= 2^14, 16 <= sh <= 30).
 #[inline(always)]
+#[cfg(test)]
 pub fn requant_split(acc: i32, mp: i32, mn: i32, sh: u32) -> i32 {
     let m = if acc >= 0 { mp } else { mn };
     let (hi, lo) = (acc >> 16, acc & 0xffff);
@@ -436,7 +427,7 @@ fn conv(j: &Job, out16: &mut [i16], out32: &mut [i32]) {
     #[cfg(target_arch = "x86_64")]
     {
         static AVX2: OnceLock<bool> = OnceLock::new();
-        if *AVX2.get_or_init(|| std::is_x86_feature_detected!("avx2") && std::env::var_os("ACECONV_SR_NOAVX").is_none()) {
+        if *AVX2.get_or_init(|| std::is_x86_feature_detected!("avx2")) {
             // SAFETY: AVX2 is present
             return unsafe { avx2::conv(j, out16, out32) };
         }
@@ -796,9 +787,7 @@ mod tests {
                 assert!(net(k, s).is_some(), "{k:?} x{s}");
             }
         }
-        let (bytes, params) = size();
-        assert!(bytes < 3 << 19, "{bytes} bytes");
-        assert!(params > 0);
+        assert!(WEIGHTS.len() < 3 << 19, "{} bytes", WEIGHTS.len());
     }
 
     /// The split requantisation (GPU / AVX2) is the i64 one, at the edges

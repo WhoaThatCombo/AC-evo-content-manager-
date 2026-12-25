@@ -19,8 +19,6 @@ pub trait TyreCurve: Send + Sync {
     /// (lateral, longitudinal) force in N; `alpha` rad, `sr` negative when
     /// braking, `speed` the road speed in m/s.
     fn force(&self, fz: f64, alpha: f64, sr: f64, speed: f64) -> (f64, f64);
-    /// a representative load (the source's reference load)
-    fn fz_ref(&self) -> f64;
     /// whether the source fixes the longitudinal slip stiffness (else the
     /// fit matches longitudinal force in slip normalised to the peak)
     fn long_stiffness_known(&self) -> bool {
@@ -146,32 +144,10 @@ pub struct Axle {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Engine {
-    /// crank torque at full throttle, (rpm, N m)
-    pub torque: Vec<(f64, f64)>,
-    pub idle: f64,
-    pub limiter: f64,
-    /// forward ratios, first gear first
-    pub gears: Vec<f64>,
-    pub final_drive: f64,
-    /// 0 RWD, 1 FWD, 2 four-wheel drive
-    pub driven: u8,
-}
-
-#[derive(Clone, Debug, Default)]
 pub struct Aero {
     /// downforce coefficient x area per axle (front, rear), m^2, and drag
     pub cl_area: [f64; 2],
     pub cd_area: f64,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Material {
-    pub name: String,
-    pub shader: String,
-    /// (slot, texture name)
-    pub textures: Vec<(String, String)>,
-    pub params: Vec<(String, f32)>,
 }
 
 pub struct SourceCar {
@@ -190,12 +166,9 @@ pub struct SourceCar {
     pub axles: [Axle; 2],
     pub compounds: Vec<Compound>,
     pub default_compound: usize,
-    pub engine: Engine,
-    /// total brake torque N m and the front share 0..1
-    pub brake_torque: f64,
+    /// front share of the brake torque, 0..1
     pub brake_front: f64,
     pub aero: Aero,
-    pub materials: Vec<Material>,
 }
 
 impl SourceCar {

@@ -3,7 +3,6 @@
 //! AC1 Custom Shaders Patch config, uniform mask textures, per-section edits
 //! of an encoded `.mesh`, camera / emitter angles.
 
-use crate::det::HashMap;
 
 use crate::ac1::car::Car;
 use crate::files::Files;
@@ -226,11 +225,6 @@ pub fn section_vertices(lod: &Msg) -> Vec<(String, Vec<u32>)> {
     out
 }
 
-/// Every LOD body of a mesh, opened for editing.
-pub fn lod_indices(top: &Msg) -> Vec<usize> {
-    top.idx(5)
-}
-
 /// f32 stream `f` of a LOD (positions f5, colours f13, ...).
 pub fn stream(lod: &Msg, f: u32) -> Vec<f32> {
     lod.bytes(f).map(|b| b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()).unwrap_or_default()
@@ -238,31 +232,6 @@ pub fn stream(lod: &Msg, f: u32) -> Vec<f32> {
 
 pub fn set_stream(lod: &mut Msg, f: u32, v: &[f32]) {
     lod.set(f, Val::Bytes(crate::io::pb::f32_bytes(v)));
-}
-
-/// Section name -> (min, max) of its LOD0 vertices, for a mesh in `files`.
-pub fn section_bounds(files: &Files, mesh: &str) -> HashMap<String, ([f32; 3], [f32; 3])> {
-    let mut out = HashMap::default();
-    let Some(top) = files.get(mesh).and_then(|b| Msg::parse(b).ok()) else { return out };
-    let Some(lod) = top.subs(5).into_iter().next() else { return out };
-    let pos = stream(&lod, 5);
-    for (name, vs) in section_vertices(&lod) {
-        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for v in vs {
-            let i = v as usize * 3;
-            if i + 2 >= pos.len() {
-                continue;
-            }
-            for k in 0..3 {
-                lo[k] = lo[k].min(pos[i + k]);
-                hi[k] = hi[k].max(pos[i + k]);
-            }
-        }
-        if lo[0].is_finite() {
-            out.insert(name, (lo, hi));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

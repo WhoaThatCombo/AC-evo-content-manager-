@@ -131,17 +131,6 @@ pub fn nums_of(v: &str) -> Vec<f64> {
     v.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).filter_map(num_of).collect()
 }
 
-/// Free-function forms of the accessors.
-pub fn get<'a>(ini: &'a Ini, section: &str, key: &str) -> Option<&'a str> {
-    ini.get(section, key)
-}
-pub fn num(ini: &Ini, section: &str, key: &str) -> Option<f64> {
-    ini.num(section, key)
-}
-pub fn nums(ini: &Ini, section: &str, key: &str) -> Vec<f64> {
-    ini.nums(section, key)
-}
-
 /// A `.lut` file, or an inline `(|x=y|x=y|)` value.
 pub fn lut(text: &str) -> Vec<(f64, f64)> {
     let t = text.trim();

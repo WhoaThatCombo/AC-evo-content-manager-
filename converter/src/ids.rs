@@ -32,10 +32,10 @@ use std::path::{Path, PathBuf};
 
 const B36: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
-pub fn fnv1a64(s: &str) -> u64 {
+pub fn fnv1a64(s: impl AsRef<[u8]>) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= b as u64;
+    for b in s.as_ref() {
+        h ^= *b as u64;
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h

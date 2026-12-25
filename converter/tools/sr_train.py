@@ -7,7 +7,7 @@ network per map kind (graphic, photo, normal, mask) and scale (2, 4).
 
 Data: the converter's example srdata writes data/train/<kind>_x<s>_{hr,lr}.u8
 (192 px HR crops, raw u8 H x W x C) and data/eval/<kind>/*.png:
-  cargo run --release --example srdata -- <SR_ROOT>/data <AC1 cars dir> <list>
+  cargo run --release --example dev -- srdata <SR_ROOT>/data <AC1 cars dir> <list>
 f32 stage: F 56, 4 hidden convs, 50k iterations of batch 32, L1, Adam with a
 one-cycle schedule (max 1e-3), gradient norm clipped at 0.5.
 Integer stage (--qat): per-channel activation steps calibrated on the f32

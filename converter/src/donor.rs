@@ -835,6 +835,20 @@ pub fn ensure(content: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((zp, dir.join("refmats")))
 }
 
+/// (donor zip, refmats dir). Our own donor, built from the game's
+/// content.kspkg into the donor cache (`ensure`: first use, and
+/// again after a game update). ACECONV_DONOR=<zip> / ACECONV_REFMATS=<dir>
+/// override either one explicitly.
+pub fn paths() -> Result<(PathBuf, PathBuf)> {
+    let donor = std::env::var_os("ACECONV_DONOR").map(PathBuf::from);
+    let refmats = std::env::var_os("ACECONV_REFMATS").map(PathBuf::from);
+    if let (Some(d), Some(r)) = (&donor, &refmats) {
+        return Ok((d.clone(), r.clone()));
+    }
+    let (d, r) = ensure(&crate::io::gamedir::evo_content())?;
+    Ok((donor.unwrap_or(d), refmats.unwrap_or(r)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

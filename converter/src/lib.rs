@@ -22,7 +22,6 @@ pub mod ac1 {
     pub mod tyre;
     pub mod ui;
 }
-pub mod batch;
 pub mod car;
 pub mod det;
 pub mod donor;

@@ -16,7 +16,7 @@
 //! (`long_stiffness_known`), longitudinal force is compared in slip
 //! normalised to each curve's own peak and the template's stiffness stays.
 
-use super::sctm::Sctm;
+use super::sctm::{Sctm, Slip};
 use crate::source::TyreCurve;
 
 pub const SPEED: f64 = 20.0;
@@ -54,15 +54,18 @@ fn lat(t: &dyn Fn(f64, f64, f64) -> (f64, f64), fz: f64, deg: f64) -> f64 {
 /// (peak |Fx|, slip ratio there) on one side (sign -1 braking)
 fn long_peak(t: &dyn Fn(f64, f64, f64) -> (f64, f64), fz: f64, sign: f64) -> (f64, f64) {
     let mut best = (0.0, 0.05);
-    let mut s = 0.002;
-    while s < 0.6 {
+    for s in long_grid() {
         let f = t(fz, 0.0, sign * s).1.abs();
         if f > best.0 {
             best = (f, s);
         }
-        s *= 1.04;
     }
     best
+}
+
+/// The slip ratios `long_peak` looks at.
+fn long_grid() -> impl Iterator<Item = f64> {
+    std::iter::successors(Some(0.002), |s| Some(s * 1.04)).take_while(|s| *s < 0.6)
 }
 
 fn lat_peak(t: &dyn Fn(f64, f64, f64) -> (f64, f64), fz: f64) -> (f64, f64) {
@@ -102,23 +105,58 @@ fn sample(src: &dyn Fn(f64, f64, f64) -> (f64, f64), fz_static: f64) -> Target {
     Target { fz, y, x }
 }
 
+/// Every slip `cost` asks for, made once a fit: thousands of compounds are
+/// tried on them, and none changes what a slip alone gives.
+struct Slips {
+    /// per lateral sample
+    y: Vec<Slip>,
+    /// per side: the places a curve's own peak is looked for, each with the
+    /// longitudinal samples around it (the last: none stands out)
+    peak: [Vec<(Slip, [Slip; SR_U.len()])>; 2],
+    /// per load and side: the samples around the source's peak
+    x: Vec<[[Slip; SR_U.len()]; 2]>,
+}
+
+impl Slips {
+    fn new(t: &Target, evo: &Sctm, norm_x: bool) -> Slips {
+        let around = |sg: f64, sp: f64| SR_U.map(|u| evo.slip(0.0, sg * u * sp, SPEED));
+        Slips {
+            y: ALPHAS.iter().map(|a| evo.slip(a.to_radians(), 0.0, SPEED)).collect(),
+            peak: [-1.0, 1.0].map(|sg| if norm_x { long_grid().chain([0.05]).map(|s| (evo.slip(0.0, sg * s, SPEED), around(sg, s))).collect() } else { Vec::new() }),
+            x: t.x.iter().map(|x| [around(-1.0, x[0].0), around(1.0, x[1].0)]).collect(),
+        }
+    }
+}
+
 /// Sum of squared normalised errors of `evo` against the target (and the parts).
-fn cost(t: &Target, evo: &Sctm, norm_x: bool) -> (f64, f64, f64) {
-    let e = |fz: f64, a: f64, s: f64| evo.force(fz, a, s, SPEED);
+fn cost(t: &Target, slips: &Slips, evo: &Sctm, norm_x: bool) -> (f64, f64, f64) {
     let (mut cy, mut cx, mut ny, mut nx) = (0.0, 0.0, 0.0, 0.0);
     for (i, &fz) in t.fz.iter().enumerate() {
+        let load = evo.load(fz);
         let (ys, peak) = &t.y[i];
         for (k, &a) in ALPHAS.iter().enumerate() {
             let w = if a > 45.0 { 0.3 } else if a > 20.0 { 0.5 } else { 1.0 };
-            cy += w * ((lat(&e, fz, a) - ys[k]) / peak).powi(2);
+            cy += w * ((evo.fy(&load, &slips.y[k]) - ys[k]) / peak).powi(2);
             ny += w;
         }
-        for (side, sg) in [-1.0, 1.0].iter().enumerate() {
-            let (sp_src, xs) = &t.x[i][side];
+        for side in 0..2 {
+            let xs = &t.x[i][side].1;
             let peak = xs.iter().cloned().fold(1.0, f64::max);
-            let sp = if norm_x { long_peak(&e, fz, *sg).1 } else { *sp_src };
-            for (k, u) in SR_U.iter().enumerate() {
-                cx += ((e(fz, 0.0, sg * u * sp).1.abs() - xs[k]) / peak).powi(2);
+            let at = if norm_x {
+                let l = &slips.peak[side];
+                let mut best = (0.0, l.len() - 1);
+                for (j, (s, _)) in l[..l.len() - 1].iter().enumerate() {
+                    let f = evo.fx(&load, s).abs();
+                    if f > best.0 {
+                        best = (f, j);
+                    }
+                }
+                &l[best.1].1
+            } else {
+                &slips.x[i][side]
+            };
+            for (k, s) in at.iter().enumerate() {
+                cx += ((evo.fx(&load, s).abs() - xs[k]) / peak).powi(2);
                 nx += 1.0;
             }
         }
@@ -218,7 +256,8 @@ pub fn fit(src: &dyn TyreCurve, grip_k: f64, fz_static: f64, template: &Sctm) ->
         long_peak(&s, fz_static, -1.0).0 / xb - 1.0,
     ];
     let step = [0.05, 0.03, 0.5, 0.05, 0.05, 1.0, 0.05, 0.03, 0.05, 1.0, 0.02];
-    let f = |p: &[f64]| cost(&t, &decode(&base, p), norm_x).0;
+    let slips = Slips::new(&t, &base, norm_x);
+    let f = |p: &[f64]| cost(&t, &slips, &decode(&base, p), norm_x).0;
     let mut best = nelder_mead(&f, &x0, &step, 1500);
     // one restart from the result (the simplex collapses on ridges)
     best = nelder_mead(&f, &best, &step.map(|v| v * 0.3), 1500);
@@ -236,7 +275,7 @@ pub fn error(src: &dyn TyreCurve, grip_k: f64, fz_static: f64, evo: &Sctm) -> Er
     let e = |fz: f64, a: f64, sr: f64| evo.force(fz, a, sr, SPEED);
     let norm_x = !src.long_stiffness_known();
     let t = sample(&s, fz_static);
-    let (_, rms_y, rms_x) = cost(&t, evo, norm_x);
+    let (_, rms_y, rms_x) = cost(&t, &Slips::new(&t, evo, norm_x), evo, norm_x);
     let (ps, as_) = lat_peak(&s, fz_static);
     let (pe, ae) = lat_peak(&e, fz_static);
     let pct = |a: f64, b: f64| (a / b - 1.0) * 100.0;
@@ -262,9 +301,6 @@ mod tests {
     impl TyreCurve for Evo {
         fn force(&self, fz: f64, a: f64, sr: f64, v: f64) -> (f64, f64) {
             self.0.force(fz, a, sr, v)
-        }
-        fn fz_ref(&self) -> f64 {
-            self.0.fz0
         }
     }
 

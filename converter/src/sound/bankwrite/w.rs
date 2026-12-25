@@ -114,19 +114,6 @@ impl W {
         }
         self
     }
-    /// `LIST <typ>` holding `LCNT` + one item per element (empty: no LCNT).
-    pub fn items<T>(&mut self, typ: &[u8; 4], items: &[T], mut f: impl FnMut(&mut W, &T)) -> &mut Self {
-        self.list(typ, |w| {
-            if !items.is_empty() {
-                w.chunk(b"LCNT", |c| {
-                    c.u32(items.len() as u32);
-                });
-                for it in items {
-                    f(w, it);
-                }
-            }
-        })
-    }
 }
 
 /// Trigger-condition / parameter code list: u32 byte length + entries.

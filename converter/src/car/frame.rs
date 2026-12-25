@@ -302,11 +302,6 @@ impl Frame {
         o
     }
 
-    /// A kn5 node's world matrix in EVO car space.
-    pub fn node_evo(&self, name: &str) -> Option<M4> {
-        self.node_world.get(name).map(|m| self.evo_m(m))
-    }
-
     /// The tyre sizes of a corner's axle.
     pub fn tyre(&self, corner: &str) -> Tyre {
         if corner.ends_with('F') { self.tyres[0] } else { self.tyres[1] }

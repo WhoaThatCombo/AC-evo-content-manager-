@@ -30,6 +30,7 @@
 //! the bind pose is the kn5 pose and vertices stay in car space. Clip frames
 //! = the ksanim locals in the same frame (row-vector, translation 12..14).
 
+use crate::car::frame::mul;
 use anyhow::Result;
 use std::collections::BTreeMap;
 use crate::det::{HashMap, HashSet};
@@ -52,16 +53,6 @@ pub const EXT_ROOT: &str = "CAR_BODY";
 pub const INT_ROOT: &str = "COCKPIT_HR";
 
 const I4: M4 = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
-
-fn mul(a: &M4, b: &M4) -> M4 {
-    let mut o = [0f64; 16];
-    for r in 0..4 {
-        for c in 0..4 {
-            o[r * 4 + c] = (0..4).map(|k| a[r * 4 + k] * b[k * 4 + c]).sum();
-        }
-    }
-    o
-}
 
 fn f64m(m: &[f32; 16]) -> M4 {
     m.map(|x| x as f64)
@@ -673,9 +664,6 @@ impl Plan {
                 bones[i] = bone_msg(&int_name(n), "STEER_BASE", &mul(m, &inv));
             }
         }
-    }
-    pub fn is_empty(&self) -> bool {
-        self.bones.is_empty()
     }
     /// `bone_msgs` as skeleton entries (for the body stage).
     pub fn bone_list(&self, interior: bool) -> Vec<crate::car::geometry::Bone> {

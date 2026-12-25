@@ -9,6 +9,7 @@
 //! "1024" (64 KiB in 64-byte units) per page.
 
 use anyhow::{anyhow, bail, Result};
+use std::borrow::Cow;
 
 use crate::io::pb::{self, Msg, Val};
 
@@ -112,13 +113,41 @@ pub struct Image {
 
 fn u32le(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
 
-/// texture2ddecoder writes 0xAARRGGBB words.
-fn argb_words_to_rgba(words: &[u32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(words.len() * 4);
-    for &w in words {
-        out.extend_from_slice(&[(w >> 16) as u8, (w >> 8) as u8, w as u8, (w >> 24) as u8]);
+type Blocks = fn(&[u8], usize, usize, &mut [u32]) -> Result<(), &'static str>;
+
+/// A thread of the pool decodes its picture by itself: while it waited for
+/// strips it would start on another picture, and they would pile up.
+fn in_pool() -> bool {
+    rayon::current_thread_index().is_some()
+}
+
+/// A block-compressed picture (4x4 blocks of `size` bytes, row by row) to
+/// RGBA8. No block depends on another: strips of rows, in parallel.
+fn blocks(data: &[u8], w: usize, h: usize, size: usize, decode: Blocks) -> Result<Vec<u8>, &'static str> {
+    use rayon::prelude::*;
+    const ROWS: usize = 64;
+    let row = w.div_ceil(4) * size;
+    if data.len() < row * h.div_ceil(4) {
+        return Err("Not enough data to decode image!");
     }
-    out
+    let mut px = vec![0u8; w * h * 4];
+    let one = |words: &mut Vec<u32>, (out, d): (&mut [u8], &[u8])| {
+        words.resize(out.len() / 4, 0);
+        decode(d, w, out.len() / 4 / w, words)?;
+        // the decoder writes 0xAARRGGBB words
+        for (o, v) in out.chunks_exact_mut(4).zip(words.iter()) {
+            o.copy_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, *v as u8, (v >> 24) as u8]);
+        }
+        Ok::<(), &'static str>(())
+    };
+    let (o, d) = (w * ROWS * 4, row * ROWS / 4);
+    if in_pool() {
+        let mut words = Vec::new();
+        px.chunks_mut(o).zip(data.chunks(d)).try_for_each(|x| one(&mut words, x))?;
+    } else {
+        px.par_chunks_mut(o).zip(data.par_chunks(d)).try_for_each_init(Vec::new, one)?;
+    }
+    Ok(px)
 }
 
 /// Decode a DDS (DXT1/3/5, ATI1/2, BC7 via DX10, uncompressed 32-bit) to
@@ -165,15 +194,14 @@ pub fn decode_dds(b: &[u8]) -> Result<Image> {
         };
     }
     let data = &b[off..];
-    let mut words = vec![0u32; (w * h) as usize];
     let (wu, hu) = (w as usize, h as usize);
-    let r = match kind.as_str() {
-        "DXT1" => texture2ddecoder::decode_bc1(data, wu, hu, &mut words),
-        "DXT2" | "DXT3" => texture2ddecoder::decode_bc2(data, wu, hu, &mut words),
-        "DXT4" | "DXT5" => texture2ddecoder::decode_bc3(data, wu, hu, &mut words),
-        "ATI1" | "BC4U" => texture2ddecoder::decode_bc4(data, wu, hu, &mut words),
-        "ATI2" | "BC5U" => texture2ddecoder::decode_bc5(data, wu, hu, &mut words),
-        "BC7" => texture2ddecoder::decode_bc7(data, wu, hu, &mut words),
+    let (size, decode): (usize, Blocks) = match kind.as_str() {
+        "DXT1" => (8, texture2ddecoder::decode_bc1),
+        "DXT2" | "DXT3" => (16, texture2ddecoder::decode_bc2),
+        "DXT4" | "DXT5" => (16, texture2ddecoder::decode_bc3),
+        "ATI1" | "BC4U" => (8, texture2ddecoder::decode_bc4),
+        "ATI2" | "BC5U" => (16, texture2ddecoder::decode_bc5),
+        "BC7" => (16, texture2ddecoder::decode_bc7),
         "BGRA" | "RGBA" => {
             let n = wu * hu * 4;
             if data.len() < n {
@@ -212,20 +240,24 @@ pub fn decode_dds(b: &[u8]) -> Result<Image> {
                 let max = m >> shift;
                 (((v & m) >> shift) as u64 * 255 / max as u64) as u8
             };
-            let mut px = Vec::with_capacity(wu * hu * 4);
-            for p in data[..n].chunks_exact(bpp) {
-                let mut v = 0u32;
-                for (i, &byte) in p.iter().enumerate() {
-                    v |= (byte as u32) << (8 * i);
+            use rayon::prelude::*;
+            let mut px = vec![0u8; wu * hu * 4];
+            let rows = if in_pool() { hu } else { 64 };
+            px.par_chunks_mut(rows * wu * 4).zip(data[..n].par_chunks(rows * wu * bpp)).for_each(|(out, row)| {
+                for (o, p) in out.chunks_exact_mut(4).zip(row.chunks_exact(bpp)) {
+                    let mut v = 0u32;
+                    for (i, &byte) in p.iter().enumerate() {
+                        v |= (byte as u32) << (8 * i);
+                    }
+                    o.copy_from_slice(&masks.map(|m| chan(v, m)));
                 }
-                px.extend_from_slice(&[chan(v, masks[0]), chan(v, masks[1]), chan(v, masks[2]), chan(v, masks[3])]);
-            }
+            });
             return Ok(Image { w, h, px });
         }
         k => bail!("unsupported DDS kind {k}"),
     };
-    r.map_err(|e| anyhow!("decode {kind}: {e}"))?;
-    Ok(Image { w, h, px: argb_words_to_rgba(&words) })
+    let px = blocks(data, wu, hu, size, decode).map_err(|e| anyhow!("decode {kind}: {e}"))?;
+    Ok(Image { w, h, px })
 }
 
 pub fn decode_any(b: &[u8]) -> Result<Image> {
@@ -239,8 +271,7 @@ pub fn decode_any(b: &[u8]) -> Result<Image> {
 // ------------------------------------------------------------------- mips --
 
 pub fn srgb_to_lin(c: u8) -> f32 {
-    let c = c as f32 / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    srgb_lut()[c as usize]
 }
 
 fn lin_to_srgb(l: f32) -> u8 {
@@ -259,15 +290,13 @@ fn lin_lut() -> &'static [u8; 4096] {
     })
 }
 
-fn srgb_lut() -> &'static [f32; 256] {
+/// Every sRGB byte, linear.
+pub fn srgb_lut() -> &'static [f32; 256] {
     static L: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
-    L.get_or_init(|| {
-        let mut t = [0f32; 256];
-        for (i, v) in t.iter_mut().enumerate() {
-            *v = srgb_to_lin(i as u8);
-        }
-        t
-    })
+    L.get_or_init(|| std::array::from_fn(|i| {
+        let c = i as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }))
 }
 
 /// Next mip by 2x2 box filter (sRGB-correct for colour data), rows in
@@ -298,20 +327,25 @@ pub fn half(img: &Image, srgb: bool) -> Image {
     Image { w, h, px }
 }
 
-pub fn resize_to(img: &Image, maxdim: u32, srgb: bool) -> Image {
-    let mut cur = img.clone();
+/// Halved until no side is over `maxdim`; the picture itself when none is.
+pub fn fit(img: &Image, maxdim: u32, srgb: bool) -> Cow<'_, Image> {
+    let mut cur = Cow::Borrowed(img);
     while cur.w > maxdim || cur.h > maxdim {
-        cur = half(&cur, srgb);
+        cur = Cow::Owned(half(&cur, srgb));
     }
     cur
 }
 
+pub fn resize_to(img: &Image, maxdim: u32, srgb: bool) -> Image {
+    fit(img, maxdim, srgb).into_owned()
+}
+
 // --------------------------------------------------------------- encoding --
 
-fn pad4(img: &Image) -> Image {
+fn pad4(img: &Image) -> Cow<'_, Image> {
     let (w, h) = (img.w.div_ceil(4) * 4, img.h.div_ceil(4) * 4);
     if (w, h) == (img.w, img.h) {
-        return img.clone();
+        return Cow::Borrowed(img);
     }
     let mut px = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {
@@ -321,7 +355,7 @@ fn pad4(img: &Image) -> Image {
             px[d..d + 4].copy_from_slice(&img.px[s..s + 4]);
         }
     }
-    Image { w, h, px }
+    Cow::Owned(Image { w, h, px })
 }
 
 fn f16(v: f32) -> u16 {
@@ -356,57 +390,47 @@ fn encode_mip(img: &Image, fmt: Fmt) -> Vec<u8> {
     let p = pad4(img);
     const STRIP: u32 = 64;
     if p.h <= STRIP || p.w * p.h < 256 * 256 {
-        return encode_rows(&p, fmt);
+        return encode_rows(&p.px, p.w, p.h, fmt);
     }
     let strips: Vec<(u32, u32)> = (0..p.h).step_by(STRIP as usize).map(|y| (y, STRIP.min(p.h - y))).collect();
     let parts: Vec<Vec<u8>> = strips.par_iter().map(|&(y, h)| {
         let s = (y * p.w * 4) as usize;
         let e = ((y + h) * p.w * 4) as usize;
-        encode_rows(&Image { w: p.w, h, px: p.px[s..e].to_vec() }, fmt)
+        encode_rows(&p.px[s..e], p.w, h, fmt)
     }).collect();
     parts.concat()
 }
 
-fn very_fast() -> bool {
-    std::env::var("ACECONV_BC7").as_deref() != Ok("fast")
-}
-
-fn encode_rows(p: &Image, fmt: Fmt) -> Vec<u8> {
+fn encode_rows(px: &[u8], width: u32, height: u32, fmt: Fmt) -> Vec<u8> {
     use intel_tex_2::{bc1, bc4, bc6h, bc7, RSurface, RgbaSurface};
     match fmt {
         Fmt::Bc4 => {
-            let r: Vec<u8> = p.px.chunks_exact(4).map(|c| c[0]).collect();
-            let s = RSurface { data: &r, width: p.w, height: p.h, stride: p.w };
+            let r: Vec<u8> = px.chunks_exact(4).map(|c| c[0]).collect();
+            let s = RSurface { data: &r, width, height, stride: width };
             bc4::compress_blocks(&s)
         }
         Fmt::Bc7 | Fmt::Bc7Linear => {
-            let s = RgbaSurface { data: &p.px, width: p.w, height: p.h, stride: p.w * 4 };
-            let opaque = p.px.chunks_exact(4).all(|c| c[3] == 255);
+            let s = RgbaSurface { data: px, width, height, stride: width * 4 };
+            let opaque = px.chunks_exact(4).all(|c| c[3] == 255);
             // "fast": 65 dB on a 4096 livery vs 67.7 for "basic", 2.4x quicker
             // "very_fast": 63.6 dB on a 4096 livery vs 64.1 for "fast", 1.6x
-            // quicker (ACECONV_BC7=fast for the old profile)
-            let vf = very_fast();
-            let set = match (opaque, vf) {
-                (true, false) => bc7::opaque_fast_settings(),
-                (false, false) => bc7::alpha_fast_settings(),
-                (true, true) => bc7::opaque_very_fast_settings(),
-                (false, true) => bc7::alpha_very_fast_settings(),
-            };
+            // quicker
+            let set = if opaque { bc7::opaque_very_fast_settings() } else { bc7::alpha_very_fast_settings() };
             bc7::compress_blocks(&set, &s)
         }
         Fmt::Bc6h => {
-            let mut half = Vec::with_capacity(p.px.len() * 2);
-            for c in p.px.chunks_exact(4) {
+            let mut half = Vec::with_capacity(px.len() * 2);
+            for c in px.chunks_exact(4) {
                 for &v in &c[..3] {
                     half.extend_from_slice(&f16(v as f32 / 255.0).to_le_bytes());
                 }
                 half.extend_from_slice(&f16(1.0).to_le_bytes());
             }
-            let s = RgbaSurface { data: &half, width: p.w, height: p.h, stride: p.w * 8 };
+            let s = RgbaSurface { data: &half, width, height, stride: width * 8 };
             bc6h::compress_blocks(&bc6h::basic_settings(), &s)
         }
         _ => {
-            let s = RgbaSurface { data: &p.px, width: p.w, height: p.h, stride: p.w * 4 };
+            let s = RgbaSurface { data: px, width, height, stride: width * 4 };
             bc1::compress_blocks(&s)
         }
     }
@@ -470,9 +494,8 @@ fn cache_key(img: &Image, fmt: Fmt, srgb: bool) -> u64 {
     }
     const P0: u64 = 0xa076_1d64_78bd_642f;
     const P1: u64 = 0xe703_7ed1_a0b4_28db;
-    let very_fast = very_fast();
     let mut h = mix(CACHE_VERSION ^ P0, ((img.w as u64) << 32 | img.h as u64) ^ P1);
-    h = mix(h ^ fmt.code(), (srgb as u64) << 1 | very_fast as u64 ^ P0);
+    h = mix(h ^ fmt.code(), (srgb as u64) << 1 | 1 ^ P0);
     // pixels: 4 lanes of 64-bit words, folded at the end
     use rayon::prelude::*;
     let lanes: Vec<u64> = img.px.par_chunks(1 << 20).enumerate().map(|(i, part)| {
@@ -595,29 +618,32 @@ fn paged(img: &Image, fmt: Fmt, srgb: bool) -> Paged {
 }
 
 fn paged_to(img: &Image, fmt: Fmt, srgb: bool, most: usize) -> Paged {
-    let mut levels = vec![img.clone()];
+    let mut levels = vec![Cow::Borrowed(img)];
     // raw masks (function / LED masks, fB) carry a single level
     while levels.len() < most && (fmt.block() || fmt == Fmt::Ui) && (levels.last().unwrap().w > 1 || levels.last().unwrap().h > 1) {
         let n = half(levels.last().unwrap(), srgb);
-        levels.push(n);
+        levels.push(Cow::Owned(n));
     }
     let (tw, th) = fmt.tile();
     let trb = fmt.row_bytes(tw);
     let block_rows = |h: u32| if fmt.block() { h.div_ceil(4).max(1) } else { h };
-    let mut out: Vec<u8> = Vec::new();
+    let pages: u32 = levels.iter().map(|l| l.w.div_ceil(tw).max(1) * l.h.div_ceil(th).max(1)).sum();
+    let mut out: Vec<u8> = vec![0; pages as usize * PAGE];
+    let mut at = 0;
     let (mut first, mut count) = (Vec::new(), Vec::new());
     for lvl in &levels {
         let enc = encode_mip(lvl, fmt);
         let rb = fmt.row_bytes(lvl.w);
         let cols = lvl.w.div_ceil(tw).max(1);
         let rows = lvl.h.div_ceil(th).max(1);
-        first.push((out.len() / PAGE) as u32);
+        first.push((at / PAGE) as u32);
         count.push(cols * rows);
         let rows_per_tile = block_rows(th) as usize;
         let total_rows = block_rows(lvl.h) as usize;
         for r in 0..rows as usize {
             for c in 0..cols as usize {
-                let mut page = vec![0u8; PAGE];
+                let page = &mut out[at..at + PAGE];
+                at += PAGE;
                 let keep_w = fmt.row_bytes(tw.min(lvl.w - c as u32 * tw));
                 for y in 0..rows_per_tile {
                     let sy = r * rows_per_tile + y;
@@ -630,7 +656,6 @@ fn paged_to(img: &Image, fmt: Fmt, srgb: bool, most: usize) -> Paged {
                         page[dst..dst + keep_w].copy_from_slice(&enc[src..src + keep_w]);
                     }
                 }
-                out.extend_from_slice(&page);
             }
         }
     }
@@ -639,7 +664,7 @@ fn paged_to(img: &Image, fmt: Fmt, srgb: bool, most: usize) -> Paged {
 
 /// Stock `.texture` header constants per format enum, the most common
 /// value of each field over the stock headers with a page table
-/// (examples/texhdr.rs, tools/texhdr_stock.tsv): (enum, source f6 pixel
+/// (examples/dev/texhdr.rs, tools/texhdr_stock.tsv): (enum, source f6 pixel
 /// layout, page-table f7 units per page). Every other constant field has
 /// one most common value on all these formats: root f6 = 1 and f13 = 1;
 /// source f4 = 1 and f5 = 1; page table f3 = 1; root f7 / f20 and page
@@ -716,6 +741,24 @@ mod tests {
             if !fmt.block() {
                 assert_eq!(imp.varint(13), h.varint(3));
             }
+        }
+    }
+
+    /// Decoded in strips a picture is the one the decoder makes in one go.
+    #[test]
+    fn strips_make_the_whole_picture() {
+        let (w, h) = (70, 150);
+        let mut x = 1u32;
+        let data: Vec<u8> = (0..18 * 38 * 16).map(|_| { x = x.wrapping_mul(0x9e37_79b9).rotate_left(7) ^ 0x55; x as u8 }).collect();
+        let kinds: [(usize, Blocks); 6] = [(8, texture2ddecoder::decode_bc1), (16, texture2ddecoder::decode_bc2), (16, texture2ddecoder::decode_bc3),
+            (8, texture2ddecoder::decode_bc4), (16, texture2ddecoder::decode_bc5), (16, texture2ddecoder::decode_bc7)];
+        for (k, (size, decode)) in kinds.into_iter().enumerate() {
+            let mut words = vec![0u32; w * h];
+            decode(&data, w, h, &mut words).unwrap();
+            let whole: Vec<u8> = words.iter().flat_map(|v| [(v >> 16) as u8, (v >> 8) as u8, *v as u8, (v >> 24) as u8]).collect();
+            assert!(blocks(&data, w, h, size, decode).unwrap() == whole, "{k}");
+            assert!(rayon::scope(|_| blocks(&data, w, h, size, decode)).unwrap() == whole, "{k} in the pool");
+            assert!(blocks(&data[..size * 18 * 38 - 1], w, h, size, decode).is_err(), "{k}: cut short");
         }
     }
 

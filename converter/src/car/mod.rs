@@ -367,7 +367,7 @@ fn shadow(files: &mut Files, id: &str, body: ([f32; 3], [f32; 3]), f: &frame::Fr
 pub fn convert(o: &Opts) -> Result<Report> {
     let t0 = std::time::Instant::now();
     let (donor_zip, refmats) = if o.donor_zip.as_os_str().is_empty() || o.refmats.as_os_str().is_empty() {
-        let (d, r) = crate::batch::donor_paths()?;
+        let (d, r) = crate::donor::paths()?;
         (if o.donor_zip.as_os_str().is_empty() { d } else { o.donor_zip.clone() }, if o.refmats.as_os_str().is_empty() { r } else { o.refmats.clone() })
     } else {
         (o.donor_zip.clone(), o.refmats.clone())
@@ -475,6 +475,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
     });
     let sk = skins::write(&mut files, &ident, &car, &k, &secs, &wheels.rim_mats, &mut tex, &templates, paint_tmpl, &finishes)?;
     notes.extend(sk.notes);
+    tex.forget();
     notes.extend(identity::apply(&mut files, &ident, &car)?);
     let class = identity::apply_class(&mut files, &ident, &car)?;
     notes.push(format!("identity: class {}", class::label(&class)));
@@ -559,7 +560,7 @@ pub fn physics_donor(donor_zip: &Path) -> Result<std::collections::BTreeMap<Stri
 /// setup and AI, without building the package (a library sweep).
 pub fn physics_dry_run(ac1: &Path, donor: &std::collections::BTreeMap<String, Vec<u8>>, content: Option<&Path>) -> Result<serde_json::Value> {
     let mut car = Car::open(ac1)?;
-    let scripted = script::apply(&mut car);
+    script::apply(&mut car);
     let ident = identity::identity(&car, None, &HashSet::default(), &Default::default());
     let mut d = Files::default();
     for (k, v) in donor {

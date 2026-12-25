@@ -1,6 +1,6 @@
 //! EVO `.animation` writer.
 //!
-//! Layout, read off the donor's stock clips with `examples/pbdump.rs`
+//! Layout, read off the donor's stock clips with `examples/dev/pbdump.rs`
 //! (ks_abarth_695_biposto `abarth_695_biposto_ext_door_l.animation` and
 //! `abarth_695_biposto_int_pedal_brake.animation`):
 //! - f1 source {f1 source file name (stock: the authoring .fbx path; ours:
@@ -54,6 +54,7 @@ pub fn encode_clip(name: &str, tracks: &[(&str, Vec<M4>)]) -> Vec<u8> {
 }
 
 /// (bone, frame count) of every track of a `.animation`.
+#[cfg(test)]
 pub fn tracks(b: &[u8]) -> Vec<(String, usize)> {
     let Ok(m) = Msg::parse(b) else { return vec![] };
     m.subs(2).iter().flat_map(|take| take.subs(3)).map(|t| (t.str(1).unwrap_or_default(), t.all(2).count())).collect()

@@ -95,12 +95,14 @@ pub fn grow(land: &Land, cat: &Catalogue, pk: &Pkg, g: &Ground, keep: &Keep, sha
     // how much would grow, against what a map may carry: too much is taken
     // from the far meadows first
     const NEAR: f32 = 12.0;
-    let (near, far) = list.par_iter().map(|&(i, j)| {
+    let wanted: Vec<(f64, f64)> = list.par_iter().map(|&(i, j)| {
         let (x, z) = ((i as f32 + 0.5) * CELL, (j as f32 + 0.5) * CELL);
         let s = land.spot(x, z);
         let n = if s.out < 0.0 { 0.0 } else { (density(s.out) * CELL * CELL * factor(x, z)) as f64 };
         if s.out < NEAR { (n, 0.0) } else { (0.0, n) }
-    }).reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+    }).collect();
+    // (one after the other: the last bits of a sum hang on its order)
+    let (near, far) = wanted.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
     let (thin_near, thin_far) = shares(near, far);
     let density = |d: f32| density(d) * share * v::lerp(thin_near, thin_far, v::smooth(NEAR - 4.0, NEAR + 6.0, d));
     let mut held: rustc_hash::FxHashMap<(i32, i32), Vec<usize>> = Default::default();

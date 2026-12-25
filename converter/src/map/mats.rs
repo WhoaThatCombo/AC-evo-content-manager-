@@ -91,6 +91,7 @@ pub const DEFS: [Def; 67] = [
 pub fn get(name: &str) -> Option<&'static Def> {
     DEFS.iter().find(|d| d.0 == name)
 }
+#[cfg(test)]
 pub fn known(name: &str) -> bool {
     get(name).is_some()
 }
