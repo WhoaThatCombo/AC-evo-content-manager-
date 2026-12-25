@@ -1,0 +1,21 @@
+# The part of ACECM that runs inside Assetto Corsa EVO: a cache for its
+# graphics pipelines. Built by tools/build_gamedll.sh into tools/.
+[package]
+name = "acecm_start"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# notes each file waited for, to %LOCALAPPDATA%\ACECM\pipelines\trace.txt
+trace = []
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]

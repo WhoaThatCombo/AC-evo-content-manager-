@@ -64,7 +64,7 @@ Home screen, same idea as Content Manager’s Drive:
 
 Search filters the car grid in place. Thumbnails are cached; rendering is not kicked off by typing.
 
-Drive keeps the game open: another car, track or server takes it back to the garage and on from there. Three switches under **Settings, Starting and switching** change a few places in the game's program file, off until you turn them on: a faster start, straight to the track without the menu, and new cars and tracks going into the open game. ACECM checks the file first, keeps a copy, and puts the original bytes back when you switch them off.
+Drive keeps the game open: another car, track or server takes it back to the garage and on from there. Three switches under **Settings, Starting and switching** change a few places in the game's program file, off until you turn them on: a faster start, straight to the track without the menu, and new cars and tracks going into the open game. ACECM checks the file first, keeps a copy, and puts the original bytes back when you switch them off. The faster start also lays a small library, `acecm_start.dll` (source in `gamedll/`), beside the game's exe: it keeps the finished shaders in `%LOCALAPPDATA%\ACECM\pipelines`, so your graphics card's driver need not make them again at each start. It also asks for the small files a start needs all at once instead of one by one, and keeps the loading threads from waiting for each other. Switching it off takes the library away.
 
 ### Free roam
 

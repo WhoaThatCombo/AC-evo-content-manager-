@@ -687,6 +687,49 @@ fn early(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
     ])
 }
 
+/// The cache for the game's pipelines (gamedll/): the boot loads our library
+/// from beside the exe, and that does the rest by itself. Is it not there, the
+/// game starts as ever.
+fn kept(d: &[u8], im: &Image) -> Result<Vec<Site>, String> {
+    // the second call of the boot, with two arguments
+    let at = boot(d, im)? + 30;
+    if d.get(at) != Some(&0xe8) {
+        return Err("the boot: other calls".into());
+    }
+    let load = im.import(d, "LoadLibraryA")?;
+    let (mut real, mut have) = (im.rel(d, at + 1), None);
+    let mine = "48 83 ec 38 48 89 4c 24 20 48 89 54 24 28 48 8d 0d ?4 ff 15 ?4 48 8b 4c 24 20 48 8b 54 24 28 48 83 c4 38 e9";
+    if im.starts(d, real, mine) {
+        let o = im.off(real).ok_or("bad cave")?;
+        have = Some(real);
+        real = im.rel(d, o + shape(mine).len());
+    }
+    let k = place(d, im, have, |k| {
+        k.hex("48 83 ec 38 48 89 4c 24 20 48 89 54 24 28").to("48 8d 0d", "name").go("ff 15", load);
+        k.hex("48 8b 4c 24 20 48 8b 54 24 28 48 83 c4 38").go("e9", real);
+        k.label("name").put(HELPER.as_bytes()).put(&[0]);
+    })?;
+    Ok(vec![Site { off: at, old: call(im, at, real), new: call(im, at, k.at) }, k.site(im)?])
+}
+
+/// The library of `kept`, and its name in the game's folder.
+const HELPER: &str = "acecm_start.dll";
+const HELPER_BYTES: &[u8] = include_bytes!("../../tools/acecm_start.dll");
+
+/// Lay it beside the game's exe, or take it away. The game does without it.
+fn helper(exe: &str, on: bool) {
+    let Some(at) = Path::new(exe).parent().map(|d| d.join(HELPER)) else { return };
+    let r = match (on, std::fs::read(&at)) {
+        (true, Ok(b)) if b == HELPER_BYTES => return,
+        (true, _) => crate::safefs::write_atomic(&at, HELPER_BYTES),
+        (false, Err(_)) => return,
+        (false, Ok(_)) => std::fs::remove_file(&at),
+    };
+    if let Err(e) = r {
+        crate::logs::warn(format!("{}: {e}", at.display()));
+    }
+}
+
 /// Where the parts keep what they must remember, in the spare zeroes: `early`
 /// has 0 to 108, `live` 200 to 280.
 const SOUNDS_FLAG: u64 = 0x110;
@@ -1163,7 +1206,7 @@ type Part = fn(&[u8], &Image) -> Result<Vec<Site>, String>;
 /// left out; the others still help.
 fn parts(m: Mod) -> &'static [Part] {
     match m {
-        Mod::Fast => &[fast, tables, pipelines, threads, early, sounds, cars],
+        Mod::Fast => &[fast, tables, pipelines, threads, early, sounds, cars, kept],
         Mod::Skip => &[skip, stay],
         Mod::Live => &[live],
     }
@@ -1258,8 +1301,13 @@ pub fn set(m: Mod, on: bool) -> Value {
         return json!({"ok": false, "error": "the game is running — close it first"});
     }
     let Ok(d) = std::fs::read(&exe) else { return json!({"ok": false, "error": "could not read the game exe"}) };
+    // (the library follows the exe: only when that is done)
+    let with = || if m == Mod::Fast { helper(&exe, on) };
     let new = match change(&d, m, on) {
-        Ok(None) => return json!({"ok": true, "already": true}),
+        Ok(None) => {
+            with();
+            return json!({"ok": true, "already": true});
+        }
         Ok(Some(n)) => n,
         Err(e) => return json!({"ok": false, "error": format!("this version of the game can't take it ({e}) — nothing was changed")}),
     };
@@ -1271,7 +1319,10 @@ pub fn set(m: Mod, on: bool) -> Value {
         }
     }
     match backend::write_exe(Path::new(&exe), &new) {
-        Ok(_) => json!({"ok": true}),
+        Ok(_) => {
+            with();
+            json!({"ok": true})
+        }
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied =>
             json!({"ok": false, "needs_admin": true, "error": format!("could not change {exe}: a program still has it open, or ACECM has no permission. Close the game and try again; if that does not help, run ACECM as administrator once")}),
         Err(e) => json!({"ok": false, "error": format!("could not write the game exe: {e}")}),
@@ -1306,6 +1357,10 @@ pub fn choose(which: &str, on: bool) -> Value {
 /// before each launch. Never stops a launch.
 pub fn ensure() {
     let c = crate::config::load();
+    if c.get("fast_start").and_then(|v| v.as_bool()).unwrap_or(false) && has(Mod::Fast) && !procs::game_running() {
+        // (a newer ACECM brings a newer one)
+        helper(&backend::game_exe(), true);
+    }
     for (m, id, key) in MODS {
         if c.get(key).and_then(|v| v.as_bool()).unwrap_or(false) && !has(m) {
             // (a new version of the game that cannot take it: known, no need to
@@ -1442,12 +1497,13 @@ mod tests {
             }
             assert!(all(true), "{n}: {}", state());
             assert!(crate::config::load()["fast_start"] == true && crate::config::load()["live_cars"] == true);
-            assert!(files() == ["AssettoCorsaEVO.exe", "AssettoCorsaEVO.exe.bak_prestart"], "{n}: {:?}", files());
+            assert!(files() == ["AssettoCorsaEVO.exe", "AssettoCorsaEVO.exe.bak_prestart", HELPER], "{n}: {:?}", files());
             assert!(std::fs::read(&bak).unwrap() == *b, "{n}: the backup is something else");
             for m in MODS {
                 assert!(choose(m.1, false)["ok"] == true);
             }
             assert!(all(false) && now() == bare, "{n}: not as before");
+            assert!(files().len() == 2, "{n}: {:?}", files());
             println!("  in and out: as before {}, the bytes of {:?}", bare == *b, states.iter().find(|s| s.1 == bare).map(|s| &s.0));
         }
         // Steam puts the original back, the wishes stay: all in again at the
@@ -1456,6 +1512,10 @@ mod tests {
         put(stock);
         ensure();
         assert!(all(true) && std::fs::read(&bak).unwrap() == *stock);
+        // an older library is replaced at a launch
+        std::fs::write(exe.with_file_name(HELPER), b"older").unwrap();
+        ensure();
+        assert!(std::fs::read(exe.with_file_name(HELPER)).unwrap() == HELPER_BYTES);
         // another build of the same size: a new backup, the old one aside
         let mut other = stock.clone();
         let pe = u32::from_le_bytes(other[0x3c..0x40].try_into().unwrap()) as usize;
@@ -1506,8 +1566,8 @@ mod tests {
     /// (ACECM_TEST_EXE as above, more than one with ; between.)
     #[test]
     fn parts_go_in_and_out_in_any_order() {
-        const ALL: [(&str, Part); 10] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip), ("live", live), ("stay", stay), ("sounds", sounds), ("cars", cars)];
-        const FAST: [usize; 7] = [0, 1, 2, 3, 4, 8, 9];
+        const ALL: [(&str, Part); 11] = [("fast", fast), ("tables", tables), ("pipelines", pipelines), ("threads", threads), ("early", early), ("skip", skip), ("live", live), ("stay", stay), ("sounds", sounds), ("cars", cars), ("kept", kept)];
+        const FAST: [usize; 8] = [0, 1, 2, 3, 4, 8, 9, 10];
         for p in std::env::var("ACECM_TEST_EXE").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
             let d = std::fs::read(p).unwrap();
             let im = Image::read(&d).unwrap();
@@ -1520,7 +1580,7 @@ mod tests {
                 assert_eq!(applied(now, &s), Ok(on), "{from}: {} after", ALL[i].0);
             };
             // no two parts change the same bytes, all in at once
-            for i in 0..10 {
+            for i in 0..11 {
                 flip(&mut now, i, true, "all");
             }
             let mut took: Vec<(usize, usize)> = ALL.iter().flat_map(|(_, p)| p(&now, &im).unwrap()).map(|s| (s.off, s.off + s.new.len())).collect();
@@ -1528,7 +1588,7 @@ mod tests {
             assert!(took.windows(2).all(|w| w[0].1 <= w[1].0), "two parts at the same place");
             now = d.clone();
             // in one order, out in another
-            let orders = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4, 3, 2, 1, 0], [3, 0, 8, 6, 4, 9, 7, 5, 2, 1], [9, 4, 3, 5, 1, 6, 8, 0, 2, 7], [2, 7, 5, 1, 4, 9, 3, 0, 6, 8], [8, 1, 6, 4, 0, 2, 9, 5, 3, 7]];
+            let orders = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0], [3, 0, 8, 10, 6, 4, 9, 7, 5, 2, 1], [9, 4, 3, 5, 1, 6, 8, 0, 2, 10, 7], [2, 7, 5, 1, 4, 10, 9, 3, 0, 6, 8], [8, 1, 6, 4, 0, 2, 9, 5, 10, 3, 7]];
             for (n, o) in orders.iter().enumerate() {
                 for i in *o {
                     flip(&mut now, i, true, "in");
