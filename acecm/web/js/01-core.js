@@ -12,10 +12,8 @@
      07-backend     Diagnostics > Lobby proxy
      08-settings    Settings
      09-content     Content > Install & share, drag-drop, the progress bar
-     10-patches     binary patches page (not in the nav)
      11-gamesettings Settings > Game settings
      12-remote      fetching content from other people's servers
-     13-telemetry   live map page (unfinished; not in the nav)
      14-logs        Diagnostics > Logs
      14b-home       Home
      14c-convert    Convert

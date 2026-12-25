@@ -20,9 +20,6 @@ const PAGES = {
   evocontrols: ['evoview controls', 'Wheel, buttons, force feedback and keys', evoControlsPage],
   evographics: ['evoview graphics', 'Upscaler, sharpening, blur and head movement', evoGraphicsPage],
   evoreplays: ['evoview replays', 'Watch the game’s replays in evoview', evoReplaysPage],
-  // ⚠ Live map (telemetryPage, 13-telemetry.js) is deliberately NOT here:
-  // telemetry is unfinished. The Servers page renders no telemetry controls
-  // either, so nothing links to it - add it back here AND to Host below.
 };
 /* ---- sections: what you are doing, not how it works ----------------------
    The bar used to list pages - Drive, Servers, Cars, Tracks, Content, with
@@ -328,8 +325,6 @@ Object.entries(PAGES).forEach(([name, spec]) => {
 function go(name) {
   name = PAGE_ALIAS[name] || name;
   bufferAbandon();
-  if (typeof telTimer !== 'undefined' && telTimer) { clearInterval(telTimer); telTimer = null; }
-  if (typeof telRaf !== 'undefined' && telRaf) { cancelAnimationFrame(telRaf); telRaf = null; }
   // page-level live subscriptions belong to the page being left
   livePageClear();
   if (name !== 'servers') stopAllLogFollows();

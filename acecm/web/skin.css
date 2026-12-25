@@ -143,7 +143,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);outline:none}
    words now read as written. Labels that were 9.5-10.5 px only worked as
    tracked capitals, so they move to the 12 px step of the scale. */
 *,*::before,*::after{text-transform:none !important;letter-spacing:normal !important}
-header .sub,header .foot,th,.drive-direct .fav-title,.chip,.rowhead,.rowitem .tag,
+header .sub,th,.chip,.rowhead,.rowitem .tag,
 .dbrand,.car-specs .spec b,.livery-lab{font-size:12px !important}
 .rowhead{color:var(--dim);font-weight:600;padding-top:10px}
 .rowitem .tag,.chip{color:var(--dim2)}
@@ -267,9 +267,6 @@ details > summary:hover{color:var(--fg)}
 .evo-more{margin:2px 0 14px}
 .evo-more > summary{margin-bottom:10px}
 .evo-sub{font:600 12px/1.3 var(--ui);color:var(--dim);margin:6px 0 8px}
-.evo-online .evo-sub + .evo-hint{margin:-4px 0 8px}
-.evo-online > button{margin-bottom:6px}
-.evo-online button[hidden]{display:none}
 .evo-later{margin-top:6px}
 .evo-later > summary{margin-bottom:6px}
 .evo-tok{font:11px var(--mono);color:var(--dim2)}

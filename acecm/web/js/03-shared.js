@@ -1,16 +1,6 @@
 /* ACECM UI - shared. One of the ordered classic scripts listed in
    index.html; they share one global scope (see 01-core.js). */
 /* ------------------------------------------------------------- shared -- */
-/* _pill and _setText are shared: they write only when a value actually
-   differs, which is what keeps a refresh from touching the DOM needlessly.
-   They outlived the dashboard that introduced them. */
-function _pill(node, on, text, offClass) {
-  const cls = 'pill ' + (on ? 'on' : (offClass || 'off'));
-  if (node.className !== cls) node.className = cls;
-  const want = '<i class="dot"></i>' + esc(text);
-  if (node.innerHTML !== want) node.innerHTML = want;
-}
-
 /* PRACTICE / SCATTERED_CLOUDS -> Practice / Scattered clouds: the game's
    enum names, read as words. Anything already mixed-case is left alone. */
 function enumLabel(s) {
@@ -18,11 +8,6 @@ function enumLabel(s) {
   if (s !== s.toUpperCase()) return s.replace(/_/g, ' ');
   const w = s.replace(/_/g, ' ').toLowerCase();
   return w.charAt(0).toUpperCase() + w.slice(1);
-}
-
-function _setText(node, text) {
-  const s = String(text);
-  if (node.textContent !== s) node.textContent = s;
 }
 
 /* ---- what needs attention ----------------------------------------------

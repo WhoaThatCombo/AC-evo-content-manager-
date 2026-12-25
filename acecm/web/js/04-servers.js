@@ -17,7 +17,7 @@ async function serversPage() {
   const [pr, trkWrap] = await Promise.all([
     api('profiles'), api('tracks'),
   ]);
-  const { profiles, template, options, telemetry: telState } = pr || {};
+  const { profiles, template, options } = pr || {};
   const trk = (trkWrap && trkWrap.tracks) || [];
   const p = $('#page');
   p.innerHTML = '';
@@ -199,7 +199,6 @@ async function serversPage() {
       stop.disabled = false;
       toast(r.ok ? `Stopped ${prof.name}` : (r.error || 'Could not stop'),
             !r.ok);
-      setTimeout(serversRefresh, 900);
     };
 
     const edit = el('button', 'sm', 'Edit');
@@ -210,10 +209,8 @@ async function serversPage() {
        written since the last poll come back, which is why it can run every
        couple of seconds without re-reading the file each time.
 
-       ⚠ The timer is owned by the <pre>. This whole row is rebuilt by
-       serversRefresh on a timer, so a poller left running against a detached
-       node would keep polling for the rest of the session - one more leaked
-       every few seconds, for every server whose log had ever been opened. */
+       ⚠ The timer is owned by the <pre>: a poller left running against a
+       detached node would keep polling for the rest of the session. */
     const logs = el('button', 'sm', 'Logs');
     const pre = el('pre', 'log');
     pre.style.display = 'none';
@@ -367,49 +364,12 @@ async function serversPage() {
       if (!await ask('Delete "' + prof.name + '"?')) return;
       await api('profiles/delete', { id: prof.id }); editing = null; serversPage();
     };
-    // --- per-server telemetry -------------------------------------------
-    // Each server gets its OWN tracker on its OWN port, bound to that server's
-    // process, so several can be watched at once.
-    const ts = (telState || {})[prof.id] || {};
-    const tpill = el('span', 'pill ' + (ts.running ? 'on' : 'off'),
-      `<i class="dot"></i>telemetry ${ts.running ? 'on :' + ts.port : 'off'}`);
-    tpill.dataset.tp = prof.id;
-    const tOn = el('button', 'sm', ts.running ? 'Restart telemetry' : 'Start telemetry');
-    tOn.dataset.ton = prof.id;
-    tOn.onclick = async () => {
-      const r = await api('telemetry/start', { id: prof.id });
-      toast(r.ok ? `Telemetry on port ${r.port}` : (r.error || 'Failed'), !r.ok);
-      setTimeout(serversRefresh, 1800);
-    };
-    const tOff = el('button', 'sm danger', 'Stop telemetry');
-    tOff.dataset.toff = prof.id;
-    tOff.disabled = !ts.running;
-    tOff.onclick = async () => {
-      await api('telemetry/stop', { id: prof.id });
-      toast('Telemetry stopped'); setTimeout(serversRefresh, 800);
-    };
-    const tView = el('button', 'sm primary', 'View map');
-    tView.dataset.tview = prof.id;
-    tView.disabled = !ts.running;
-    tView.onclick = () => { telProfile = prof.id; telTrack = null; go('telemetry'); };
-    const tLink = el('button', 'sm', 'Copy live link');
-    tLink.onclick = async () => {
-      const r = await api('live/link');
-      let url = (r && r.url) || (r && r.local_url) || '';
-      if (url && prof.id) url += (url.includes('?') ? '&' : '?') + 'id=' + encodeURIComponent(prof.id);
-      if (!url) { toast('No share address yet', true); return; }
-      try { await navigator.clipboard.writeText(url); } catch (e) {}
-      toast('Copied ' + url);
-    };
     const more = el('details');
     more.style.marginTop = '8px';
     more.append(el('summary', 'tiny dim',
                    'Logs, share package, delete'));
     const extra = el('div', 'row wrap');
     extra.style.marginTop = '8px';
-    // ⚠ telemetry controls (tOn/tOff/tView/tLink/tpill) are deliberately not
-    // rendered - only useful when hosting a multiplayer race. They are still
-    // built above, so restoring them is adding them back to this line.
     extra.append(logs, capture, packBtn, del);
     more.append(extra, pre);
     row.append(start, stop, edit);
@@ -417,11 +377,6 @@ async function serversPage() {
     p.append(card);
 
   }
-  // ⚠ ONE overview call, not a server/status request per profile. This page
-  // fired N requests on every visit, each doing its own pid and port checks,
-  // so it got slower with every server added - and the same numbers are
-  // already in /api/overview, which the dashboard fetches anyway.
-  serversRefresh();
   // running / stopped / clients arrive from the live feed and are painted in
   // place - no rebuild, no poll of its own
   livePage('servers', s => paintServerPills(s.servers || []));
@@ -453,33 +408,6 @@ function paintServerPills(list) {
       start.textContent = start._was || 'Start';
     }
   }
-}
-
-/* Update the live parts of the servers page WITHOUT rebuilding it.
-   A rebuild collapsed every open "More" panel, closed any log pane you were
-   reading and scrolled the editor away - all to change a pill from "starting"
-   to "running". Actions now patch the few elements that changed. */
-async function serversRefresh() {
-  const anchor = pageQ('[data-st]');
-  if (!anchor) return;                    // not on this page any more
-  // server pills come from the live feed now (paintServerPills); this only
-  // fills what the feed does not carry - each server's telemetry tracker
-  const pr = await api('profiles');
-  const tel = (pr && pr.telemetry) || {};
-  Object.entries(tel).forEach(([id, ts]) => {
-    const tp = pageQ('[data-tp="' + id + '"]');
-    if (tp) {
-      tp.className = 'pill ' + (ts.running ? 'on' : 'off');
-      tp.innerHTML = '<i class="dot"></i>telemetry '
-        + (ts.running ? 'on :' + ts.port : 'off');
-    }
-    const on = pageQ('[data-ton="' + id + '"]');
-    if (on) on.textContent = ts.running ? 'Restart telemetry' : 'Start telemetry';
-    const off = pageQ('[data-toff="' + id + '"]');
-    if (off) off.disabled = !ts.running;
-    const view = pageQ('[data-tview="' + id + '"]');
-    if (view) view.disabled = !ts.running;
-  });
 }
 
 function editor(prof, trk, opts, extra) {

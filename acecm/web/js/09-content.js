@@ -1,7 +1,6 @@
 /* ACECM UI - content. One of the ordered classic scripts listed in
    index.html; they share one global scope (see 01-core.js). */
 /* -------------------------------------------------------------- content -- */
-let scanned = null;
 /* Tracks this machine can hand to a joining player.
 
    ⚠ There was no way to DO this from the UI. Publishing only ever happened as
@@ -342,7 +341,6 @@ function mb(n) { return (n / 1048576).toFixed(1) + ' MB'; }
    that phase. So the poller stands aside while a local job holds it, rather
    than the two writing over each other every second.                       */
 let _progOwner = null;      // 'local' while a drop is uploading
-let _progTimer = null;
 let _progRate = { done: 0, at: 0, v: 0 };
 
 function progClaim(who) { _progOwner = who; }
