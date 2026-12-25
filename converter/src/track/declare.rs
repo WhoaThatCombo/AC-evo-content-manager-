@@ -74,7 +74,7 @@ pub const CAMERA_SEQUENCE: &str = "content\\tracks\\common_assets\\containers\\c
 /// `camera_sequence_car` Container entity).
 pub const CAMERA_SEQUENCE_KINDS: [&str; 4] = ["Camera", "Spline", "camera_sequence", "camera_spline"];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LayoutDecl {
     /// display name ("GP", "Indy", "Full")
     pub name: String,
@@ -93,6 +93,53 @@ pub struct LayoutDecl {
     pub pit_slots: usize,
     /// xz bounds of the track line (min, max)
     pub bounds: ([f32; 2], [f32; 2]),
+    /// a layout of the game's own (map/stock.rs): its rows as the game has
+    /// them, the paths already the new track's, and what they list
+    pub given: Vec<Msg>,
+    pub was: Vec<String>,
+    /// grid and pit places as they were
+    pub was_slots: (usize, usize),
+}
+
+impl LayoutDecl {
+    /// Every container the layout names.
+    pub fn stems(&self) -> Vec<String> {
+        [&self.timelines, &self.grid, &self.pits, &self.hotlap].into_iter().flatten().chain(&self.extra).chain(&self.tv).chain([&self.layout_container]).filter(|s| !s.is_empty()).cloned().collect()
+    }
+
+    /// The game's rows with what was put into and taken out of the layout.
+    fn given_rows(&self, id: &str, display: &str, first: bool) -> Vec<(String, Msg)> {
+        let path = |stem: &str| format!("content\\tracks\\{id}\\containers\\{stem}.scene");
+        let now = self.stems();
+        let has = |l: &[String], s: &str| l.iter().any(|x| x.eq_ignore_ascii_case(s));
+        let gone: Vec<String> = self.was.iter().filter(|s| !has(&now, s)).map(|s| format!("\\containers\\{s}.scene").to_lowercase()).collect();
+        let new: Vec<&String> = now.iter().filter(|s| !has(&self.was, s)).collect();
+        let is = |o: &Option<String>, s: &str| o.as_deref() == Some(s);
+        self.given.iter().map(|r| {
+            let mut r = r.clone();
+            let on = |f: u32| r.varint(f) == Some(1);
+            let (race, time, hot, base) = (on(5), on(6), on(7), on(15));
+            r.fields.retain(|f| f.num != 11 || !matches!(&f.val, Val::Bytes(b) if { let p = String::from_utf8_lossy(b).to_lowercase(); gone.iter().any(|g| p.ends_with(g)) }));
+            for s in &new {
+                let wanted = if is(&self.grid, s) { race } else if is(&self.pits, s) { !base } else if is(&self.hotlap, s) { hot || !(race || time || base) } else if has(&self.tv, s) { base } else { !base };
+                if wanted {
+                    let at = r.fields.iter().rposition(|f| f.num <= 11).map_or(0, |i| i + 1);
+                    r.fields.insert(at, crate::io::pb::Field { num: 11, val: Val::Bytes(path(s).into_bytes()) });
+                }
+            }
+            if (race || time) && (self.grid_slots, self.pit_slots) != self.was_slots {
+                r.set_varint(9, self.grid_slots.min(self.pit_slots).max(1) as u64);
+            }
+            r.set_str(10, display);
+            if !first {
+                r.remove(20);
+            }
+            let name = r.str(1).unwrap_or_default();
+            let mut line = Msg::default();
+            line.push(8, Val::Msg(r));
+            (name, line)
+        }).collect()
+    }
 }
 
 fn hex(b: &[u8]) -> String {
@@ -152,6 +199,9 @@ fn image(b: ([f32; 2], [f32; 2])) -> Msg {
 /// The four track_containers.table Lines of one layout: Race, Time
 /// Attack, Hotstint, No Game Mode (in that order).
 pub fn container_rows(id: &str, display: &str, l: &LayoutDecl, first: bool) -> Vec<(String, Msg)> {
+    if !l.given.is_empty() {
+        return l.given_rows(id, display, first);
+    }
     let path = |stem: &str| format!("content\\tracks\\{id}\\containers\\{stem}.scene");
     let mut out = Vec::new();
     let max = l.grid_slots.min(l.pit_slots).max(1);
@@ -275,12 +325,14 @@ pub fn json(id: &str, display: &str, source: &str, geo: &Geo, layouts: &[LayoutD
         rows.push(json!(hex(&per[li][k].1.encode())));
     }
     for (li, l) in layouts.iter().enumerate() {
+        // (the game's own rows are not always "<layout> <mode>")
+        let event = |flag: u32, mode: &str| l.given.iter().find(|r| r.varint(flag) == Some(1)).and_then(|r| r.str(1)).unwrap_or_else(|| event_name(&l.name, mode));
         lay.push(json!({
             "name": l.name, "layout_name": l.name, "ac1_layout": l.ac1,
             // what a session must name to load this layout: track name + layout_name + one of these
             "event_names": {
-                "race": event_name(&l.name, "Race"), "time_attack": event_name(&l.name, "Time Attack"),
-                "practice": event_name(&l.name, "Time Attack"), "hotstint": event_name(&l.name, "Hotstint"),
+                "race": event(5, "Race"), "time_attack": event(6, "Time Attack"),
+                "practice": event(6, "Time Attack"), "hotstint": event(7, "Hotstint"),
             },
             "ui_track_id": ui_track_id(display, &l.name), "ui_map_id": ui_map_id(display, &l.name), "length_m": l.length_m, "grid_slots": l.grid_slots, "pit_slots": l.pit_slots,
             "containers": {
@@ -317,12 +369,50 @@ pub fn json(id: &str, display: &str, source: &str, geo: &Geo, layouts: &[LayoutD
 mod tests {
     use super::*;
 
+    /// A layout of the game's own under a new name: its rows, with what was
+    /// put in and taken out, each where it belongs.
+    #[test]
+    fn rows_of_the_game_kept() {
+        let row = |name: &str, flag: u32, list: &[&str]| {
+            let mut r = Msg::default();
+            r.set_str(1, name);
+            r.set_varint(flag, 1);
+            r.set_varint(9, 32);
+            r.set_str(10, "Imola");
+            list.iter().for_each(|s| r.push(11, Val::Bytes(format!("content\\tracks\\t\\containers\\{s}.scene").into_bytes())));
+            r.set_str(14, "GP");
+            r
+        };
+        let mut l = LayoutDecl {
+            name: "GP".into(), layout_container: "layout_x".into(), grid: Some("grid_spawns".into()), pits: Some("pit_spawns".into()), extra: vec!["pitlane_zones".into(), "marshalls".into()], tv: vec!["tv1".into()],
+            given: vec![row("GP Race", 5, &["grid_spawns", "pit_spawns", "pitlane_zones"]), row("GP Time Attack", 6, &["pit_spawns", "pitlane_zones"]), row("No Game Mode", 15, &["layout_x", "marshalls", "tv1"]), row("GP Hotlap", 23, &["pit_spawns", "pitlane_zones"])],
+            grid_slots: 30, pit_slots: 30, was_slots: (30, 30), ..Default::default()
+        };
+        l.was = l.stems();
+        let has = |r: &(String, Msg), s: &str| r.1.sub(8).unwrap().all(11).any(|v| matches!(v, Val::Bytes(b) if b.ends_with(format!("\\{s}.scene").as_bytes())));
+        let same = container_rows("t", "Mine", &l, true);
+        assert!(same.len() == 4 && same.iter().all(|r| r.1.sub(8).unwrap().str(10).as_deref() == Some("Mine")));
+        assert_eq!(same[0].1.sub(8).unwrap().varint(9), Some(32));
+        // the pit zones are others, a set of cameras and a hotlap start came
+        l.extra = vec!["marshalls".into(), "pitlane_zones_map".into()];
+        l.tv.push("tv_map".into());
+        l.hotlap = Some("spawnpoints_hotlap_map".into());
+        l.pit_slots = 12;
+        let r = container_rows("t", "Mine", &l, true);
+        for (i, want) in [(0, true), (1, true), (2, false), (3, true)] {
+            assert!(!has(&r[i], "pitlane_zones") && has(&r[i], "pitlane_zones_map") == want, "{}", r[i].0);
+        }
+        assert!(has(&r[2], "tv_map") && !has(&r[0], "tv_map") && has(&r[2], "layout_x"));
+        assert!(has(&r[3], "spawnpoints_hotlap_map") && !has(&r[0], "spawnpoints_hotlap_map"));
+        assert_eq!((r[0].1.sub(8).unwrap().varint(9), r[3].1.sub(8).unwrap().varint(9)), (Some(12), Some(32)));
+    }
+
     #[test]
     fn rows_like_stock() {
         let l = LayoutDecl {
             name: "GP".into(), ac1: "gp".into(), layout_container: "layout_gp".into(), timelines: Some("timelines_gp".into()),
             grid: Some("spawnpoints_grid_gp".into()), pits: Some("spawnpoints_pitlane_gp".into()), hotlap: Some("spawnpoints_hotlap_gp".into()),
-            extra: vec![], tv: vec![], length_m: 3900, grid_slots: 24, pit_slots: 30, bounds: ([-400.0, -500.0], [500.0, 300.0]),
+            extra: vec![], tv: vec![], length_m: 3900, grid_slots: 24, pit_slots: 30, bounds: ([-400.0, -500.0], [500.0, 300.0]), ..Default::default()
         };
         let rows = container_rows("t", "Track", &l, true);
         assert_eq!(rows.len(), 4);

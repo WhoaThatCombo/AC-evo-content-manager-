@@ -53,10 +53,24 @@ pub struct Report {
     pub warnings: Vec<String>,
     pub files: usize,
     pub refs: usize,
+    /// a track made from one of the game's own (map/stock.rs)
+    from_stock: bool,
 }
+
+/// What the game's own tracks do and a converted one must not: its ground in
+/// the main scene, containers no row lists or that declare nothing, cameras
+/// without an entity, sets reaching out of their boxes, empty ones. (all of it
+/// seen on the game's 18 circuits)
+const STOCK_DOES: [&str; 22] = ["no spline named *ideal_line*", "no Hotstint row - ", "no Race / Time Attack / Hotstint row", "spline positions are not ascending",
+    "use letters, digits and single spaces", "missing game file content\\terrains\\", "no Race row - race cannot start", "is not upright",
+    "the game won't load them", " has no mesh", "no pit spawn points", "non-finite or far-out positions", "scales must be finite", "row is named", "dynamictrackpresetcompressed: frame min", "no layout container",
+    "outside the node bounds", "no collision mesh under it", "is in no Race row", "the scene has no Container entity for", "declares camera_sequence", "the layout container has no collision meshes"];
 
 impl Report {
     fn err(&mut self, s: String) {
+        if self.from_stock && STOCK_DOES.iter().any(|x| s.contains(x)) {
+            return;
+        }
         if self.errors.len() < 200 {
             self.errors.push(s);
         }
@@ -384,7 +398,7 @@ fn check_texture(name: &str, header: &[u8], mips: Option<usize>, r: &mut Report)
 }
 
 /// Irradiance Probe entities: 256 ground heights, both probe textures present.
-fn check_probes(scene: &[u8], files: &BTreeMap<String, Vec<u8>>, r: &mut Report) {
+fn check_probes(scene: &[u8], files: &BTreeMap<String, Vec<u8>>, game: &Game, r: &mut Report) {
     let own: HashSet<String> = files.keys().map(|k| k.to_lowercase()).collect();
     let (mut probes, mut with_macro) = (0usize, 0usize);
     for e in entities(scene) {
@@ -412,6 +426,8 @@ fn check_probes(scene: &[u8], files: &BTreeMap<String, Vec<u8>>, r: &mut Report)
                         }
                     }
                 }
+                // (a track made from one of the game's own keeps its light)
+                Some(t) if game.has(&t) && game.has(&format!("{t}mips")) => {}
                 Some(t) => r.err(format!("probe {name}: {t} (or its .texturemips) is missing")),
                 None => r.err(format!("probe {name}: no texture in f{f}")),
             }
@@ -859,8 +875,13 @@ pub fn track(dir: &Path, id: &str, game: &Game) -> Result<Report> {
     if !files.contains_key(&format!("{prefix}{id}.track")) {
         r.err(format!("no {id}.track"));
     }
+    let base = files.get(&format!("{prefix}ui\\track_decl.json")).and_then(|d| serde_json::from_slice::<serde_json::Value>(d).ok()).and_then(|j| j["based_on"].as_str().map(|s| s.to_lowercase()));
+    r.from_stock = base.map_or(false, |b| !b.is_empty() && !game.paths_with_prefix(&format!("content\\tracks\\{b}\\")).is_empty());
+    if r.from_stock && !files.iter().filter(|(k, b)| k.ends_with(".scene") && (**k == scene_path || b.len() < 3 << 20)).flat_map(|(_, b)| entities(b)).any(|e| e.sub(50).and_then(|a| a.sub(100)).and_then(|m| m.str(2)).map_or(false, |s| !s.is_empty())) {
+        r.err("no mesh of the scene has a surface - nothing to drive on".into());
+    }
     check_refs(&files, &prefix.to_lowercase(), game, &mut r);
-    check_probes(&scene, &files, &mut r);
+    check_probes(&scene, &files, &game, &mut r);
     // containers: declared types vs what each holds
     let mut declared: Vec<String> = Vec::new();
     // every Container entity of the main scene, own or shared: path -> kinds

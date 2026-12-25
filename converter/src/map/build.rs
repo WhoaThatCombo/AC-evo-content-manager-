@@ -209,14 +209,14 @@ pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V
     Ok((ideal.samples.iter().map(|s| s.pos).collect(), zones.map(|z| z.polygons).unwrap_or_default(), grid))
 }
 
-struct Mesh {
-    name: String,
-    material: String,
-    surface: Option<&'static str>,
-    buf: Buf,
-    cast: bool,
+pub(super) struct Mesh {
+    pub name: String,
+    pub material: String,
+    pub surface: Option<&'static str>,
+    pub buf: Buf,
+    pub cast: bool,
     /// levels of detail for the distance
-    lod: bool,
+    pub lod: bool,
 }
 
 /// Seconds since the last one, printed when ACECONV_TIMES is set.
@@ -668,7 +668,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     let ui_files = crate::track::uiimages::write(&out, &name, &layout_name, Some(&out.join("ui")), &shown, closed, bounds, &mut ui_notes)?;
     let decl = LayoutDecl {
         name: layout_name.clone(), ac1: String::new(), layout_container: lstem, timelines: pick("timelines_"), grid: pick("spawnpoints_grid_"), pits: pick("spawnpoints_pitlane_"), hotlap: pick("spawnpoints_hotlap_"),
-        extra, tv, length_m: play.ideal.as_ref().map_or(0, |i| i.length.round() as u32), grid_slots: sp.grid.len(), pit_slots: sp.pits.len(), bounds,
+        extra, tv, length_m: play.ideal.as_ref().map_or(0, |i| i.length.round() as u32), grid_slots: sp.grid.len(), pit_slots: sp.pits.len(), bounds, ..Default::default()
     };
     let mut j = declare::json(&id, &name, "", &geo, &[decl], &ui_files, &notes);
     // (a race track with a car park stays a race track)
@@ -688,7 +688,9 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
 }
 
 pub fn write_decl(out: &Path, j: &serde_json::Value) -> Result<()> {
-    write_file(out, "ui\\track_decl.json", serde_json::to_string_pretty(j)?.as_bytes())
+    write_file(out, "ui\\track_decl.json", serde_json::to_string_pretty(j)?.as_bytes())?;
+    crate::track::build::finished(out);
+    Ok(())
 }
 
 /// What the declaration says beyond a converted track's.
@@ -734,7 +736,7 @@ fn around(rs: &roads::Roads) -> Painted {
 }
 
 /// The material of a road part.
-fn skin(s: &Skin, store: &mut Store) -> String {
+pub(super) fn skin(s: &Skin, store: &mut Store) -> String {
     let asphalt = Some(("det_asphalt", 1.6));
     let one = [1.0; 3];
     let mut paved = |p: &Paving, joint: bool, store: &mut Store| -> String {
@@ -778,7 +780,7 @@ fn skin(s: &Skin, store: &mut Store) -> String {
 }
 
 /// Write one mesh, in pieces the game's own sizes allow.
-fn write_mesh(m: &Mesh, out: &Path) -> Result<Vec<(String, V3, V3, usize)>> {
+pub(super) fn write_mesh(m: &Mesh, out: &Path) -> Result<Vec<(String, V3, V3, usize)>> {
     const MAX: usize = 48_000;
     let mut r = Vec::new();
     let mut parts: Vec<Buf> = Vec::new();

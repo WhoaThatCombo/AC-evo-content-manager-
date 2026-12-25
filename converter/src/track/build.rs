@@ -231,17 +231,45 @@ fn resample(points: &[[f32; 3]], step: f32) -> Vec<[f32; 3]> {
 }
 
 pub(crate) fn clean_out(dir: &Path) -> Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    // only ever replace a folder this converter wrote
-    if !dir.join("ui").join("track_decl.json").is_file() {
-        if std::fs::read_dir(dir)?.next().is_some() {
+    if dir.exists() {
+        // only ever replace a folder this converter wrote, or had begun
+        let ours = dir.join("ui").join("track_decl.json").is_file() || dir.join(BEGUN).is_file();
+        if !ours && std::fs::read_dir(dir)?.next().is_some() {
             bail!("{} exists and was not written by aceconv (no ui\\track_decl.json) - not replacing it", dir.display());
         }
-        return Ok(());
+        if ours {
+            std::fs::remove_dir_all(dir).with_context(|| format!("clear {}", dir.display()))?;
+        }
     }
-    std::fs::remove_dir_all(dir).with_context(|| format!("clear {}", dir.display()))
+    // (stopped half way - closed, cancelled, a full disk - it is ours all the
+    // same the next time)
+    std::fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
+    std::fs::write(dir.join(BEGUN), b"").with_context(|| format!("write into {}", dir.display()))
+}
+
+/// In a folder while it is written.
+const BEGUN: &str = "unfinished";
+
+/// The folder is whole.
+pub(crate) fn finished(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(BEGUN));
+}
+
+#[cfg(test)]
+#[test]
+fn a_half_written_folder_is_ours() {
+    let d = std::env::temp_dir().join(format!("aceconv_clean_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    clean_out(&d).unwrap();
+    std::fs::write(d.join("a.mesh"), b"x").unwrap();
+    // stopped here: begun again without a word
+    clean_out(&d).unwrap();
+    assert!(!d.join("a.mesh").exists());
+    finished(&d);
+    // somebody else's folder is left alone
+    std::fs::write(d.join("a.mesh"), b"x").unwrap();
+    assert!(clean_out(&d).is_err() && d.join("a.mesh").is_file());
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 /// Run the lighting bakes on the written meshes (`ACECONV_BAKES` picks them).
@@ -651,7 +679,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
         decls.push(LayoutDecl {
             name: layout_names[li].clone(), ac1: scan.layouts[li].name.clone(), layout_container: lstem,
             timelines: pick("timelines_"), grid: pick("spawnpoints_grid_"), pits: pick("spawnpoints_pitlane_"), hotlap: pick("spawnpoints_hotlap_"),
-            extra: gp.extra, tv: gp.tv, length_m: lw.length.round() as u32, grid_slots: lw.spawns.grid.len(), pit_slots: lw.spawns.pits.len(), bounds: lw.bounds,
+            extra: gp.extra, tv: gp.tv, length_m: lw.length.round() as u32, grid_slots: lw.spawns.grid.len(), pit_slots: lw.spawns.pits.len(), bounds: lw.bounds, ..Default::default()
         });
         // the menus' and HUD's pictures / maps of this layout (uiimages.rs)
         let ui_dir = scan.src.layouts.get(li).and_then(|d| d.ui_json.as_ref()).and_then(|p| p.parent().map(|d| d.to_path_buf()));
@@ -713,6 +741,7 @@ pub fn convert(src_dir: &Path, out_root: &Path, opt: &Options) -> Result<Convert
     notes.extend(scan.notes.iter().cloned());
     let decl = declare::json(&id, &display, &scan.folder, &g, &decls, &ui_files, &notes);
     std::fs::write(out.join("ui").join("track_decl.json"), serde_json::to_string_pretty(&decl)?)?;
+    finished(&out);
 
     // ---- report
     let tris: usize = mo.meshes.iter().map(|m| m.tris).sum();

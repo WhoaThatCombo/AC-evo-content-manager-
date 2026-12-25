@@ -507,10 +507,17 @@ fn level_beside(roads: &mut [BuiltRoad]) {
 }
 
 pub fn build(p: &Project) -> Roads {
+    build_on(p, &|_, _, _| {})
+}
+
+/// `lay`: a road's line (which road, its stations, closed) brought to where
+/// it is to lie, before anything is made of it.
+pub fn build_on(p: &Project, lay: &dyn Fn(usize, &mut [Station], bool)) -> Roads {
     let mut out = Roads { left_hand: p.traffic.side == "left", ..Default::default() };
     for (index, r) in p.roads.iter().enumerate() {
         let knots: Vec<Knot> = r.nodes.iter().map(|n| Knot { pos: n.pos, width: if n.width > 0.5 { n.width } else { 7.0 }, bank: n.bank, tight: n.tight }).collect();
-        let line = curve::stations(&knots, r.closed);
+        let mut line = curve::stations(&knots, r.closed);
+        lay(index, &mut line, r.closed && r.nodes.len() > 2);
         if line.len() < 2 {
             out.notes.push(format!("road {:?} has fewer than two nodes: left out", if r.name.is_empty() { &r.id } else { &r.name }));
             continue;

@@ -95,9 +95,43 @@ pub fn list() -> Value {
     let bases: Vec<Value> = trackimport::track_map(false).iter()
         .filter(|(_, f)| f.as_str().is_some_and(|f| Path::new(&trackimport::tracks_dir()).join(f).join(format!("{f}.scene")).is_file()))
         .map(|(n, f)| json!({"name": n, "folder": f})).collect();
-    json!({"ok": true, "game": procs::game_running(), "root": root().to_string_lossy(), "maps": maps, "bases": bases, "editor": editor, "builder": builder,
+    json!({"ok": true, "game": procs::game_running(), "root": root().to_string_lossy(), "maps": maps, "bases": bases, "stock": stock(), "editor": editor, "builder": builder,
            "templates": [["empty", "Empty land"], ["small_circuit", "Small circuit"], ["touge", "Mountain road"], ["drift_lot", "Drift lot"],
                          ["city_block", "City block"], ["island", "Island to drive around"]]})
+}
+
+/// The game's own tracks, each layout by itself: a map can start from one and
+/// becomes a track of its own; the game's stays as it is.
+fn stock() -> Vec<Value> {
+    if !converter().is_some_and(|c| crate::evodrive::exe_has(&c, "one of the game's own tracks")) {
+        return vec![];
+    }
+    crate::evodrive::tracks(&game_content()).iter().filter(|t| t["folder"].as_str().is_some_and(|f| crate::convert::is_stock("tracks", f))).flat_map(|t| {
+        let mut l = t["layouts"].as_array().cloned().unwrap_or_default();
+        // (no session of the game uses this one: no rows to make a track of)
+        l.retain(|l| l["id"] != "nordschleife_btg");
+        // (Mount Panorama names its one layout like no other track; Eifel is
+        // the free roam map: it has none)
+        if l.is_empty() && t["folder"] != "eifel" {
+            l.push(json!({"id": "", "label": ""}));
+        }
+        let one = l.len() == 1;
+        l.into_iter().map(move |l| {
+            let name = t["name"].as_str().unwrap_or("");
+            json!({"folder": t["folder"], "layout": l["id"], "name": if one { name.to_string() } else { format!("{name}, {}", l["label"].as_str().unwrap_or("")) }})
+        })
+    }).collect()
+}
+
+/// map.json of a map without anything on it yet.
+fn bare(id: &str, name: &str, base: &str, layout: &str, template: &str) -> Value {
+    let mut v = json!({"format": "acecm-map", "version": 1, "id": id, "name": name, "author": "",
+                       "base": if base.is_empty() { json!({"kind": "new"}) } else { json!({"kind": "track", "folder": base}) },
+                       "template": template, "roads": [], "junctions": [], "objects": [], "removed": []});
+    if !layout.is_empty() {
+        v["layout"] = json!({"id": layout, "closed": true});
+    }
+    v
 }
 
 /// "My Map!" -> "my_map", free among the projects, the built and the
@@ -119,7 +153,7 @@ fn new_id(name: &str) -> String {
     (2..1000).map(|n| format!("{base}_{n}")).find(|i| free(i)).unwrap_or(base)
 }
 
-/// POST /api/maps/new {name, template? | base?}
+/// POST /api/maps/new {name, template? | base?, layout?}
 pub fn create(body: &Value) -> Value {
     let fail = |e: String| json!({"ok": false, "error": e});
     // (the game's own tables hold the name; a "|" in a car's crashed it)
@@ -138,7 +172,9 @@ pub fn create(body: &Value) -> Value {
     }
     let id = new_id(&name);
     let base = body["base"].as_str().unwrap_or("");
-    if !base.is_empty() && !(folder_ok(base) && Path::new(&trackimport::tracks_dir()).join(base).join(format!("{base}.scene")).is_file()) {
+    let own = !base.is_empty() && folder_ok(base) && crate::convert::is_stock("tracks", base);
+    let layout = body["layout"].as_str().filter(|l| own && l.len() < 60 && l.chars().all(|c| c.is_ascii_alphanumeric() || "_- ".contains(c))).unwrap_or("");
+    if !base.is_empty() && !own && !(folder_ok(base) && Path::new(&trackimport::tracks_dir()).join(base).join(format!("{base}.scene")).is_file()) {
         return fail(format!("the map to start from ({base}) is not installed"));
     }
     let template = body["template"].as_str().filter(|t| t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).unwrap_or("empty");
@@ -148,7 +184,7 @@ pub fn create(body: &Value) -> Value {
     // the builder knows the templates and the installed maps' own places;
     // without it the editor opens a bare map
     let mut from_builder = false;
-    if able().1 {
+    if able().1 && !own {
         let from = Path::new(&trackimport::tracks_dir()).join(base).to_string_lossy().into_owned();
         let (how, what) = if base.is_empty() { ("--template", template) } else { ("--from", from.as_str()) };
         let args = ["map", "new", &dir.to_string_lossy(), "--name", &name, how, what].map(String::from);
@@ -162,9 +198,7 @@ pub fn create(body: &Value) -> Value {
         }
     }
     if !from_builder {
-        let v = json!({"format": "acecm-map", "version": 1, "id": id, "name": name, "author": "",
-                       "base": if base.is_empty() { json!({"kind": "new"}) } else { json!({"kind": "track", "folder": base}) },
-                       "template": template, "roads": [], "junctions": [], "objects": [], "removed": []});
+        let v = bare(&id, &name, base, layout, template);
         if let Err(e) = crate::safefs::write_atomic(&dir.join("map.json"), serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes()) {
             return fail(e.to_string());
         }
@@ -216,6 +250,11 @@ fn edit(what: &Path, name: &str, replace: bool) -> Value {
     env.push(("EVOVIEW_MAP_OUT".to_string(), out_dir().to_string_lossy().into_owned()));
     env.push(("EVOVIEW_MAP_PROJECTS".to_string(), root().to_string_lossy().into_owned()));
     env.push(("EVOVIEW_MAP_TRACKS".to_string(), trackimport::tracks_dir()));
+    // (AC1 cars can be test driven: from the install the Convert page uses)
+    let ac1 = crate::convert::s(&crate::convert::settings(), "ac1_root");
+    if !ac1.is_empty() && Path::new(&ac1).is_dir() {
+        env.push(("EVOVIEW_AC1_ROOT".to_string(), ac1));
+    }
     env.push(("EVOVIEW_ACECM".to_string(), format!("http://127.0.0.1:{}/api/maps/editor/{}", crate::paths::listen().port, key())));
     crate::evodrive::spawn(&exe, vec![pkg.to_string_lossy().into_owned(), "--edit".into(), what.to_string_lossy().into_owned()], env,
                            format!("track editor: {name}"), vec![], replace)
@@ -238,6 +277,11 @@ pub fn from_editor(what: &str, body: &Value) -> Value {
     let Some((k, what)) = what.split_once('/') else { return no("not a request of the editor".into()) };
     if k != key() {
         return no("ACECM has been started again since: open the map from ACECM once more".into());
+    }
+    if what == "cars" {
+        let l: Vec<Value> = crate::evodrive::catalog()["cars"].as_array().into_iter().flatten()
+            .map(|c| json!({"id": c["id"], "name": c["label"], "mod": c["mod"] == true || c["mod"].as_str().is_some_and(|m| !m.is_empty()), "ac1": c["ac1"] == true})).collect();
+        return json!({"ok": !l.is_empty(), "message": if l.is_empty() { "no cars were found" } else { "" }, "cars": l});
     }
     let id = body["id"].as_str().unwrap_or("").to_string();
     if !valid_id("tracks", &id) || crate::convert::is_stock("tracks", &id) {
@@ -274,6 +318,10 @@ pub fn from_editor(what: &str, body: &Value) -> Value {
                 && dir.file_name().is_some_and(|n| n == id.as_str()) && dir.join("ui").join("track_decl.json").is_file();
             if !ours {
                 return no("the map is not built yet - build it first".into());
+            }
+            let from = std::fs::read(dir.join("ui").join("track_decl.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|d| d["based_on"].as_str().map(String::from)).unwrap_or_default();
+            if !from.is_empty() && crate::convert::is_stock("tracks", &from) {
+                return no("this map is made from one of the game's own tracks: share the project instead, it holds only your changes".into());
             }
             match crate::install::export_built(&id, &dir) {
                 Ok((file, size)) => json!({"ok": true, "message": format!("{} MB, in your Downloads folder", (size >> 20).max(1)), "file": file}),
@@ -423,6 +471,14 @@ mod tests {
             assert!(r["ok"] == false && r["message"].as_str().unwrap().contains("not built"), "{dir}: {r}");
         }
         std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_map_from_one_of_the_games_tracks_names_its_layout() {
+        let v = bare("my_imola", "My Imola", "imola", "imola", "empty");
+        assert_eq!((v["base"]["kind"].as_str(), v["base"]["folder"].as_str(), v["layout"]["id"].as_str()), (Some("track"), Some("imola"), Some("imola")));
+        let v = bare("m", "M", "", "", "touge");
+        assert!(v["base"]["kind"] == "new" && v.get("layout").is_none() && v["template"] == "touge");
     }
 
     #[test]

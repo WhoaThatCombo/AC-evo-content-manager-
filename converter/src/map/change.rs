@@ -1,8 +1,10 @@
-//! A project based on an installed mod track: a copy of the track under a
-//! new name, with the project's changes in it.
+//! A project based on an installed mod track or on one of the game's own: a
+//! copy of the track under a new name, with the project's changes in it.
 //!
 //! - The copy: every file, with the paths inside that name the track's own
-//!   folder pointing at the new one. The original is only read.
+//!   folder pointing at the new one. The original is only read. Of a track of
+//!   the game only the small files are copied, and go on naming the game's
+//!   meshes and textures where they are (stock.rs).
 //! - The changes go into the layout the project names (else the first one);
 //!   things, lamps, sounds and parked cars into every layout.
 //! - An object replaces the entity of the base its `from_track` (or its `id`)
@@ -19,8 +21,10 @@ use super::build::{self, Built, Options, Progress};
 use super::matout::Store;
 use super::project::{Object, Project};
 use super::props::{self, Shapes};
+use super::scenery::{into_container, places as places_of, xf_of, Xf};
 use super::v::{self, V3};
-use super::{cameras, places, roam, starts};
+use super::stock::{self, Stock};
+use super::{cameras, over, places, roam, scenery, starts};
 use crate::io::kspkg::Pkg;
 use crate::io::pb::{self, Msg, Val};
 use crate::track::ai::{self, Line, Sample};
@@ -31,20 +35,20 @@ use crate::track::scene::{Entity, SceneBuilder};
 use crate::track::{pits, spawns, surfaces};
 
 /// One scene file, changed entity by entity.
-struct Scene {
-    m: Msg,
-    dirty: bool,
+pub(super) struct Scene {
+    pub m: Msg,
+    pub dirty: bool,
 }
 
-fn name_of(e: &Msg) -> String {
+pub(super) fn name_of(e: &Msg) -> String {
     e.str(1).unwrap_or_default()
 }
 
-fn kinds_of(e: &Msg) -> Vec<String> {
+pub(super) fn kinds_of(e: &Msg) -> Vec<String> {
     e.all(3).filter_map(|v| if let Val::Bytes(b) = v { Some(String::from_utf8_lossy(b).into_owned()) } else { None }).collect()
 }
 
-fn place_of(e: &Msg) -> V3 {
+pub(super) fn place_of(e: &Msg) -> V3 {
     e.sub(4).and_then(|t| t.sub(1)).map(|p| [p.f32(1).unwrap_or(0.0), p.f32(2).unwrap_or(0.0), p.f32(3).unwrap_or(0.0)]).unwrap_or([0.0; 3])
 }
 
@@ -55,7 +59,7 @@ impl Scene {
     fn empty() -> Scene {
         Scene { m: Msg::default(), dirty: true }
     }
-    fn entities(&self) -> Vec<Msg> {
+    pub fn entities(&self) -> Vec<Msg> {
         self.m.subs(2)
     }
     /// Leave out the entities `f` picks; returns how many went.
@@ -69,7 +73,7 @@ impl Scene {
     fn add(&mut self, id: u64, e: &Entity) {
         self.push(e.encode(id), &e.kinds);
     }
-    fn push(&mut self, e: Msg, kinds: &[String]) {
+    pub fn push(&mut self, e: Msg, kinds: &[String]) {
         for k in kinds {
             if !self.m.all(1).any(|v| matches!(v, Val::Bytes(b) if b == k.as_bytes())) {
                 let at = self.m.fields.iter().rposition(|f| f.num == 1).map_or(0, |i| i + 1);
@@ -92,6 +96,19 @@ impl Scene {
                 self.dirty = true;
             }
         }
+    }
+}
+
+/// What a map is based on: a folder, or a track in the game's package.
+enum Base {
+    Folder(PathBuf),
+    Game(Stock),
+}
+
+fn base(p: &Project, opt: &Options, pkg: Option<&Pkg>) -> Result<Base> {
+    match source(p, opt) {
+        Ok(d) => Ok(Base::Folder(d)),
+        Err(e) => pkg.and_then(|k| stock::find(k, p.base.folder.trim())).map(Base::Game).ok_or(e),
     }
 }
 
@@ -176,7 +193,7 @@ fn layouts(dir: &Path, files: &[String], main: &Scene) -> (Vec<Lay>, Option<serd
             Some(Lay { decl: LayoutDecl {
                 name: s(&l["name"])?, ac1: s(&l["ac1_layout"]).unwrap_or_default(), timelines: s(&c["timelines"]), grid: s(&c["spawnpoints_grid"]), pits: s(&c["spawnpoints_pitlane"]), hotlap: s(&c["spawnpoints_hotlap"]),
                 extra: strs(&c["extra"]), tv: strs(&c["tv"]), length_m: l["length_m"].as_u64().unwrap_or(0) as u32, grid_slots: l["grid_slots"].as_u64().unwrap_or(0) as usize, pit_slots: l["pit_slots"].as_u64().unwrap_or(0) as usize,
-                bounds: b, layout_container: lc,
+                bounds: b, layout_container: lc, ..Default::default()
             } })
         }).collect();
         if !l.is_empty() {
@@ -204,7 +221,7 @@ fn layouts(dir: &Path, files: &[String], main: &Scene) -> (Vec<Lay>, Option<serd
         let pl = line(l);
         Lay { decl: LayoutDecl {
             name: crate::track::build::layout_word(&tail).chars().next().map(|_| crate::track::build::layout_word(&tail)).unwrap_or_else(|| "Full".into()), ac1: String::new(), timelines: find("timelines"), grid: find("spawnpoints_grid"), pits: find("spawnpoints_pitlane"),
-            hotlap: find("spawnpoints_hotlap"), extra, tv, length_m: pl.as_ref().map_or(0, |p| p.length.round() as u32), grid_slots: 0, pit_slots: 0, bounds: bounds(l, pl.as_ref()), layout_container: l.to_string(),
+            hotlap: find("spawnpoints_hotlap"), extra, tv, length_m: pl.as_ref().map_or(0, |p| p.length.round() as u32), grid_slots: 0, pit_slots: 0, bounds: bounds(l, pl.as_ref()), layout_container: l.to_string(), ..Default::default()
         } }
     }).collect();
     (out, None)
@@ -223,33 +240,42 @@ fn line_of(b: &[u8]) -> Option<Line> {
 }
 
 /// The ground of a layout: the meshes its scenes give a surface.
-fn ground_of(scenes: &[&Scene], main: &Scene, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Ground {
+fn ground_of(scenes: &[(&Scene, Xf)], main: &Scene, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<Tri> {
     // a wall is no ground
     let mut walls: BTreeSet<String> = BTreeSet::new();
+    // (as the paint of a map's own ground: 0 grass, 4 sand, 6 paved)
+    let mut paint: BTreeMap<String, u16> = BTreeMap::new();
     for d in main.entities().iter().filter_map(|e| e.sub(50).and_then(|a| a.sub(109))) {
+        paint.extend(d.subs(1).iter().filter_map(|s| Some((s.str(1)?.to_lowercase(), match s.varint(20).unwrap_or(0) { 3 => 0, 4 => 4, _ => 6 }))));
         walls.extend(d.subs(1).iter().filter(|s| s.varint(2).unwrap_or(1) >= 2).filter_map(|s| s.str(1)).map(|s| s.to_lowercase()));
     }
     let mut tris = Vec::new();
-    for e in scenes.iter().flat_map(|s| s.entities()) {
+    for (e, within) in scenes.iter().flat_map(|(s, x)| s.entities().into_iter().map(move |e| (e, *x))) {
         let Some(d) = e.sub(50).and_then(|a| a.sub(100)) else { continue };
         let (Some(mesh), Some(surf)) = (d.str(1), d.str(2).filter(|s| !s.is_empty())) else { continue };
         if walls.contains(&surf.to_lowercase()) {
             continue;
         }
         let Some(l) = read(&mesh).and_then(|b| Msg::parse(&b).ok()).and_then(|m| m.sub(5)) else { continue };
-        let at = place_of(&e);
-        let p: Vec<V3> = l.bytes(5).unwrap_or(&[]).chunks_exact(12).map(|c| [0, 1, 2].map(|k| f32::from_le_bytes([c[k * 4], c[k * 4 + 1], c[k * 4 + 2], c[k * 4 + 3]]) + at[k])).collect();
+        let at = within.then(&xf_of(&e));
+        let p: Vec<V3> = l.bytes(5).unwrap_or(&[]).chunks_exact(12).map(|c| [0, 1, 2].map(|k| f32::from_le_bytes([c[k * 4], c[k * 4 + 1], c[k * 4 + 2], c[k * 4 + 3]]))).map(|p| at.at(p)).collect();
         for t in l.bytes(11).map(pb::varints).unwrap_or_default().chunks_exact(3) {
             if let (Some(a), Some(b), Some(c)) = (p.get(t[0] as usize), p.get(t[1] as usize), p.get(t[2] as usize)) {
-                tris.push(Tri { v: [*a, *b, *c], surface: 0 });
+                tris.push(Tri { v: [*a, *b, *c], surface: paint.get(&surf.to_lowercase()).copied().unwrap_or(6) });
             }
         }
     }
-    Ground::from_triangles(tris, vec![true])
+    tris
 }
 
 fn slot_of(e: &Msg) -> i64 {
     e.sub(50).and_then(|a| a.sub(104)).and_then(|s| s.varint(2)).unwrap_or(0) as i64
+}
+
+/// What a start place is for: 3 grid, 4 pit lane, 5 box.
+fn types_of(e: &Msg) -> Vec<u64> {
+    let s = e.sub(50).and_then(|a| a.sub(104)).unwrap_or_default();
+    s.bytes(6).map(pb::varints).unwrap_or_else(|| s.varint(6).into_iter().collect())
 }
 
 /// Does an object stand for this entity of the base?
@@ -260,17 +286,24 @@ fn stands_for(o: &Object, e: &Msg) -> bool {
 
 pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, progress: Progress) -> Result<Built> {
     let t0 = std::time::Instant::now();
-    let src = source(&p, opt)?;
-    let old = src.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = base(&p, opt, pkg)?;
+    // (a track of the game has no folder: nothing is found in this one)
+    let (src, old) = match &base {
+        Base::Folder(d) => (d.clone(), d.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()),
+        Base::Game(s) => (PathBuf::from("?"), s.folder.clone()),
+    };
     let id = p.track_id();
     if !crate::ids::valid("tracks", &id) {
         bail!("the map needs a short name of small letters, digits and _ (3 to 16)");
     }
+    if pkg.map_or(false, |k| stock::find(k, &id).is_some()) {
+        bail!("{id} is the name of one of the game's own tracks: give the map another id");
+    }
     if id.eq_ignore_ascii_case(&old) {
         bail!("the new track cannot have the name of the track it is based on ({old}): give the map another id");
     }
-    let main_file = format!("{old}.scene");
-    if !src.join(&main_file).is_file() {
+    let (main_file, track_file) = match &base { Base::Folder(_) => (format!("{old}.scene"), format!("{old}.track")), Base::Game(s) => (s.scene.clone(), s.track.clone()) };
+    if matches!(base, Base::Folder(_)) && !src.join(&main_file).is_file() {
         bail!("{} has no {main_file}: not a track of the game", src.display());
     }
     let out = out_root.join(&id);
@@ -278,21 +311,46 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     std::fs::create_dir_all(&out)?;
     let (mut report, mut notes): (Vec<String>, Vec<String>) = Default::default();
     // ---- the copy
-    let files = list(&src)?;
+    let given: Vec<(String, Option<&crate::io::kspkg::Entry>)> = match (&base, pkg) {
+        (Base::Game(s), Some(k)) => s.files(k).into_iter().map(|(f, e)| (f, Some(e))).collect(),
+        _ => list(&src)?.into_iter().map(|f| (f, None)).collect(),
+    };
+    let files: Vec<String> = given.iter().map(|f| f.0.clone()).collect();
     let pairs = [(format!("tracks\\{old}\\"), format!("tracks\\{id}\\")), (format!("tracks/{old}/"), format!("tracks/{id}/"))];
     let pairs: Vec<(&str, &str)> = pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let own = regex::bytes::Regex::new(&format!("(?i-u)tracks[\\\\/]{}[\\\\/]", regex::escape(&old)))?;
     let rename = |rel: &str| -> String {
         let low = rel.to_lowercase();
-        let o = old.to_lowercase();
-        if low == format!("{o}.scene") { return format!("{id}.scene"); }
-        if low == format!("{o}.track") { return format!("{id}.track"); }
+        if low == main_file.to_lowercase() { return format!("{id}.scene"); }
+        if low == track_file.to_lowercase() { return format!("{id}.track"); }
         rel.to_string()
+    };
+    // a path of the base to the new track's, for what is copied of a track of
+    // the game; everything else goes on being the game's
+    let copied: BTreeSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
+    let folders: BTreeSet<String> = copied.iter().filter_map(|f| f.rsplit_once('\\').map(|x| x.0.to_string())).collect();
+    let path_re = regex::bytes::Regex::new(&format!(r"(?i-u)(content[\\/]tracks[\\/]){}([\\/][^\x00-\x1f\x22<>|*?]*)?", regex::escape(&old)))?;
+    let point = |b: &[u8]| -> Vec<u8> {
+        path_re.replace_all(b, |c: &regex::bytes::Captures| {
+            let all = c[0].to_vec();
+            let Some(r) = c.get(2) else { return all };
+            let rel = String::from_utf8_lossy(r.as_bytes()).replace('/', "\\");
+            let rel = rel.trim_start_matches('\\');
+            let low = rel.trim_end_matches('\\').to_lowercase();
+            // (some name a scene without its ending)
+            if copied.contains(&low) || copied.contains(&format!("{low}.scene")) || folders.contains(&low) {
+                let mut o = c[1].to_vec();
+                o.extend(id.as_bytes());
+                o.push(r.as_bytes()[0]);
+                o.extend(rename(rel).as_bytes());
+                o
+            } else { all }
+        }).into_owned()
     };
     let mut scenes: BTreeMap<String, Scene> = BTreeMap::new();
     let mut have: BTreeSet<String> = BTreeSet::new();
     let total = files.len().max(1);
-    for (k, f) in files.iter().enumerate() {
+    for (k, (f, stored)) in given.iter().enumerate() {
         if k % 40 == 0 {
             progress(0.02 + 0.55 * k as f32 / total as f32, "Copying the track");
         }
@@ -308,6 +366,16 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
         if let Some(d) = dst.parent() {
             std::fs::create_dir_all(d)?;
         }
+        if let (Some(e), Some(k)) = (stored, pkg) {
+            let b = k.read(e).with_context(|| format!("read {}", e.path))?;
+            // (a text file names no paths a game reads)
+            let b = if path_re.is_match(&b) { crate::donor::map_text(&b, &point).ok_or_else(|| anyhow!("{f} of {old} cannot be read"))? } else { b };
+            if low.ends_with(".scene") {
+                scenes.insert(to.to_lowercase(), Scene::parse(&b).with_context(|| format!("{f} is not a scene"))?);
+            }
+            std::fs::write(&dst, &b).with_context(|| format!("write {}", dst.display()))?;
+            continue;
+        }
         if low.ends_with(".texturemips") || low.ends_with(".bank") {
             std::fs::copy(&from, &dst).with_context(|| format!("copy {}", from.display()))?;
             continue;
@@ -322,15 +390,32 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
         }
         std::fs::write(&dst, &b).with_context(|| format!("write {}", dst.display()))?;
     }
-    report.push(format!("{} files of {old} copied", have.len()));
+    report.push(match &base {
+        Base::Folder(_) => format!("{} files of {old} copied", have.len()),
+        Base::Game(s) => format!("{} small files of {} copied; its meshes and textures stay the game's", have.len(), s.name),
+    });
     progress(0.58, "Making the changes");
     let mk = format!("{}.scene", id.to_lowercase());
-    let (mut lays, old_decl) = { let m = &scenes[&mk]; layouts(&src, &files, m) };
+    let (mut lays, old_decl) = match (&base, pkg) {
+        (Base::Game(s), Some(k)) => {
+            let l = s.layouts(k, &|p| String::from_utf8_lossy(&point(p.as_bytes())).into_owned())?;
+            (l.into_iter().map(|decl| Lay { decl }).collect(), None)
+        }
+        _ => layouts(&src, &files, &scenes[&mk]),
+    };
+    for l in lays.iter_mut().filter(|l| !l.decl.given.is_empty()) {
+        let n = |s: &Option<String>, t: u64| s.as_ref().and_then(|s| scenes.get(&format!("containers\\{}.scene", s.to_lowercase()))).map_or(0, |s| crate::validate::decl::spawn_types(&s.m.encode()).get(&t).copied().unwrap_or(0));
+        l.decl.was_slots = (n(&l.decl.grid, 3), n(&l.decl.pits, 4).max(n(&l.decl.pits, 5)));
+    }
     if lays.is_empty() {
         bail!("{old} has no layout container: not a track this can change");
     }
     let want = p.layout.id.trim().to_lowercase();
-    let li = lays.iter().position(|l| !want.is_empty() && (l.decl.name.to_lowercase() == want || l.decl.layout_container.to_lowercase() == format!("layout_{want}") || crate::ids::slug(&l.decl.name) == crate::ids::slug(&want))).unwrap_or(0);
+    let li = lays.iter().position(|l| !want.is_empty() && (l.decl.name.to_lowercase() == want || l.decl.layout_container.to_lowercase() == format!("layout_{want}") || crate::ids::slug(&l.decl.name) == crate::ids::slug(&want)));
+    if let (Base::Game(s), None, false) = (&base, li, want.is_empty()) {
+        bail!("{} has no session on the layout {want:?}: start the map from another of its layouts ({})", s.name, lays.iter().map(|l| l.decl.name.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    let li = li.unwrap_or(0);
     if !want.is_empty() && lays.len() > 1 && lays[li].decl.name.to_lowercase() != want {
         notes.push(format!("the changes go into the layout {:?}", lays[li].decl.name));
     }
@@ -345,8 +430,19 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
             }
         }
     }
+    // the scenes the changed layout loads: what another layout has of its own
+    // stays as it is
+    let mine: Option<BTreeSet<String>> = (!lays[li].decl.given.is_empty()).then(|| {
+        let mut l: BTreeSet<String> = lays[li].decl.stems().iter().map(|s| key(s)).collect();
+        l.insert(mk.clone());
+        let other: BTreeSet<String> = lays.iter().flat_map(|l| l.decl.stems()).map(|s| key(&s)).collect();
+        // (and the ones that are always there)
+        l.extend(scenes[&mk].entities().iter().filter_map(|e| e.sub(50).and_then(|a| a.sub(121))).filter(|c| c.varint(3) != Some(1)).filter_map(|c| c.str(1)).filter_map(|p| p.to_lowercase().rsplit('\\').next().map(|x| format!("containers\\{x}"))).filter(|k| !other.contains(k)));
+        l
+    });
+    let reach = |k: &str| mine.as_ref().map_or(true, |m| m.contains(k));
     // ---- what is left out
-    let gone: BTreeSet<&str> = p.removed.iter().map(|s| s.as_str()).collect();
+    let gone: BTreeSet<&str> = p.removed.iter().map(|s| s.as_str()).filter(|s| !s.contains(" @ ")).collect();
     if !gone.is_empty() {
         let mut found = BTreeSet::new();
         for s in scenes.values() {
@@ -357,12 +453,15 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
                 }
             }
         }
-        let n: usize = scenes.values_mut().map(|s| s.drop(|e| gone.contains(name_of(e).as_str()) && kinds_of(e).first().map(|k| k != "Container" && k != "Track Info" && k != "Surface Def").unwrap_or(true))).sum();
+        let n: usize = scenes.iter_mut().filter(|(k, _)| reach(k)).map(|(_, s)| s.drop(|e| gone.contains(name_of(e).as_str()) && kinds_of(e).first().map(|k| k != "Container" && k != "Track Info" && k != "Surface Def").unwrap_or(true))).sum();
         report.push(format!("{n} entities left out"));
         for m in gone.iter().filter(|g| !found.contains(**g)) {
             notes.push(format!("{m:?} is not in the track any more: nothing to leave out"));
         }
     }
+    // where the containers lie: what goes into one is written from there
+    let places = places_of(&scenes[&mk]);
+    let within = |k: &str| places.get(k).copied().unwrap_or(Xf::ONE);
     // ---- the ground and the line things are put on
     let read = |path: &str| -> Option<Vec<u8>> {
         let pre = format!("content\\tracks\\{id}\\").to_lowercase();
@@ -371,13 +470,80 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     };
     let lc = lays[li].decl.layout_container.clone();
     let line = std::fs::read(out.join("layouts").join(format!("{lc}.ideal_line.aisplinedata"))).ok().and_then(|b| line_of(&b));
-    let needs = p.objects.iter().any(|o| o.kind != "flyover_camera");
-    let g = if needs {
-        let mut from: Vec<&Scene> = vec![&scenes[&mk]];
-        from.extend(scenes.get(&key(&lc)));
+    let needs = !p.roads.is_empty() || p.objects.iter().any(|o| o.kind != "flyover_camera");
+    let own_tris = if needs {
+        let mut from: Vec<(&Scene, Xf)> = vec![(&scenes[&mk], Xf::ONE)];
+        match &mine {
+            Some(m) => from.extend(m.iter().filter(|k| **k != mk).filter_map(|k| Some((scenes.get(k)?, within(k))))),
+            None => from.extend(scenes.get(&key(&lc)).map(|s| (s, within(&key(&lc))))),
+        }
         ground_of(&from, &scenes[&mk], &read)
     } else {
-        Ground::from_triangles(Vec::new(), vec![true])
+        Vec::new()
+    };
+    let g = Ground::from_triangles(own_tris.clone(), vec![true; 9]);
+    let mut store = Store::new(&id, &out, pkg);
+    let mut shapes = Shapes::new(&p.dir);
+    // ---- new roads, and the ground with them
+    let rs = if p.roads.is_empty() { Default::default() } else { over::lay(&p, &g) };
+    // ---- the track's own things moved, copied, taken away; and what grows
+    // where a new road lies
+    let mut q = p.clone();
+    q.objects.extend(over::mown(&rs));
+    if scenery::wanted(&q) {
+        // the big containers of a track of the game, when something in them goes
+        let mut big: Vec<(String, String)> = Vec::new();
+        if let (Base::Game(s), Some(k)) = (&base, pkg) {
+            let pre = s.prefix().to_lowercase();
+            for c in scenes[&mk].entities().iter().filter_map(|e| e.sub(50).and_then(|a| a.sub(121)).and_then(|c| c.str(1))) {
+                let low = c.to_lowercase();
+                let Some(rel) = low.strip_prefix(&pre).filter(|r| r.starts_with("containers\\")) else { continue };
+                if let Some(x) = k.find(&c).and_then(|e| k.read(e).ok()).filter(|b| !b.is_empty()).and_then(|b| Scene::parse(&b).ok()) {
+                    scenes.insert(rel.to_string(), x);
+                    big.push((rel.to_string(), low.clone()));
+                }
+            }
+        }
+        progress(0.60, "Moving and clearing");
+        let ids = &mut b.ids;
+        let did = scenery::change(&q, &id, &mut scenes, &mk, &reach, &read, &mut |n| ids.unique("Scenery", n))?;
+        for (rel, was) in big {
+            if !scenes[&rel].dirty {
+                scenes.remove(&rel);
+                continue;
+            }
+            let to = format!("content\\tracks\\{id}\\{rel}");
+            scenes.get_mut(&mk).unwrap().edit(|e| {
+                if !e.sub(50).and_then(|a| a.sub(121)).and_then(|c| c.str(1)).map_or(false, |p| p.eq_ignore_ascii_case(&was)) {
+                    return false;
+                }
+                e.msg_mut(50).and_then(|a| a.msg_mut(121)).map(|c| c.set_str(1, &to)).is_ok()
+            });
+            for r in lays.iter_mut().flat_map(|l| &mut l.decl.given) {
+                for f in r.fields.iter_mut().filter(|f| f.num == 11) {
+                    if matches!(&f.val, Val::Bytes(b) if b.eq_ignore_ascii_case(was.as_bytes())) {
+                        f.val = Val::Bytes(to.clone().into_bytes());
+                    }
+                }
+            }
+        }
+        for (rel, bytes) in &did.files {
+            build::write_file(&out, rel, bytes)?;
+        }
+        report.push(format!("{} of the track's things left out, {} moved or copied, {} pieces of wall opened", did.taken, did.moved, did.opened));
+        notes.extend(did.notes);
+    }
+    let mut puts = Vec::new();
+    let mut felt: Vec<&'static str> = Vec::new();
+    let g = if rs.roads.is_empty() { g } else {
+        progress(0.62, "Laying the roads");
+        let laid = over::add(&rs, &g, &out, &id, &mut store, &mut shapes, &mut puts, &mut b)?;
+        notes.extend(rs.notes.iter().cloned());
+        report.push(format!("{} road(s) laid over the track, {:.1} km, {} meshes", rs.roads.len(), rs.roads.iter().map(|r| r.length).sum::<f32>() / 1000.0, laid.meshes));
+        felt = laid.surfaces;
+        let mut all = own_tris;
+        all.extend(laid.tris.into_iter().map(|t| Tri { surface: 6, ..t }));
+        Ground::from_triangles(all, vec![true; 9])
     };
 
     // ---- start places
@@ -390,16 +556,30 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
             continue;
         }
         let stem = cont.get_or_insert_with(|| format!("{}_map", match which { 0 => "spawnpoints_grid", 1 => "spawnpoints_pitlane", _ => "spawnpoints_hotlap" })).clone();
+        let here = within(&key(&stem));
         let s = scenes.entry(key(&stem)).or_insert_with(Scene::empty);
         // (a file of another tool may hold more than one kind of place)
         let ours = |e: &Msg| kinds_of(e).first().map(|k| k == "Start Pos").unwrap_or(false);
-        let keep: Vec<Msg> = s.entities().into_iter().filter(|e| ours(e) && !objs.iter().any(|o| stands_for(o, e) || v::dist(place_of(e), o.pos) < 0.5)).collect();
+        let keep: Vec<Msg> = s.entities().into_iter().filter(|e| ours(e) && !objs.iter().any(|o| stands_for(o, e) || v::dist(here.at(place_of(e)), o.pos) < 0.5)).collect();
         s.drop(ours);
         // the project's places by their number among the ones that stay
         enum One<'a> { Old(Msg), New(&'a Object) }
         let mut all: Vec<(i64, u8, One)> = keep.into_iter().map(|e| (slot_of(&e), 1, One::Old(e))).chain(objs.iter().map(|o| (o.order(), 0, One::New(o)))).collect();
         all.sort_by_key(|x| (x.0, x.1));
-        for (n, (_, _, one)) in all.iter().enumerate() {
+        // a place in the lane and the box beside it have one number (stock)
+        let role = |one: &One| -> (bool, bool) { match one {
+            One::Old(e) => { let t = types_of(e); (t.contains(&4), t.contains(&5)) }
+            One::New(o) => match o.s("place") { Some("lane") => (true, false), Some("box") => (false, true), _ => (true, true) },
+        } };
+        let (mut n, mut last, mut held) = (0usize, None, (false, false));
+        for (at, first, one) in &all {
+            let r = if which == 1 { role(one) } else { (true, true) };
+            if last.is_some() && (last != Some((*at, *first)) || (r.0 && held.0) || (r.1 && held.1)) {
+                n += 1;
+                held = (false, false);
+            }
+            (last, held) = (Some((*at, *first)), (held.0 || r.0, held.1 || r.1));
+            let types: Vec<u64> = if which == 1 { types.iter().copied().filter(|t| if *t == 4 { r.0 } else { r.1 }).collect() } else { types.to_vec() };
             match one {
                 One::Old(e) => {
                     let mut e = e.clone();
@@ -412,14 +592,15 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
                     s.push(e, &k);
                 }
                 One::New(o) => {
-                    let e = spawns::start_pos(&format!("{prefix}{}", o.id), &starts::spot(&g, o.pos, o.yaw), types, (which < 2).then_some(n as u32));
-                    let i = b.ids.unique("Start Pos", &format!("{stem}/{}", o.id));
-                    s.add(i, &e);
+                    let e = spawns::start_pos(&format!("{prefix}{}", o.id), &starts::spot(&g, o.pos, o.yaw), &types, (which < 2).then_some(n as u32));
+                    let mut m = e.encode(b.ids.unique("Start Pos", &format!("{stem}/{}", o.id)));
+                    into_container(&mut m, &here);
+                    s.push(m, &e.kinds);
                 }
             }
         }
         if which < 2 {
-            counts[which] = Some(all.len());
+            counts[which] = Some(n + 1);
         }
         report.push(format!("{} {} ({} given)", all.len(), match which { 0 => "grid places", 1 => "pit places", _ => "hotlap starts" }, objs.len()));
     }
@@ -427,9 +608,11 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     let timed = ["start_line", "finish_line", "sector_line"].iter().any(|k| p.of_kind(k).next().is_some());
     if timed {
         let stem = lays[li].decl.timelines.get_or_insert_with(|| "timelines_map".into()).clone();
+        let here = within(&key(&stem));
         let s = scenes.entry(key(&stem)).or_insert_with(Scene::empty);
         // the base's lines, the start / finish last
-        let mut base: Vec<Vec<V3>> = s.entities().iter().filter_map(|e| e.sub(50).and_then(|a| a.sub(112)).and_then(|z| z.sub(1000))).flat_map(|z| z.subs(1)).map(|q| q.subs(1).iter().filter_map(|c| c.sub(1)).map(|c| [c.f32(1).unwrap_or(0.0), c.f32(2).unwrap_or(0.0), c.f32(3).unwrap_or(0.0)]).collect()).collect();
+        let mut base: Vec<Vec<V3>> = s.entities().iter().filter_map(|e| Some((e.sub(50).and_then(|a| a.sub(112)).and_then(|z| z.sub(1000))?, here.then(&xf_of(e))))).flat_map(|(z, x)| z.subs(1).into_iter().map(move |q| (q, x)))
+            .map(|(q, x)| q.subs(1).iter().filter_map(|c| c.sub(1)).map(|c| x.at([c.f32(1).unwrap_or(0.0), c.f32(2).unwrap_or(0.0), c.f32(3).unwrap_or(0.0)])).collect()).collect();
         let last = base.pop();
         let heading = |c: V3| line.as_ref().map(|l| l.samples[l.nearest(c).0].fwd);
         let gate = |o: &Object, n: u32| -> Option<spawns::Gate> {
@@ -456,8 +639,9 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
         let mut inst = Msg::default();
         inst.push(100, Val::Msg(Msg::default()));
         let e = pits::zone_entity(&stem, &gates, vec![inst]);
-        let i = b.ids.unique("Zone", &stem);
-        s.add(i, &e);
+        let mut m = e.encode(b.ids.unique("Zone", &stem));
+        into_container(&mut m, &here);
+        s.push(m, &e.kinds);
         report.push(format!("{} timing lines", gates.len()));
     }
     // ---- everything new goes through a scene builder and is added after
@@ -499,13 +683,11 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     }
     // ---- things, in every layout
     let conts: Vec<String> = lays.iter().map(|l| l.decl.layout_container.clone()).collect();
-    let mut store = Store::new(&id, &out, pkg);
-    let mut shapes = Shapes::new(&p.dir);
     let clear = |x: f32, z: f32| line.as_ref().map_or(1e6, |l| { let (i, d) = l.nearest([x, l.samples[0].pos[1], z]); d - l.samples[i].sides[0].max(l.samples[i].sides[1]) });
-    let puts = props::collect(&p, &mut shapes, &mut store, &g, &clear);
+    puts.extend(props::collect(&p, &mut shapes, &mut store, &g, &clear));
     let w = props::write(&puts, &shapes, &store, &mut b, &conts)?;
     notes.extend(shapes.notes.iter().cloned());
-    let mut life = roam::add(&p, &Default::default(), line.as_ref(), &g, pkg, &mut b);
+    let mut life = roam::add(&p, &rs, line.as_ref(), &g, pkg, &mut b);
     notes.append(&mut life.notes);
     report.append(&mut life.report);
     let lamps = w.lamps + props::lights(&p, &mut b);
@@ -513,7 +695,7 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     if puts.len() + lamps > 0 {
         report.push(format!("{} things of {} kinds, {lamps} lamp(s) added", w.instances, w.meshes));
     }
-    if w.instances > 0 {
+    if w.instances > 0 || !rs.roads.is_empty() {
         store.finish()?;
     } else {
         for d in ["static_mesh/physics", "static_mesh"] {
@@ -536,8 +718,11 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
         tags.extend(c.extra.iter().filter(|t| !c.scene.tags().contains(t)).cloned());
         let fresh = !scenes.contains_key(&k);
         let s = scenes.entry(k.clone()).or_insert_with(Scene::empty);
+        let here = within(&k);
         for (i, e) in &c.scene.entities {
-            s.add(*i, e);
+            let mut m = e.encode(*i);
+            into_container(&mut m, &here);
+            s.push(m, &e.kinds);
         }
         declare_in(scenes.get_mut(&mk).unwrap(), &mut b, &stem, &tags, fresh.then_some(c.on_demand));
     }
@@ -563,7 +748,10 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
         }
     }
     if walls {
-        wall_surface(scenes.get_mut(&mk).unwrap(), pkg);
+        felt.push(props::WALL);
+    }
+    if !felt.is_empty() {
+        own_surfaces(scenes.get_mut(&mk).unwrap(), &felt, pkg);
     }
 
     // ---- its name and place
@@ -716,6 +904,11 @@ fn declare_in(main: &mut Scene, b: &mut SceneBuilder, stem: &str, tags: &[String
             return false;
         }
         let have = kinds_of(e);
+        // (some of the game's say nothing about what they hold and are loaded
+        // whole: they stay so)
+        if have.len() < 2 {
+            return false;
+        }
         let new: Vec<&String> = tags.iter().filter(|t| !have.contains(t)).collect();
         for t in &new {
             let at = e.fields.iter().rposition(|f| f.num == 3).map_or(0, |i| i + 1);
@@ -725,28 +918,26 @@ fn declare_in(main: &mut Scene, b: &mut SceneBuilder, stem: &str, tags: &[String
     });
 }
 
-/// The surface things are hit as, if the track has none of that name.
-fn wall_surface(main: &mut Scene, pkg: Option<&Pkg>) {
-    let used: BTreeSet<&str> = [props::WALL].into_iter().collect();
-    let entry = build::surface_defs(&used, pkg).remove(0).msg;
-    let mut found = false;
-    for e in main.entities() {
-        found |= e.sub(50).and_then(|a| a.sub(109)).is_some();
-    }
-    if !found {
+/// The surfaces of the new things and roads, those the track has none of
+/// that name of.
+fn own_surfaces(main: &mut Scene, keys: &[&'static str], pkg: Option<&Pkg>) {
+    let used: BTreeSet<&str> = keys.iter().copied().collect();
+    let entries: Vec<Msg> = build::surface_defs(&used, pkg).into_iter().map(|c| c.msg).collect();
+    if !main.entities().iter().any(|e| e.sub(50).and_then(|a| a.sub(109)).is_some()) {
         let mut d = Msg::default();
-        d.push(1, Val::Msg(entry));
-        let e = Entity::new("surfaces_map", "Surface Def", 109, d);
-        main.add(crate::ids::fnv1a64("map/surfaces"), &e);
+        entries.into_iter().for_each(|m| d.push(1, Val::Msg(m)));
+        main.add(crate::ids::fnv1a64("map/surfaces"), &Entity::new("surfaces_map", "Surface Def", 109, d));
         return;
     }
     main.edit(|e| {
         let Some(d) = e.sub(50).and_then(|a| a.sub(109)) else { return false };
-        if d.subs(1).iter().any(|s| s.str(1).as_deref() == Some(props::WALL)) {
+        let have: BTreeSet<String> = d.subs(1).iter().filter_map(|s| s.str(1)).map(|s| s.to_lowercase()).collect();
+        let new: Vec<&Msg> = entries.iter().filter(|m| m.str(1).map_or(false, |n| !have.contains(&n.to_lowercase()))).collect();
+        if new.is_empty() {
             return false;
         }
         let Ok(d) = e.msg_mut(50).and_then(|a| a.msg_mut(109)) else { return false };
-        d.push(1, Val::Msg(entry.clone()));
+        new.into_iter().for_each(|m| d.push(1, Val::Msg(m.clone())));
         true
     });
     let _ = surfaces::stock_grip_range;

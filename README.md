@@ -72,9 +72,10 @@ Its own tab under Play: free roam servers in a list of their own, your own free 
 
 ### Track editor
 
-Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change a track you have installed, or bring in a real place from a height map and an OpenStreetMap file. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic.
+Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change one of the game's own tracks or one you have installed, or bring in a real place from a height map and an OpenStreetMap file. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic.
 
-- **Test** drives the map at once in the editor, **Build** makes the track and puts it in the game, also while the game is open.
+- A map made from one of the game's tracks is a new track with its own name; the game's stays as it is. Its trees, barriers, stands and signs can be moved, copied and deleted, whole areas cleared, and roads laid over it. It is shared as a project, which holds only your changes.
+- **Test** drives the map at once in the editor, in any car you have (F6 changes it), **Build** makes the track and puts it in the game, also while the game is open.
 - "Check my map" says in plain words what is missing and mends most of it.
 - **Share** packs the finished track (`.acemod`) or the project (`.acemap`, for others to go on with). Both are dropped on ACECM's window.
 - Maps are saved in `Documents\ACECM maps`, with older versions of each.

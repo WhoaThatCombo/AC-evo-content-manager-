@@ -39,7 +39,7 @@ async function mapsPage() {
 
   if (!maps.length) {
     p.append(el('div', 'card').appendChild(el('div', 'empty',
-      'No maps yet. New map starts one, from empty land, a template, or a map you have installed.')).parentElement);
+      'No maps yet. New map starts one: from empty land, a template, one of the game\'s tracks, or a map you have installed.')).parentElement);
   }
   const running = job && job.state === 'running';
   for (const m of maps) {
@@ -186,12 +186,13 @@ function mapsNew(d) {
     from.append(g);
   };
   grp('Start from', (d.templates || []).map(([k, lab]) => ['t:' + k, lab]));
+  if ((d.stock || []).length) grp("Change one of the game's tracks", d.stock.map(b => ['g:' + b.folder + '/' + b.layout, b.name]));
   if ((d.bases || []).length) grp('Change a map you have', d.bases.map(b => ['b:' + b.folder, b.name]));
   f('Start with', from);
   const note = el('div', 'tiny dim');
   const say = () => {
-    note.textContent = from.value.startsWith('b:')
-      ? 'Your changes make a new map. The one you start from stays as it is.' : '';
+    note.textContent = { b: 'Your changes make a new map. The one you start from stays as it is.',
+      g: "Your changes make a new track with this name. The game's own track is not touched." }[from.value[0]] || '';
   };
   from.onchange = say;
   const goB = el('button', 'primary', 'Create');
@@ -200,7 +201,8 @@ function mapsNew(d) {
   goB.onclick = async () => {
     const v = from.value;
     goB.disabled = true;
-    const r = await api('maps/new', { name: name.value, [v[0] === 'b' ? 'base' : 'template']: v.slice(2) });
+    const [folder, layout] = v.slice(2).split('/');
+    const r = await api('maps/new', { name: name.value, ...(v[0] === 't' ? { template: folder } : { base: folder, layout }) });
     goB.disabled = false;
     if (!r.ok) { toast(r.error || 'could not make the map', true); return; }
     close();

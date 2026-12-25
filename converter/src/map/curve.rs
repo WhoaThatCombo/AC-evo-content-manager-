@@ -266,6 +266,67 @@ pub fn stations(knots: &[Knot], closed: bool) -> Vec<Station> {
     }).collect()
 }
 
+/// A road over the ground of a track that is there already: along it, a few
+/// centimetres over its highest spot across the road, leaning as it leans.
+/// `air`: where (`Station::node`) the road is meant to be higher, a bridge;
+/// there it is only kept from going under the ground. `ground`: its height
+/// at a spot, no higher than a given one.
+pub fn lay(l: &mut [Station], closed: bool, air: &dyn Fn(f32) -> bool, ground: &dyn Fn(f32, f32, f32) -> Option<f32>) {
+    const OVER: f32 = 0.04;
+    const WIDE: f32 = 5.0;
+    let n = l.len();
+    if n < 2 {
+        return;
+    }
+    let at = |s: &Station, u: f32| ground(s.pos[0] + s.left[0] * u, s.pos[1] + 4.0, s.pos[2] + s.left[2] * u);
+    let long = l[n - 1].s + if closed { (l[n - 1].s - l[n - 2].s).max(0.5) } else { 0.0 };
+    // the stations up to `WIDE` metres away, round again on a loop
+    let near: Vec<Vec<usize>> = (0..n).map(|i| {
+        let mut v = vec![i];
+        for dir in [1isize, -1] {
+            let mut k = i as isize;
+            loop {
+                k += dir;
+                if !closed && (k < 0 || k >= n as isize) {
+                    break;
+                }
+                let j = k.rem_euclid(n as isize) as usize;
+                let d = (l[j].s - l[i].s).abs();
+                if j == i || d.min(long - d) > WIDE && closed || d > WIDE && !closed {
+                    break;
+                }
+                v.push(j);
+            }
+        }
+        v
+    }).collect();
+    let mean = |v: &[f32], i: usize| near[i].iter().map(|k| v[*k]).sum::<f32>() / near[i].len() as f32;
+    // how it leans: as the point says, else as the ground does
+    let lean: Vec<f32> = l.iter().map(|s| if s.bank.abs() > 1e-4 { s.bank } else {
+        let h = s.half * 0.9;
+        match (at(s, h), at(s, -h)) { (Some(a), Some(b)) => ((a - b) / (2.0 * h)).clamp(-0.12, 0.12).atan(), _ => 0.0 }
+    }).collect();
+    let lean: Vec<f32> = (0..n).map(|i| mean(&lean, i)).collect();
+    let need: Vec<f32> = l.iter().zip(&lean).map(|(s, b)| {
+        let y = [-1.0f32, -0.66, -0.33, 0.0, 0.33, 0.66, 1.0].iter().filter_map(|k| { let u = k * s.half; at(s, u).map(|y| y - u * b.sin()) }).fold(f32::NEG_INFINITY, f32::max);
+        if y.is_finite() { y + OVER } else { s.pos[1] }
+    }).collect();
+    // the highest of the neighbours, then their mean: smooth, and nowhere
+    // under what is needed
+    let top: Vec<f32> = (0..n).map(|i| near[i].iter().map(|k| need[*k]).fold(f32::NEG_INFINITY, f32::max)).collect();
+    for i in 0..n {
+        let mut y = mean(&top, i);
+        if !closed {
+            // both ends come down onto what is there
+            let d = (l[i].s - l[0].s).min(long - l[i].s);
+            let k = (d / (2.0 * WIDE)).min(1.0);
+            y = need[i] + (y - need[i]) * k * k * (3.0 - 2.0 * k);
+        }
+        l[i].pos[1] = if air(l[i].node) { l[i].pos[1].max(y) } else { y };
+        l[i].bank = lean[i];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +391,32 @@ mod tests {
         assert!((mid.half - 6.0).abs() < 0.05 && (mid.bank.to_degrees() - 5.0).abs() < 0.1);
         assert!((st.last().unwrap().pos[2] - 200.0).abs() < 1e-3);
         assert!(stations(&c[..1], false).is_empty());
+    }
+
+    #[test]
+    fn a_road_is_laid_along_the_ground() {
+        // waves 1 m high and 60 m long, and a hill side of 6 %
+        let g = |x: f32, _: f32, z: f32| Some((z * std::f32::consts::TAU / 60.0).sin() + 0.06 * x);
+        let mut st = stations(&[k(0.0, 0.0), k(0.0, 100.0), k(0.0, 200.0)], false);
+        lay(&mut st, false, &|_| false, &g);
+        for s in &st {
+            for u in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+                let u = u * s.half;
+                let (x, z) = (s.pos[0] + s.left[0] * u, s.pos[2] + s.left[2] * u);
+                let over = s.pos[1] + u * s.bank.sin() - g(x, 0.0, z).unwrap();
+                assert!(over > 0.0 && over < 0.75, "{over} at {z}");
+            }
+        }
+        assert!((st[0].pos[1] - g(0.0, 0.0, 0.0).unwrap()).abs() < 0.1);
+        // a bridge stays up
+        let mut c = [k(0.0, 0.0), k(0.0, 100.0), k(0.0, 200.0)];
+        c.iter_mut().for_each(|c| c.pos[1] = 9.0);
+        let mut st = stations(&c, false);
+        lay(&mut st, false, &|_| true, &g);
+        assert!(st.iter().all(|s| (s.pos[1] - 9.0).abs() < 1e-3));
+        // round and round
+        let mut st = stations(&[k(0.0, 0.0), k(0.0, 90.0), k(90.0, 90.0), k(90.0, 0.0)], true);
+        lay(&mut st, true, &|_| false, &g);
+        assert!((st[0].pos[1] - st[st.len() - 1].pos[1]).abs() < 0.4);
     }
 }

@@ -443,6 +443,14 @@ pub fn rename_content(path: &str, data: &[u8], pairs: &[(&str, &str)]) -> Vec<u8
     f(data)
 }
 
+/// Every string of a protobuf file through `f`, the length prefixes rebuilt;
+/// None when the file is not protobuf.
+pub fn map_text(data: &[u8], f: &dyn Fn(&[u8]) -> Vec<u8>) -> Option<Vec<u8>> {
+    let mut t = parse(data, 0)?;
+    map_strings(&mut t, f);
+    Some(encode(&t))
+}
+
 /// `rename_content` for a path (backslashes kept).
 pub fn rename_path(path: &str, pairs: &[(&str, &str)]) -> String {
     if pairs.is_empty() {

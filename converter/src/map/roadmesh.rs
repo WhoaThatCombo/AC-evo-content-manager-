@@ -54,6 +54,9 @@ pub struct Part {
     pub cast: bool,
 }
 
+/// Tarmac among the ground kinds (project.rs `PAINT`).
+const PAVED: u8 = 6;
+
 /// Length of one road mesh (m).
 const LONG: f32 = 160.0;
 /// Paint stands this far above the road.
@@ -290,6 +293,10 @@ fn strip(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: b
         let d = d.max(e.2);
         let (x, z) = (e.0[0] + e.1[0] * d, e.0[2] + e.1[2] * d);
         let h = land.height(x, z) - dip;
+        if land.given && land.kind(x, z) == PAVED && d > 0.02 {
+            // (a lip down onto the tarmac)
+            return [x, v::lerp(e.0[1], h, smooth(0.0, prof[1].0, d)), z];
+        }
         let y = if d < 0.02 { e.0[1] } else { v::lerp(e.0[1] - 0.02 * d, h, smooth(0.0, 1.2, d)) };
         // behind a kerb the ground lies a little lower
         [x, if e.2 > 0.0 && k <= 2 { y - 0.03 } else { y }, z]
@@ -309,6 +316,9 @@ fn strip(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: b
             }
             let t = terrain::tile_of(mid[0], mid[2]);
             let kind = land.kind(mid[0], mid[2]);
+            if land.given && kind == PAVED && k > 0 {
+                continue;
+            }
             let (cx, cz) = ((mid[0] / terrain::CHUNK).floor() as i32, (mid[2] / terrain::CHUNK).floor() as i32);
             let b = out.at(format!("{name}_{cx}_{cz}"), Skin::Ground(t), Some(terrain::SURFACE[kind as usize]), false);
             let i = q.map(|p| b.vert(p, land.normal(p[0], p[2], 0.5), terrain::uv_of(t, p[0], p[2])));

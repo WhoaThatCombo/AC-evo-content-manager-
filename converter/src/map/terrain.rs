@@ -68,6 +68,9 @@ pub struct Land<'a> {
     pub mouths: Vec<(usize, f32, f32, V3)>,
     /// free of roads: nothing to bend to
     plain: bool,
+    /// the ground is a track's that is there already (over.rs): beside a road
+    /// on its tarmac there is nothing to lay
+    pub given: bool,
 }
 
 /// The ground at a point.
@@ -136,7 +139,7 @@ impl<'a> Land<'a> {
         let decks = roads.roads.roads.iter().map(|r| decks(r, &ground)).collect();
         let bores: Vec<Vec<(f32, f32)>> = roads.roads.roads.iter().map(|r| bores(r, &ground)).collect();
         let mouths = bores.iter().enumerate().flat_map(|(i, l)| l.iter().flat_map(move |b| [(i, b.0, 1.0f32), (i, b.1, -1.0)])).map(|(i, s, d)| (i, s, d, roads.roads.roads[i].at(s).pos)).collect();
-        Land { decks, bores, mouths, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new() }
+        Land { decks, bores, mouths, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new(), given: false }
     }
 
     /// On a bridge at `s`: metres to its nearer end, and where that is.
