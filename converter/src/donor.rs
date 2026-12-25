@@ -794,6 +794,14 @@ pub(crate) fn build_lock(dir: &Path) -> Result<std::fs::File> {
     }
     let f = std::fs::File::options().create(true).truncate(false).write(true).open(&p).with_context(|| format!("open {}", p.display()))?;
     f.lock().with_context(|| format!("lock {}", p.display()))?;
+    // nobody else is building: what is beside it is from runs that were killed
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    for e in p.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.strip_prefix(&name).map_or(false, |r| r.starts_with(".tmp-") || r.starts_with(".old_")) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
     Ok(f)
 }
 
@@ -852,6 +860,20 @@ pub fn paths() -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn killed_runs_leave_nothing() {
+        let root = std::env::temp_dir().join(format!("aceconv_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["donor", "donor.tmp-12", "donor.old_9", "fmod_template.tmp-3", "donor2"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        drop(build_lock(&root.join("donor")).unwrap());
+        let left = |d: &str| root.join(d).is_dir();
+        assert!(left("donor") && left("fmod_template.tmp-3") && left("donor2"));
+        assert!(!left("donor.tmp-12") && !left("donor.old_9"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn tree_round_trips() {

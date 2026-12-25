@@ -5,7 +5,8 @@
 //! The folder is `%LOCALAPPDATA%\\aceconv\\map` (`ACECONV_MAP_SHELF` = another
 //! one, or `0` = none). Everything in it is under a key made of this
 //! program's and the game archive's size and time, so that a new version of
-//! either starts afresh; folders not used for a week go.
+//! either starts afresh; folders not used for a week go, and all but the
+//! four used last (~120 MB each).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -21,6 +22,22 @@ fn stamp(p: &Path) -> u64 {
     let Ok(m) = std::fs::metadata(p) else { return 0 };
     let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
     crate::ids::fnv1a64(&format!("{} {t} {}", m.len(), p.display()))
+}
+
+/// Old versions' folders go: a version has two, so this one's and the last
+/// one's stay.
+fn tidy(root: &Path) {
+    let mut l: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(root).into_iter().flatten().flatten()
+        .filter(|e| { let n = e.file_name(); let n = n.to_string_lossy(); n.len() == 16 && n.bytes().all(|c| c.is_ascii_hexdigit()) })
+        // (writing `used` again leaves the folder's own time as it was)
+        .filter_map(|e| Some((std::fs::metadata(e.path().join("used")).or_else(|_| e.metadata()).ok()?.modified().ok()?, e.path())))
+        .collect();
+    l.sort_by(|a, b| b.cmp(a));
+    for (i, (t, p)) in l.iter().enumerate() {
+        if i >= 4 || t.elapsed().map_or(false, |a| a.as_secs() > 7 * 86400) {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
 }
 
 /// A folder for things that depend on `also` (0: only on this program).
@@ -41,13 +58,7 @@ fn dir(also: u64) -> Option<PathBuf> {
         };
         let root = set.map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("aceconv").join("map")))?;
         let exe = stamp(&std::env::current_exe().ok()?) ^ FORM;
-        // old versions' things
-        for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(false, |a| a.as_secs() > 7 * 86400);
-            if old && e.file_name().to_string_lossy().len() == 16 {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
+        tidy(&root);
         Some((root, exe))
     }).as_ref()?;
     let d = root.join(format!("{:016x}", (exe ^ also.rotate_left(17)).wrapping_mul(0x9e37_79b9_7f4a_7c15)));
@@ -144,6 +155,28 @@ pub fn plants(content: &Path, pkg: &Pkg) -> Catalogue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_used_last_stay() {
+        let root = std::env::temp_dir().join(format!("aceconv_tidy_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let make = |n: &str, hours: u64| {
+            std::fs::create_dir_all(root.join(n)).unwrap();
+            let f = std::fs::File::create(root.join(n).join("used")).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600)).unwrap();
+        };
+        for k in 1..=6 {
+            make(&format!("{k:016x}"), k);
+        }
+        std::fs::create_dir_all(root.join("something of mine")).unwrap();
+        tidy(&root);
+        let left = |k: u64| root.join(format!("{k:016x}")).is_dir();
+        assert!((1..=4).all(left) && !left(5) && !left(6) && root.join("something of mine").is_dir());
+        make(&format!("{:016x}", 4), 200);
+        tidy(&root);
+        assert!((1..=3).all(left) && !left(4));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn packs_come_back() {
