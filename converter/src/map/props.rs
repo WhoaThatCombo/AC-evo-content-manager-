@@ -43,11 +43,13 @@ pub struct Put {
     pub solid: bool,
     /// far outside the map: throws no shade on it
     pub far: bool,
+    /// one of a wood
+    pub wood: bool,
 }
 
 impl Put {
     pub fn new(asset: &str, pos: V3, yaw: f32) -> Put {
-        Put { asset: asset.into(), pos, fwd: v::heading(yaw), up: [0.0, 1.0, 0.0], scale: [1.0; 3], solid: true, far: false }
+        Put { asset: asset.into(), pos, fwd: v::heading(yaw), up: [0.0, 1.0, 0.0], scale: [1.0; 3], solid: true, far: false, wood: false }
     }
     /// A point of the shape in the world.
     pub fn at(&self, p: V3) -> V3 {
@@ -62,6 +64,7 @@ impl Put {
 }
 
 /// A thing's shape with its materials written.
+#[derive(Clone)]
 pub struct Shape {
     pub levels: Vec<Level>,
     pub solid: Vec<(V3, V3)>,
@@ -302,11 +305,46 @@ fn scatter(out: &mut Vec<Put>, o: &Object, shapes: &mut Shapes, store: &mut Stor
             }
             t.scale = [size, size * r.range(0.92, 1.1), size];
             t.solid = o.b("solid").unwrap_or(info[k].1);
+            t.wood = true;
             out.push(t);
             n += 1;
         }
     }
 }
+
+/// The game's own trees in the place of ours, as high as ours, a different
+/// one here and there. Deep in a wood, `DEEP` metres and more from any road,
+/// ours stay: the game's have four times the triangles and nobody sees them
+/// behind the first rows. Far outside the map stand the game's flat ones.
+/// `clear`: as in [`collect`].
+pub fn real_trees(puts: &mut [Put], shapes: &mut Shapes, clear: &dyn Fn(f32, f32) -> f32) -> usize {
+    let mut n = 0;
+    for p in puts.iter_mut() {
+        let Some(kinds) = (if p.far { gamethings::flat_trees(&p.asset) } else { gamethings::trees(&p.asset) }) else { continue };
+        let d = if p.wood && !p.far { clear(p.pos[0], p.pos[2]) } else { 0.0 };
+        if d > DEEP && d < 1.0e6 {
+            continue;
+        }
+        let at = |v: f32| (v * 10.0).round() as i64 as u64;
+        let dice = crate::ids::fnv1a64(&format!("{} {}", at(p.pos[0]), at(p.pos[2]))) >> 7;
+        let mesh = kinds[dice as usize % kinds.len()];
+        let id = format!("{}#{mesh}", p.asset);
+        if !shapes.have.contains_key(&id) {
+            let s = shapes.game.and_then(|g| gamethings::tree(g, mesh, shapes.have.get(&p.asset)?.as_ref()?));
+            shapes.have.insert(id.clone(), s);
+        }
+        if shapes.have[&id].is_some() {
+            p.asset = id;
+            if p.far {
+                // (they turn to the camera by themselves)
+                (p.fwd, p.up) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+            }
+            n += 1;
+        }
+    }
+    n
+}
+const DEEP: f32 = 45.0;
 
 /// What the lighting bakes should know of the things.
 #[derive(Default)]

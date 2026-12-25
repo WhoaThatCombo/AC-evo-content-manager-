@@ -321,6 +321,43 @@ pub fn shape(game: Option<&Pkg>, id: &str) -> Result<Shape> {
     })
 }
 
+/// The game's trees that stand in for one of ours.
+pub fn trees(ours: &str) -> Option<&'static [&'static str]> {
+    Some(match ours {
+        "tree_oak" => &["big\\trees\\alder_custom_3\\alder_custom_3_lod0", "big\\trees\\alder_custom_2\\alder_custom_2_lod0"],
+        "tree_beech" => &["big\\trees\\beech_9\\beech_9_lod0", "big\\trees\\beech_10\\var1\\beech_10_1_lod0", "big\\trees\\beech_8\\e\\beech8e_lod0", "big\\trees\\beech_9b\\beech_9b_lod0"],
+        "tree_poplar" => &["big\\trees\\aspen_white_custom_2\\lod0"],
+        "tree_small" => &["big\\trees\\beech_10\\var5\\beech_10_5_lod0", "big\\trees\\beech_10\\var6\\beech_10_6_lod0", "big\\trees\\beech_10\\var3\\beech_10_lod0"],
+        "tree_pine" => &["big\\trees\\pine_aleppo_custom_2\\lod0", "big\\trees\\pine_aleppo_custom_1\\lod0"],
+        "tree_spruce" => &["big\\trees\\spruce_norway_custom_1\\lod0", "big\\trees\\spruce_norway_custom_2\\lod0", "big\\trees\\spruce_norway_custom_3\\lod0"],
+        "bush" => &["acc\\mid\\bush_05\\bush_05_b_lod0", "acc\\mid\\bush_05\\bush_05_e_lod0"],
+        "bush_big" => &["acc\\mid\\bush_05\\bush_05_c_lod0", "acc\\mid\\bush_05\\sm_bush_05"],
+        _ => return None,
+    })
+}
+
+/// The game's flat trees for the land far around: 18 to 100 triangles.
+pub fn flat_trees(ours: &str) -> Option<&'static [&'static str]> {
+    Some(match ours {
+        "tree_beech" | "tree_oak" | "tree_small" => &["big\\trees\\billboards\\bb_3\\bb_3_lod0", "big\\trees\\billboards\\plane_london_cf\\cf1", "big\\trees\\billboards\\plane_london_cf\\cf2\\cf2"],
+        "tree_pine" | "tree_spruce" => &["big\\trees\\billboards\\spruce_norway_cf\\cf1_b\\cf1_b"],
+        _ => return None,
+    })
+}
+
+/// `mesh` (under the game's vegetation) as high as `ours` and in all else as
+/// that.
+pub fn tree(game: &Pkg, mesh: &str, ours: &Shape) -> Option<Shape> {
+    let path = format!("{}{mesh}.mesh", crate::track::vegcat::ROOT);
+    let top = Msg::parse(&game.read(game.find(&path)?).ok()?).ok()?;
+    let high = top.sub(7)?.f32(2).filter(|h| *h > 0.5)?;
+    let size = ours.hi[1] / high;
+    let mut s = ours.clone();
+    s.until = top.f32(4).filter(|d| *d > 0.0).unwrap_or(1200.0);
+    s.stock = Some(Stock { path, turn: 0.0, size, shift: [0.0; 3], mean: [0.08, 0.11, 0.04] });
+    Some(s)
+}
+
 /// For the editor (library.rs: json).
 pub fn json(game: &Pkg) -> Vec<Value> {
     let r = Reader::new(game);
@@ -617,6 +654,21 @@ mod tests {
         ids.sort();
         ids.windows(2).for_each(|w| assert_ne!(w[0], w[1]));
         assert!(LIST.iter().all(|t| t.id.starts_with(PREFIX) && t.size > 0.0));
+    }
+
+    #[test]
+    fn the_game_has_the_trees() {
+        let Ok(pkg) = Pkg::open(&crate::io::gamedir::evo_content()) else { return };
+        for ours in crate::map::library::list().iter().filter(|l| l.2 == "Plants" && l.0 != "hedge") {
+            for m in flat_trees(&ours.0).into_iter().flatten() {
+                assert!(pkg.find(&format!("{}{m}.mesh", crate::track::vegcat::ROOT)).is_some(), "{m}");
+            }
+            for m in trees(&ours.0).unwrap_or_else(|| panic!("{}", ours.0)) {
+                let top = Msg::parse(&pkg.read(pkg.find(&format!("{}{m}.mesh", crate::track::vegcat::ROOT)).expect(m)).unwrap()).unwrap();
+                let (lo, far, levels) = (top.sub(6).unwrap().f32(2).unwrap_or(0.0), top.f32(4).unwrap_or(0.0), top.subs(5).len());
+                assert!(lo > -2.5 && lo < 0.2 && far >= 350.0 && levels >= 3, "{m}: {lo} {far} {levels}");
+            }
+        }
     }
 
     #[test]

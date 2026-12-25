@@ -686,6 +686,7 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     let conts: Vec<String> = lays.iter().map(|l| l.decl.layout_container.clone()).collect();
     let clear = |x: f32, z: f32| line.as_ref().map_or(1e6, |l| { let (i, d) = l.nearest([x, l.samples[0].pos[1], z]); d - l.samples[i].sides[0].max(l.samples[i].sides[1]) });
     puts.extend(props::collect(&p, &mut shapes, &mut store, &g, &clear));
+    props::real_trees(&mut puts, &mut shapes, &clear);
     let w = props::write(&puts, &shapes, &store, &mut b, &conts)?;
     notes.extend(shapes.notes.iter().cloned());
     let mut life = roam::add(&p, &rs, line.as_ref(), &g, pkg, &mut b);

@@ -507,6 +507,10 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
         b.add(Some(&lstem), meshout::smesh(&name, &format!("content\\tracks\\{id}\\static_mesh\\physics\\{name}.mesh"), lo, hi, Some(s), true));
         used.insert(s);
     }
+    let real = props::real_trees(&mut puts, &mut shapes, &clear);
+    if real > 0 {
+        report.push(format!("{real} trees and bushes are the game's own"));
+    }
     let things = props::write(&puts, &shapes, &store, &mut b, &[lstem.clone()])?;
     notes.extend(shapes.notes.iter().cloned());
     let life = roam::add(&p, &rs, None, &g, game.map(|x| x.0), &mut b);

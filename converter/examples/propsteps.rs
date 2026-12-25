@@ -21,12 +21,15 @@ fn main() {
         }
     }
     for (p, l) in all {
-        let mut near: Vec<f32> = l.iter().enumerate().filter_map(|(i, a)| l.iter().enumerate().filter(|(j, b)| *j != i && b.0 == a.0).map(|(_, b)| v::dist(a.1, b.1)).filter(|d| *d > 0.05).min_by(|a, b| a.total_cmp(b))).collect();
+        // (against at most 3,000: plants come by the hundred thousand)
+        let step = (l.len() / 3000).max(1);
+        let mut near: Vec<f32> = if step > 1 { Vec::new() } else { l.iter().enumerate().filter_map(|(i, a)| l.iter().enumerate().filter(|(j, b)| *j != i && b.0 == a.0).map(|(_, b)| v::dist(a.1, b.1)).filter(|d| *d > 0.05).min_by(|a, b| a.total_cmp(b))).collect() };
         near.sort_by(|a, b| a.total_cmp(b));
         let mut size: Vec<f32> = l.iter().map(|a| a.3[0]).collect();
         size.sort_by(|a, b| a.total_cmp(b));
         let q = |v: &[f32], t: f32| v.get(((v.len() as f32 - 1.0) * t) as usize).copied().unwrap_or(0.0);
         let tracks: std::collections::BTreeSet<&str> = l.iter().filter_map(|a| a.0.split('\\').nth(2)).collect();
         println!("{:6} on {:2} next {:.2} {:.2} {:.2} size {:.2} {:.2} {:.2} {}", l.len(), tracks.len(), q(&near, 0.25), q(&near, 0.5), q(&near, 0.75), q(&size, 0.1), q(&size, 0.5), q(&size, 0.9), p.trim_start_matches("content\\tracks\\common_assets\\meshes\\props\\"));
+        if std::env::var("WHERE").is_ok() { let m = &l[l.len() / 2]; println!("       {} {:.1?}", m.0, m.1); }
     }
 }
