@@ -213,6 +213,15 @@ impl Buf {
         let idx = meshopt::simplify(&self.idx, &a, target, error, meshopt::SimplifyOptions::LockBorder, None);
         self.compact(&idx)
     }
+    /// About `ratio` of the triangles whatever it takes: small parts melt into
+    /// each other.
+    pub fn rough(&self, ratio: f32) -> Buf {
+        let vb: Vec<u8> = self.pos.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+        let Ok(a) = meshopt::VertexDataAdapter::new(&vb, 12, 0) else { return self.clone() };
+        let target = ((self.idx.len() as f32 * ratio) as usize / 3 * 3).max(3);
+        let idx = meshopt::simplify_sloppy(&self.idx, &a, target, 0.2, None);
+        if idx.is_empty() { self.compact(&self.idx[..self.idx.len().min(target)]) } else { self.compact(&idx) }
+    }
     /// Only the corners `idx` uses.
     pub fn compact(&self, idx: &[u32]) -> Buf {
         let mut o = Buf::default();

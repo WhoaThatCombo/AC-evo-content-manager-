@@ -484,6 +484,7 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     let g = Ground::from_triangles(own_tris.clone(), vec![true; 9]);
     let mut store = Store::new(&id, &out, pkg);
     let mut shapes = Shapes::new(&p.dir);
+    shapes.game = pkg;
     // ---- new roads, and the ground with them
     let rs = if p.roads.is_empty() { Default::default() } else { over::lay(&p, &g) };
     // ---- the track's own things moved, copied, taken away; and what grows

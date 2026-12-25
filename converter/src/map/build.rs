@@ -352,6 +352,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     let mut store = Store::new(&id, &out, pkg);
     store.quick = quick;
     let mut shapes = Shapes::new(&p.dir);
+    shapes.game = pkg;
     let clear = |x: f32, z: f32| ix.near(x, z).iter().map(|n| n.out).fold(land.pads.out(x, z), f32::min);
     let mut puts = props::collect(&p, &mut shapes, &mut store, &g, &clear);
     for (steel, l) in roadmesh::rails(&rs, &land) {

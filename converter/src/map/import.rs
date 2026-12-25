@@ -125,7 +125,7 @@ pub fn load(project: &Path, id: &str, store: &mut Store) -> Result<Shape> {
     let solid = if all.tris() > 1500 { all.simplify(1200.0 / all.tris() as f32, 0.05) } else { all };
     let size = v::len(v::sub(hi, lo));
     Ok(Shape {
-        levels, solid: Vec::new(), solid_mesh: Some(solid), until: if size > 12.0 { 0.0 } else { (size * 130.0).clamp(150.0, 1500.0) }, step: 0.0, chain: false, hits: true, lamps: Vec::new(), upright: true, plant: false, lo, hi,
+        levels, solid: Vec::new(), solid_mesh: Some(solid), until: if size > 12.0 { 0.0 } else { (size * 130.0).clamp(150.0, 1500.0) }, step: 0.0, chain: false, hits: true, lamps: Vec::new(), upright: true, plant: false, lo, hi, stock: None,
     })
 }
 

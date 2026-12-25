@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
+use super::gamethings;
 use super::library::{self, Lamp};
 use super::matout::Store;
 use super::meshout::{self, Buf, Flags, Level};
@@ -75,28 +76,51 @@ pub struct Shape {
     pub plant: bool,
     pub lo: V3,
     pub hi: V3,
+    /// a thing of the game's: its mesh is named, not written
+    pub stock: Option<Stock>,
+}
+
+/// Where the game keeps a thing and how its mesh becomes our shape: turned
+/// by quarters (degrees), then moved.
+#[derive(Clone, Debug)]
+pub struct Stock {
+    pub path: String,
+    pub turn: f32,
+    pub size: f32,
+    pub shift: V3,
+    /// its colour over all, in linear light
+    pub mean: V3,
 }
 
 /// The shapes a map uses, made once.
 pub struct Shapes<'a> {
     pub have: BTreeMap<String, Option<Shape>>,
     dir: &'a std::path::Path,
+    /// the installed game, for its own things
+    pub game: Option<&'a crate::io::kspkg::Pkg>,
     pub notes: Vec<String>,
 }
 
 impl<'a> Shapes<'a> {
     /// `dir`: the project folder (its `assets\`).
     pub fn new(dir: &'a std::path::Path) -> Shapes<'a> {
-        Shapes { have: BTreeMap::new(), dir, notes: Vec::new() }
+        Shapes { have: BTreeMap::new(), dir, game: None, notes: Vec::new() }
     }
 
     pub fn get(&mut self, id: &str, store: &mut Store) -> Option<&Shape> {
         if !self.have.contains_key(id) {
             let s = match library::make(id) {
+                None if id.starts_with(gamethings::PREFIX) => match gamethings::shape(self.game, id) {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        self.notes.push(format!("{id}: {e:#} - left out"));
+                        None
+                    }
+                },
                 Some(a) => {
                     let levels: Vec<Level> = a.levels.iter().map(|(from, p)| Level { from: *from, parts: p.iter().map(|(m, b)| (store.own(m), b.clone())).collect() }).collect();
                     let (lo, hi) = library::bounds(&a);
-                    Some(Shape { levels, solid: a.solid, solid_mesh: None, until: a.until, step: a.step, chain: a.chain, hits: a.hits, lamps: a.lamps, upright: a.upright, plant: a.plant, lo, hi })
+                    Some(Shape { levels, solid: a.solid, solid_mesh: None, until: a.until, step: a.step, chain: a.chain, hits: a.hits, lamps: a.lamps, upright: a.upright, plant: a.plant, lo, hi, stock: None })
                 }
                 None => match super::import::load(self.dir, id, store) {
                     Ok(s) => Some(s),
@@ -314,6 +338,9 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
     let names: BTreeMap<&str, String> = by.keys().map(|k| (*k, format!("lib_{}", crate::track::materials::safe(k)))).collect();
     let made: Vec<Result<()>> = by.par_iter().map(|(k, _)| {
         let s = shapes.have[*k].as_ref().unwrap();
+        if s.stock.is_some() {
+            return Ok(());
+        }
         let tall = s.hi[1] - s.lo[1] >= crate::track::meshes::FAR_SHADOW_HEIGHT;
         let f = Flags { cast: true, far: tall, until: s.until, fade: s.plant, ..Default::default() };
         if let Some((bytes, ..)) = meshout::encode(&names[*k], &s.levels, f) {
@@ -335,7 +362,7 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
         let s = shapes.have[*k].as_ref().unwrap();
         let mut tiles: BTreeMap<(i32, i32), Vec<Inst>> = BTreeMap::new();
         for p in list {
-            tiles.entry(((p.pos[0] / TILE).floor() as i32, (p.pos[2] / TILE).floor() as i32)).or_default().push(Inst { pos: p.pos, rot: euler_of(p.fwd, p.up), scale: p.scale });
+            tiles.entry(((p.pos[0] / TILE).floor() as i32, (p.pos[2] / TILE).floor() as i32)).or_default().push(inst(p, s));
             for l in &s.lamps {
                 lamps.entry(k).or_default().push(lamp(p.at(l.at), p.dir(l.dir), l.colour, l.range, l.cone, l.lumens, false));
             }
@@ -349,7 +376,10 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
         let reach = s.lo.iter().chain(&s.hi).fold(0f32, |a, x| a.max(x.abs()));
         for ((x, z), list) in tiles {
             let big = list.iter().flat_map(|i| i.scale).fold(1.0f32, f32::max);
-            let path = format!("content\\tracks\\{id}\\static_mesh\\{}.mesh", names[*k]);
+            let path = match &s.stock {
+                Some(k) => k.path.clone(),
+                None => format!("content\\tracks\\{id}\\static_mesh\\{}.mesh", names[*k]),
+            };
             let mut e = ismesh(&format!("{}_{x}_{z}", names[*k]), &path, &list, if s.until > 0.0 { s.until } else { 6000.0 }, reach * big);
             // (its collider field stays away: what cars hit is written apart)
             e.actor.1.remove(10);
@@ -374,6 +404,14 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
     let r = csplights::add(b, &groups);
     w.lamps = r.singles + r.instances;
     Ok(w)
+}
+
+/// One copy as the game places it.
+fn inst(p: &Put, s: &Shape) -> Inst {
+    let Some(k) = &s.stock else { return Inst { pos: p.pos, rot: euler_of(p.fwd, p.up), scale: p.scale } };
+    let [x, y, z] = p.scale;
+    let across = (k.turn / 90.0).round() as i32 % 2 != 0;
+    Inst { pos: p.at(k.shift), rot: euler_of(p.dir(v::heading(k.turn)), p.dir([0.0, 1.0, 0.0])), scale: if across { [z, y, x] } else { p.scale }.map(|c| c * k.size) }
 }
 
 /// A light: `lumens` against the median street lamp of the game's tracks.
@@ -420,7 +458,7 @@ fn shade(sh: &mut Shade, p: &Put, s: &Shape, store: &Store) {
     }
     let Some(l) = s.levels.last() else { return };
     for (m, b) in &l.parts {
-        let a = store.info.get(&m.to_lowercase()).map(|i| (i.albedo, i.opaque)).unwrap_or(([0.3; 3], true));
+        let a = store.info.get(&m.to_lowercase()).map(|i| (i.albedo, i.opaque)).unwrap_or((s.stock.as_ref().map_or([0.3; 3], |k| k.mean), true));
         if !a.1 {
             continue;
         }

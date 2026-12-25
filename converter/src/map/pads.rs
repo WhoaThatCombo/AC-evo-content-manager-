@@ -143,12 +143,16 @@ fn mean(land: &Land, p: &Pad) -> f32 {
 
 /// Which of the library's things want level ground: (low, high) of the shape.
 pub fn wants(id: &str) -> Option<(V3, V3)> {
+    let wide = |lo: V3, hi: V3| (hi[0] - lo[0]).max(hi[2] - lo[2]) >= 3.5;
+    if let Some(t) = super::gamethings::of(id) {
+        return if matches!(t.group, "Buildings" | "Tents") { super::gamethings::bounds(t).filter(|b| wide(b.0, b.1)) } else { None };
+    }
     let a = library::make(id)?;
     if !matches!(a.group, "Buildings" | "Pits") || a.chain || !a.upright {
         return None;
     }
     let (lo, hi) = library::bounds(&a);
-    ((hi[0] - lo[0]).max(hi[2] - lo[2]) >= 3.5).then_some((lo, hi))
+    wide(lo, hi).then_some((lo, hi))
 }
 
 /// The pads of a project's things. `land` has none yet.

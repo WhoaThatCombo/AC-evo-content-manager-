@@ -1271,6 +1271,11 @@ pub fn bounds(a: &Asset) -> (V3, V3) {
 /// `mesh`: `pos` x y z per corner (metres), `idx` three corners per
 /// triangle, `col` one sRGB colour per triangle.
 pub fn json() -> Value {
+    json_with(None)
+}
+
+/// The same, and the game's own things where it is installed.
+pub fn json_with(game: Option<&crate::io::kspkg::Pkg>) -> Value {
     let assets: Vec<Value> = list().iter().filter_map(|(id, name, group)| {
         let a = make(id)?;
         let (lo, hi) = bounds(&a);
@@ -1308,6 +1313,8 @@ pub fn json() -> Value {
         }
         Some(v)
     }).collect();
+    // (the game's first: they look best)
+    let assets: Vec<Value> = game.map(super::gamethings::json).unwrap_or_default().into_iter().chain(assets).collect();
     json!({
         "format": "acecm-map-library", "version": 1,
         "about": "Shapes stand on y = 0, front to +z. The pieces of a chain are `spacing` long and join up along z, their front to +x: put in a row they face the left of the way the row is drawn. Other things in a row turn their front (+z) to that side.",

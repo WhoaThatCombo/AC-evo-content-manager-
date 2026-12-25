@@ -68,7 +68,8 @@ pub fn run(a: &[String]) -> Result<()> {
         }
         Some("library") => {
             let out = Path::new(arg(1)?);
-            let j = super::library::json();
+            let pkg = super::shelf::archive(&crate::io::gamedir::evo_content());
+            let j = super::library::json_with(pkg.as_ref());
             if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
                 std::fs::create_dir_all(d)?;
             }

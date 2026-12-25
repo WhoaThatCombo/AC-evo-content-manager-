@@ -72,7 +72,7 @@ Its own tab under Play: free roam servers in a list of their own, your own free 
 
 ### Track editor
 
-Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change one of the game's own tracks or one you have installed, or bring in a real place from a height map and an OpenStreetMap file. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic.
+Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change one of the game's own tracks or one you have installed, or bring in a real place from a height map and an OpenStreetMap file. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic. Over 350 things to put down, 256 of them the game's own models: tyre walls, start lights, pit gear, tents, vehicles, street lamps.
 
 - A map made from one of the game's tracks is a new track with its own name; the game's stays as it is. Its trees, barriers, stands and signs can be moved, copied and deleted, whole areas cleared, and roads laid over it. It is shared as a project, which holds only your changes.
 - **Test** drives the map at once in the editor, in any car you have (F6 changes it), **Build** makes the track and puts it in the game, also while the game is open.

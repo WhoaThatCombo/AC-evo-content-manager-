@@ -17,6 +17,7 @@ pub mod curve;
 pub mod fields;
 pub mod gaps;
 pub mod houses;
+pub mod gamethings;
 pub mod import;
 pub mod library;
 pub mod lift;
@@ -98,7 +99,7 @@ pub fn check(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
             out.push(format!("the racing line's road {l:?} is not there"));
         }
     }
-    let known: std::collections::BTreeSet<String> = library::list().into_iter().map(|x| x.0).collect();
+    let known: std::collections::BTreeSet<String> = library::list().into_iter().map(|x| x.0).chain(gamethings::list().iter().map(|x| x.id.to_string())).collect();
     let mut missing = std::collections::BTreeSet::new();
     for o in &p.objects {
         for a in o.strings("assets").into_iter().chain(o.s("asset").map(String::from)) {
