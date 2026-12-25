@@ -174,8 +174,8 @@ async function settingsPage() {
     + 'after a game update. Close the game before you switch the first three.</div>';
   const mods = [
     ['fast', 'Start the game faster',
-      'The game reads your mods once and no longer waits for its shaders. '
-      + 'With 47 car mods it starts in about 25 seconds instead of 80.'],
+      'The game reads your mods once and keeps its finished shaders, and does not wait for its files one by one. '
+      + 'With 47 car mods Drive is on the track after about 22 seconds.'],
     ['skip', 'Drive goes straight to the track',
       'Drive starts or joins from the loading screen; the menu opens when you '
       + 'leave. It also no longer goes away after 40 seconds without input.'],
@@ -247,13 +247,13 @@ async function settingsPage() {
     if (r && r.error) { toast(r.error, true); dbox.checked = !dbox.checked; return; }
     toast(dbox.checked ? 'Known sessions start past the garage' : 'Drive always loads the garage first');
   };
-  const dnote = el('div', 'tiny dim', 'Single player you have driven before '
+  const dhint = el('div', 'tiny dim', 'Single player you have driven before '
     + 'starts without loading the garage first, about 13 seconds sooner. In '
     + 'practice a known car and a known track are enough. A race has the '
     + 'opponents of the last time.');
-  dnote.style.margin = '2px 0 10px';
+  dhint.style.margin = '2px 0 10px';
   dlab.append(dbox, document.createTextNode(' Straight onto the track when it is known'));
-  boot.append(dlab, dnote);
+  boot.append(dlab, dhint);
 
   // ---- in-game HUD -------------------------------------------------------
   const hud = el('div', 'card');

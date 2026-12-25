@@ -20,4 +20,13 @@ if [ -n "$hits$names" ]; then
     exit 1
 fi
 echo "word check: clean"
+
+# The app's pages: one name declared twice in a script takes its page down, and
+# nothing else here would say so.
+if [ -z "$1" ] && command -v node >/dev/null 2>&1; then
+    bad=0
+    for f in acecm/web/js/*.js; do node --check "$f" || bad=1; done
+    [ "$bad" = 0 ] || { echo "a script does not even parse" >&2; exit 1; }
+    echo "scripts: all parse"
+fi
 exit 0
