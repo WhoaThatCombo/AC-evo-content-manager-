@@ -467,6 +467,10 @@ fn event(pick: &Map<String, Value>) -> Option<Value> {
         }) {
             return Some(hit.clone());
         }
+        // (a map with several layouts, named without one: its first)
+        if let Some(hit) = tracks.iter().find(|t| t.get("mod").map_or(false, |m| truthy(Some(m))) && s_or(t.get("track")) == name) {
+            return Some(hit.clone());
+        }
         // ⚠ never another track instead: a map that is not built yet started
         // the last one
         return None;
@@ -2340,6 +2344,15 @@ fn strip_or(body: &Map<String, Value>, prev: &Map<String, Value>, k: &str) -> St
 /// What a pick is told apart by (its password is not among them).
 const WHERE_TO: [&str; 11] = ["via", "server_id", "server_ip", "server_tcp_port", "local_id", "car", "track_index", "custom_track", "game_mode", "fr_map", "fr_place"];
 
+/// Number and name of the track asked for. One given without the other is a
+/// track of its own, not mixed with the one driven last.
+fn track_of(body: &Map<String, Value>, prev: &Map<String, Value>) -> (i64, String) {
+    let name = if body.contains_key("custom_track") { s_of(body.get("custom_track")) }
+        else if body.contains_key("track_index") { String::new() }
+        else { s_or(prev.get("custom_track")) };
+    (body_int(body, "track_index", prev_int(prev, "track_index", 18)), name.trim().to_string())
+}
+
 /// Do two picks go to the same place, in the same car?
 fn same_pick(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
     WHERE_TO.iter().all(|k| s_of(a.get(*k)) == s_of(b.get(*k)))
@@ -2403,9 +2416,16 @@ pub fn start(body: &Value) -> Value {
     m.insert("password".into(), if body.contains_key("password") { body["password"].clone() } else { json!(s_or(prev.get("password"))) });
     // (left out: the one driven last)
     m.insert("car".into(), json!(if body.contains_key("car") { s_or(body.get("car")).trim().to_string() } else { s_or(prev.get("car")) }));
-    m.insert("track_index".into(), json!(body_int(body, "track_index", prev_int(&prev, "track_index", 18))));
-    let ct = if body.contains_key("custom_track") { s_of(body.get("custom_track")) } else { s_or(prev.get("custom_track")) };
-    m.insert("custom_track".into(), json!(ct.trim()));
+    let (index, name) = track_of(body, &prev);
+    m.insert("track_index".into(), json!(index));
+    m.insert("custom_track".into(), json!(name));
+    // ⚠ number and name of the same track: a map started by its name alone
+    // left the number of the track before it, and the page showed that one
+    if !name.is_empty() {
+        if let Some(i) = event(&m).and_then(|e| e.get("index").and_then(py_int)) {
+            m.insert("track_index".into(), json!(i));
+        }
+    }
     m.insert("game_mode".into(), json!(up("game_mode", "PRACTICE")));
     m.insert("weather".into(), json!(up("weather", "CLEAR")));
     m.insert("grip".into(), json!(up("grip", "OPTIMUM")));
@@ -2954,6 +2974,17 @@ pub fn public_servers() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_is_not_mixed_with_the_last_one() {
+        let of = |v: Value| if let Value::Object(m) = v { m } else { Map::new() };
+        let prev = of(json!({"track_index": 10320, "custom_track": "Barcelona - GP"}));
+        let is = |b: Value| track_of(&of(b), &prev);
+        assert_eq!(is(json!({"custom_track": "my map"})).1, "my map");
+        assert_eq!(is(json!({"track_index": 5})), (5, String::new()));
+        assert_eq!(is(json!({"track_index": 5, "custom_track": ""})), (5, String::new()));
+        assert_eq!(is(json!({})), (10320, "Barcelona - GP".into()));
+    }
 
     #[test]
     fn when_a_drive_is_on_its_way() {

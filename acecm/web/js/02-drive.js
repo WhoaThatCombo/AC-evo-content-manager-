@@ -136,6 +136,8 @@ async function drivePage() {
           _driveSel[k] !== null) sel[k] = _driveSel[k];
     }
     if (_driveSel.fr_map !== undefined) sel.fr_map = _driveSel.fr_map;
+    // ('' is a choice too: one of the game's own tracks)
+    if (_driveSel.track_index !== undefined) sel.custom_track = _driveSel.custom_track || '';
   }
   _driveSel = sel;
   // ⚠ Must run again when the public list lands, not only here: the list is
@@ -164,8 +166,12 @@ async function drivePage() {
     }
     return carMap.get(id) || null;
   }
-  function trackOf(idx) {
-    return (d.tracks || []).find(t => t.index === idx) || null;
+  /* The track Drive will start. ⚠ A map goes by its name, as in the backend:
+     the numbers move when a track is added, and shown by its number the page
+     named another track than the one that started. */
+  function pickedTrack() {
+    return (d.tracks || []).find(t => sel.custom_track
+      ? t.custom_track === sel.custom_track : t.index === sel.track_index) || null;
   }
   function serverOf() {
     const hit = (d.servers || []).find(s =>
@@ -2122,7 +2128,7 @@ async function drivePage() {
       showTrackList(true);
       return;
     }
-    const t = trackOf(sel.track_index);
+    const t = pickedTrack();
     paintHead(trkHead,
       'api/thumb/track?folder=' + encodeURIComponent((t && t.track) || ''),
       t ? (t.label || t.name) : 'Pick a track',
@@ -2240,8 +2246,8 @@ async function drivePage() {
     }
     if (sel.via === 'local') return p.local_id !== sel.local_id;
     if (sel.via === 'roam') return (p.fr_map || '') !== (sel.fr_map || '') || (p.fr_place || '') !== (sel.fr_start || '');
-    return Number(p.track_index) !== Number(sel.track_index) || (p.custom_track || '') !== (sel.custom_track || '')
-      || p.game_mode !== sel.game_mode;
+    return (p.custom_track || '') !== (sel.custom_track || '') || p.game_mode !== sel.game_mode
+      || (!sel.custom_track && Number(p.track_index) !== Number(sel.track_index));
   }
   function paintGo(r) {
     const phase = r.phase || 'idle';
