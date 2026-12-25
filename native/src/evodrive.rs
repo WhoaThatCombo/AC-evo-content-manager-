@@ -39,11 +39,12 @@ struct Exe {
     seen: HashMap<String, bool>,
 }
 
-static EXE: Mutex<Option<Exe>> = Mutex::new(None);
+/// One each: evoview and the converter are asked in turn.
+static EXES: Mutex<BTreeMap<PathBuf, Exe>> = Mutex::new(BTreeMap::new());
 
 fn scan(exe: &Path) -> Exe {
     let st = stamp(exe);
-    if let Some(e) = EXE.lock().unwrap().as_ref().filter(|e| e.stamp == st) {
+    if let Some(e) = EXES.lock().unwrap().get(exe).filter(|e| e.stamp == st) {
         return e.clone();
     }
     let bytes = std::fs::read(exe).unwrap_or_default();
@@ -69,7 +70,7 @@ fn scan(exe: &Path) -> Exe {
         Some(String::from_utf8_lossy(&rest[..end + 8]).replace("\r\n", "\n"))
     }).unwrap_or_default();
     let e = Exe { stamp: st, env, keys, seen: HashMap::new() };
-    *EXE.lock().unwrap() = Some(e.clone());
+    EXES.lock().unwrap().insert(exe.to_path_buf(), e.clone());
     e
 }
 
@@ -82,7 +83,7 @@ fn has_tokens(exe: &Path, tokens: &[String]) -> Map<String, Value> {
         for t in want {
             e.seen.insert(t.clone(), memchr::memmem::find(&bytes, t.as_bytes()).is_some());
         }
-        *EXE.lock().unwrap() = Some(e.clone());
+        EXES.lock().unwrap().insert(exe.to_path_buf(), e.clone());
     }
     tokens.iter().map(|t| (t.clone(), json!(e.seen.get(t).copied().unwrap_or(false)))).collect()
 }

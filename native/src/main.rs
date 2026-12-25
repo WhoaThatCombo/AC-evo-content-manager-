@@ -248,13 +248,15 @@ fn main() {
     // fill the Convert page's car / track list caches once the window is up,
     // so the first visit is as quick as the second (cold tracks list: ~0.5 s)
     // - for those who convert: it opens every AC1 car and starts the converter
+    // The same for those who drive in evoview: its page lists these too
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(3));
-        if !acecm::convert::used() {
-            return;
+        if acecm::config::load().get("evoview").and_then(|p| p.as_object()).is_some_and(|p| !p.is_empty()) {
+            let _ = acecm::evodrive::catalog();
+        } else if acecm::convert::used() {
+            let _ = acecm::convert::cars();
+            let _ = acecm::converttrack::tracks();
         }
-        let _ = acecm::convert::cars();
-        let _ = acecm::converttrack::tracks();
     });
 
     let start_background = || {

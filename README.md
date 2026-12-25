@@ -172,7 +172,8 @@ it shows lives in `acecm/web`. You need the Rust MSVC toolchain and Python 3
 (the build script is Python).
 
 ```bash
-python build.py --native   # -> dist/ACECM.exe (one file: UI, viewer and data embedded)
+python build.py            # -> dist/ACECM.exe (one file: UI, viewer and data embedded)
+python build.py --quick --out try   # a faster build for testing
 cd native && cargo run     # development build from this checkout
 ```
 
