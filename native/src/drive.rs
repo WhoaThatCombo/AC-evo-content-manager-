@@ -1039,7 +1039,13 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
             sleep(0.5)?;
             let at = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
             job_put("kept", json!({"log": log.to_string_lossy(), "at": at}));
-            logs::info("drive: going on with the running game");
+            // on the loading page, where a Drive that was replaced left the
+            // game: its menu is still to be opened (it waited there for good)
+            if page == "intro" {
+                job_put("early", json!(true));
+                job_put("garage", json!(true));
+            }
+            logs::info(format!("drive: going on with the running game ({page})"));
             return Ok(Ok(()));
         }
         // (the pit menu knows a car, the track itself does not)
@@ -1150,7 +1156,7 @@ fn early() -> bool {
 /// The garage scene is loaded: the game has asked for the page the mod puts in
 /// the menu's place. (⚠ A menu opened before that is covered by it.)
 fn garage_loaded() -> bool {
-    this_boot_log().contains("goto_loadingpage\" parameters: \"paintshop\" parameters: \"main/main\"")
+    job_get("garage") == json!(true) || this_boot_log().contains("goto_loadingpage\" parameters: \"paintshop\" parameters: \"main/main\"")
 }
 
 /// Never leave the player on the loading page: open the menu if nothing has
