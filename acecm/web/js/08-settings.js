@@ -146,9 +146,10 @@ async function settingsPage() {
   lbtn.onclick = async () => {
     if (!await ask('Launch Assetto Corsa EVO now? No session is written - '
                  + 'the game starts with whatever it last had.')) return;
-    opti.disabled = lbtn.disabled = true;
+    lbtn.disabled = true;
     lnote.textContent = 'launching…';
     try {
+      opti.disabled = true;
       const r = await apiLong('game/launch', {}, 120000);
       lnote.textContent = r && r.ok
         ? 'launched' + (r.via ? ' (' + r.via + ')' : '')
