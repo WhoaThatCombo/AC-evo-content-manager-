@@ -24,7 +24,7 @@
 use crate::code::{self, shape, Shape};
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 /// From "lock, look for a job, unlock" to "is there one".
 const TAKE: &str = "45 33 e4 48 8b d9 41 8b fc e8 ?? ?? ?? ?? 8b b3 40 01 00 00 85 f6 0f 84 e6 00 00 00 44 8b ce 66 90 48 8b 8b 20 01 00 00 33 d2 48 63 83 38 01 00 00 ff ce 4c 8b 83 28 01 00 00 4c 2b c1 49 c1 f8 03 48 8b 3c c1 8b 83 38 01 00 00 ff c0 48 98 49 f7 f0 41 8d 41 ff 89 93 38 01 00 00 89 83 40 01 00 00 48 8b 4f 50 48 85 c9 74 6d e8 ?? ?? ?? ?? 8b 08 90 85 c9 0f 84 87 00 00 00 48 8b 83 20 01 00 00 33 d2 48 63 8b 3c 01 00 00 48 89 3c c8 48 8b 8b 28 01 00 00 48 2b 8b 20 01 00 00 8b 83 3c 01 00 00 ff 83 40 01 00 00 ff c0 44 8b 8b 40 01 00 00 48 c1 f9 03 48 98 48 f7 f1 89 93 3c 01 00 00 85 f6 0f 85 58 ff ff ff 48 8b cb e8 ?? ?? ?? ?? 32 c0 e9 10 04 00 00 4c 39 67 58 75 24 48 8b 83 10 01 00 00 48 39 83 08 01 00 00 0f 84 19 04 00 00 48 8b 48 f8 48 89 4f 58 48 83 83 10 01 00 00 f8 48 8b cb e8 ?? ?? ?? ?? 48 85 ff 75 07 32 c0 e9 d2 03 00 00";
@@ -80,16 +80,50 @@ const _: () = {
 
 /// From so many on, they are kept apart.
 const MANY: i32 = 64;
-/// A job that looks again does so after this many microseconds.
+/// A job that looks again does so after this many microseconds; the more of
+/// them there are, the later (that much more for each 32).
 const AGAIN: u64 = 100;
+/// The numbers are looked at once in so many microseconds at least, before
+/// anybody looks again. ⚠ Else 200 jobs that look again keep every thread busy
+/// for good, and 1500 whose number is there are not seen (Spa, 2.2.0).
+const LOOK: u64 = 200;
 
 /// Those of one queue that are not in its ring.
 #[derive(Default)]
 struct Apart {
-    ready: VecDeque<*mut Job>,
+    /// has begun, and can go on; or is new, and needs a fiber. Each after the
+    /// turn it is: the lower one first
+    go_on: VecDeque<(i64, *mut Job)>,
+    new: VecDeque<(i64, *mut Job)>,
+    turn: i64,
     /// new ones that wait for a number (the rest of them: `numbers`)
     waiting: Vec<*mut Job>,
     look_again: VecDeque<(u64, *mut Job)>,
+}
+impl Apart {
+    fn ready(&mut self, j: *mut Job) {
+        self.turn += 1;
+        let to = if unsafe { (*j).fiber != 0 } { &mut self.go_on } else { &mut self.new };
+        to.push_back((self.turn, j));
+    }
+    /// Before all others.
+    fn ready_first(&mut self, j: *mut Job) {
+        let to = if unsafe { (*j).fiber != 0 } { &mut self.go_on } else { &mut self.new };
+        to.push_front((-1, j));
+    }
+    /// The next one. ⚠ While there is no fiber left for a new one, those that
+    /// have begun go on all the same: only they give fibers back. (In one row
+    /// with the new ones they stood behind them, and Spa never got loaded.)
+    unsafe fn next(&mut self, r: &mut Ring) -> Option<*mut Job> {
+        let first = self.new.front().copied().filter(|n| self.go_on.front().is_none_or(|g| n.0 < g.0));
+        if let Some((_, j)) = first {
+            if r.fiber(j) {
+                self.new.pop_front();
+                return Some(j);
+            }
+        }
+        self.go_on.pop_front().map(|g| g.1)
+    }
 }
 struct Place {
     queue: AtomicUsize,
@@ -99,11 +133,13 @@ struct Place {
     count: AtomicI32,
     /// belongs to who has set `looking`
     looking: AtomicBool,
+    /// when they were looked at last
+    looked: AtomicU64,
     numbers: UnsafeCell<Vec<*mut Job>>,
 }
 // (each cell says whose it is)
 unsafe impl Sync for Place {}
-static PLACES: [Place; 8] = [const { Place { queue: AtomicUsize::new(0), apart: UnsafeCell::new(None), count: AtomicI32::new(0), looking: AtomicBool::new(false), numbers: UnsafeCell::new(Vec::new()) } }; 8];
+static PLACES: [Place; 8] = [const { Place { queue: AtomicUsize::new(0), apart: UnsafeCell::new(None), count: AtomicI32::new(0), looking: AtomicBool::new(false), looked: AtomicU64::new(0), numbers: UnsafeCell::new(Vec::new()) } }; 8];
 
 fn place(q: *mut Ring) -> Option<&'static Place> {
     PLACES.iter().find(|p| {
@@ -289,7 +325,7 @@ pub unsafe fn last_first(q: *mut Ring) {
     if r.count > 0 {
         r.put = (r.put + r.size() - 1) % r.size();
         r.count -= 1;
-        (*p.apart.get()).get_or_insert_default().ready.push_front(*r.begin.add(r.put as usize));
+        (*p.apart.get()).get_or_insert_default().ready_first(*r.begin.add(r.put as usize));
         p.count.fetch_add(1, Relaxed);
     }
     r.lock.store(0, Release);
@@ -317,23 +353,22 @@ unsafe extern "system" fn take(q: *mut Ring) -> *mut Job {
             if must_wait(j) {
                 a.waiting.push(j);
             } else if (*j).fiber != 0 && (*j).until == 0 {
-                a.look_again.push_back((now + AGAIN, j));
+                a.look_again.push_back((now + AGAIN * (1 + a.look_again.len() as u64 / 32), j));
             } else {
                 // (and when it comes back, it is to look again)
                 (*j).until = 0;
-                a.ready.push_back(j);
+                a.ready(j);
             }
         }
-        let mut got = std::ptr::null_mut();
-        if let Some(j) = a.ready.pop_front() {
-            if r.fiber(j) {
-                got = j;
-            } else {
-                a.ready.push_front(j);
-            }
-        }
+        let mut got = a.next(r).unwrap_or(std::ptr::null_mut());
         if got.is_null() && a.look_again.front().is_some_and(|f| f.0 <= now) {
-            got = a.look_again.pop_front().unwrap().1;
+            let lately = now < p.looked.load(Relaxed) + LOOK;
+            if !lately && watch.is_none() && !p.looking.swap(true, Acquire) {
+                watch = Some(Watch(p));
+            }
+            if lately || watch.is_none() {
+                got = a.look_again.pop_front().unwrap().1;
+            }
         }
         // one thread keeps watch for a while, the others have nothing to do
         if !got.is_null() || watch.is_none() && p.looking.swap(true, Acquire) || p.count.load(Relaxed) == 0 {
@@ -353,12 +388,13 @@ unsafe extern "system" fn take(q: *mut Ring) -> *mut Job {
             }
             w
         });
+        p.looked.store(micros(), Relaxed);
         if !done.is_empty() {
             lock(&r.lock);
             let a = (*watch.0.apart.get()).get_or_insert_default();
             for j in done {
                 (*j).until = 0;
-                a.ready.push_back(j);
+                a.ready(j);
             }
             r.lock.store(0, Release);
         } else if now > began + WATCH {
@@ -488,6 +524,90 @@ pub mod tests {
             let got: Vec<_> = (0..59).map(|_| take(q)).collect();
             assert!(new[41..].iter().chain(&waits).all(|j| got.contains(j)) && waits.iter().all(|j| (**j).until == 0));
             assert_eq!((take(q), waiting(q), (*q).lock.load(SeqCst)), (std::ptr::null_mut(), 0, 0));
+        }
+    }
+
+    /// No fiber is left, new ones stand in front, and what has begun can go on:
+    /// it does, and gives its fiber back. (Spa hung there.)
+    #[test]
+    fn no_fiber_left() {
+        unsafe {
+            let q = ring(256, 1);
+            let n = AtomicI32::new(1);
+            let begun: Vec<_> = (0..30).map(|_| job(&n, 9)).collect();
+            let new: Vec<_> = (0..60).map(|_| job(std::ptr::null(), 0)).collect();
+            new.iter().chain(&begun).for_each(|j| (*q).push(*j));
+            assert_eq!((take(q), take(q)), (new[0], std::ptr::null_mut()));
+            n.store(0, SeqCst);
+            for j in &begun {
+                assert_eq!(take(q), *j);
+            }
+            assert_eq!((take(q), waiting(q)), (std::ptr::null_mut(), 59));
+            (*q).fibers_end = (*q).fibers.add(1);
+            assert_eq!((take(q), take(q)), (new[1], std::ptr::null_mut()));
+        }
+    }
+
+    /// More jobs than fibers, and each new one is waited for by one that has
+    /// begun: all get done.
+    #[test]
+    fn few_fibers_do_for_many() {
+        unsafe {
+            const N: usize = 600;
+            let q = ring(2048, 40);
+            let numbers: Vec<_> = (0..N).map(|_| AtomicI32::new(1)).collect();
+            for i in 0..N {
+                let j = job(std::ptr::null(), 0);
+                (*j)._queue = i;
+                (*q).push(j);
+            }
+            let (mut turns, mut done, end) = (vec![0; N], 0, std::time::Instant::now() + std::time::Duration::from_secs(10));
+            while done < N && std::time::Instant::now() < end {
+                let j = take(q);
+                if j.is_null() {
+                    continue;
+                }
+                let i = (*j)._queue;
+                turns[i] += 1;
+                if i % 2 == 1 && turns[i] == 1 {
+                    (*j).until = &raw const numbers[i - 1] as usize;
+                    (*q).push(j);
+                } else {
+                    numbers[i].store(0, SeqCst);
+                    *(*q).fibers_end = (*j).fiber;
+                    (*q).fibers_end = (*q).fibers_end.add(1);
+                    done += 1;
+                }
+            }
+            assert_eq!((done, waiting(q)), (N, 0));
+        }
+    }
+
+    /// However many look again and again, those whose number is there get on.
+    #[test]
+    fn looking_again_does_not_keep_others_out() {
+        unsafe {
+            let q = ring(8192, 8);
+            let n = AtomicI32::new(1);
+            let waits: Vec<_> = (0..500).map(|_| job(&n, 9)).collect();
+            (0..3000).for_each(|_| (*q).push(job(std::ptr::null(), 7)));
+            waits.iter().for_each(|j| (*q).push(*j));
+            let mut got = 0;
+            for turn in 0..400_000 {
+                if turn == 20_000 {
+                    n.store(0, SeqCst);
+                }
+                let j = take(q);
+                if !j.is_null() && (*j).fiber == 9 {
+                    got += 1;
+                } else if !j.is_null() {
+                    (*q).push(j);
+                }
+                if got == waits.len() {
+                    break;
+                }
+            }
+            assert_eq!(got, waits.len());
         }
     }
 
