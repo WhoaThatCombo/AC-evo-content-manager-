@@ -754,10 +754,10 @@ pub fn start(body: &Value) -> Value {
     {
         let mut j = JOB.lock().unwrap();
         if j.state == "running" {
-            return json!({"ok": false, "error": format!("already converting {}", j.car)});
+            return json!({"ok": false, "busy": true, "error": format!("already converting {}", j.car)});
         }
         if crate::convertclean::CLEANING.load(std::sync::atomic::Ordering::SeqCst) {
-            return json!({"ok": false, "error": "old files are being deleted - try again in a moment"});
+            return json!({"ok": false, "busy": true, "error": "old files are being deleted - try again in a moment"});
         }
         *j = Job::running(format!("track:{track}"), id.clone());
     }

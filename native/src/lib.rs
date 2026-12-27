@@ -5,6 +5,7 @@ pub mod acemod;
 pub mod api;
 pub mod convert;
 pub mod convertclean;
+pub mod convertqueue;
 pub mod converttrack;
 pub mod edition;
 pub mod archive;

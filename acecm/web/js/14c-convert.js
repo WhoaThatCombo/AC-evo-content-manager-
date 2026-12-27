@@ -79,6 +79,16 @@ function cvCss() {
   .cv-tag{z-index:1}
   .cv-tag{position:absolute;top:6px;left:6px;font-size:10.5px;padding:2px 6px;border-radius:4px;background:#000a}
   .cv-tag.ok{color:var(--accent)} .cv-tag.bad{color:var(--red)}
+  .cv-add{position:absolute;z-index:1;top:6px;right:6px;width:24px;height:24px;padding:0;border-radius:12px;border:1px solid var(--line);
+    background:#000a;color:inherit;font-size:14px;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s}
+  .cv-card:hover .cv-add,.cv-add:focus-visible,.cv-add.in{opacity:1}
+  .cv-add:hover,.cv-add.in{border-color:var(--accent);color:var(--accent)}
+  .cv-queue{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+  .cv-queue > div{display:flex;gap:10px;align-items:center;padding:6px 10px;font-size:12px;border-bottom:1px solid var(--line)}
+  .cv-queue > div:last-child{border-bottom:none}
+  .cv-queue .n{flex:1;min-width:0}
+  .cv-queue .n b,.cv-queue .n span{display:block;overflow:hidden;text-overflow:ellipsis}
+  .cv-queue .s{color:var(--dim);white-space:nowrap} .cv-queue .s.done,.cv-queue .s.running{color:var(--accent)} .cv-queue .s.error{color:var(--red)}
   .cv-meta{padding:7px 9px}
   .cv-meta b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .cv-meta span{font-size:11px;color:var(--dim)}
@@ -230,6 +240,8 @@ async function convertPage() {
   const chip = (k, label) => { const b = el('button', 'cv-chip' + (cvShow === k ? ' on' : ''), label);
     b.onclick = () => { cvShow = k; chips.querySelectorAll('.cv-chip').forEach(x => x.classList.remove('on')); b.classList.add('on'); paint(); }; return b; };
   chips.append(chip('all', 'All'), chip('new', 'Not converted'), chip('done', 'Converted'));
+  const addAll = el('button', 'sm', 'Queue all shown');
+  addAll.title = 'Convert every ' + noun + ' in the list below, one after another';
   const count = el('span', 'tiny dim grow');
   count.style.textAlign = 'right';
   count.style.whiteSpace = 'nowrap';
@@ -237,7 +249,7 @@ async function convertPage() {
   addDir.title = 'Convert ' + noun + 's that are not installed in Assetto Corsa: pick a folder of downloaded mods. '
     + 'You can also drop a mod .zip anywhere on this page.';
   addDir.onclick = () => cvAddFolder(st);
-  bar.append(filt, chips, addDir, count);
+  bar.append(filt, chips, addDir, addAll, count);
   const grid = el('div', 'cv-grid' + (T ? ' tracks' : ''));
   grid.style.marginTop = '10px';
   pc.append(bar, grid);
@@ -270,6 +282,8 @@ async function convertPage() {
   const prevBox = el('div');
   const actions = el('div', 'row wrap');
   const go_ = el('button', 'primary cv-big', 'Convert');
+  const later = el('button', 'cv-big', 'Add to queue');
+  later.title = 'Convert it after the ones before it. The queue goes on while you do something else in ACECM.';
   const stop = el('button', 'sm', 'Stop');
   stop.hidden = true;
   const uninst = el('button', 'sm', 'Remove from the game');
@@ -277,7 +291,7 @@ async function convertPage() {
   // a track converted without installing: install that build, no reconvert
   const instNow = el('button', 'sm', 'Put this build in the game');
   instNow.hidden = true;
-  actions.append(go_, stop, uninst, instNow);
+  actions.append(go_, later, stop, uninst, instNow);
   const adv = el('details', 'cv-adv');
   adv.innerHTML = '<summary>Advanced</summary>';
   const idRow = el('div', 'row wrap');
@@ -314,6 +328,93 @@ async function convertPage() {
   let replaceIds = [];
   cc.append(hero, tdet, prog);
   root.append(cc);
+
+  // ---- the queue (convertqueue.rs): cars and tracks together
+  const qc = el('div', 'card');
+  qc.hidden = true;
+  const qhead = el('div', 'row');
+  const qtitle = el('h2', 'grow');
+  const qclear = el('button', 'sm', 'Clear finished');
+  const qstop = el('button', 'sm', 'Stop all');
+  qstop.title = 'Stops the one being converted and takes out the ones that wait';
+  qhead.append(qtitle, qclear, qstop);
+  const qlist = el('div', 'cv-queue');
+  qc.append(qhead, qlist);
+  root.append(qc);
+  let queue = [], qSeen = '';
+  const inQueue = c => queue.some(i => (i.kind === 'track') === T && i.folder === c.folder && (i.state === 'waiting' || i.state === 'running'));
+  const qdo = async b => {
+    const r = await apiLong('convert/queue', b);
+    if (!r.ok && b.op !== 'add') toast(r.error || 'could not do that', true);
+    poll();
+    return r;
+  };
+  qclear.onclick = () => qdo({ op: 'clear' });
+  qstop.onclick = () => qdo({ op: 'stop' });
+  /* One or many to the queue. An id that is in use is asked about once for
+     all of them; what can't be queued is named. */
+  async function enqueue(items) {
+    let r = await qdo({ op: 'add', items });
+    let added = r.added || 0;
+    const left = r.refused || [];
+    const taken = left.filter(x => x.confirm === 'overwrite');
+    const bad = left.filter(x => x.confirm !== 'overwrite');
+    if (taken.length && await ask(taken.slice(0, 8).map(x => x.folder + ': ' + x.error + '.').join('\n') + (taken.length > 8 ? '\n… and ' + (taken.length - 8) + ' more.' : '')
+      + '\n\nConverting replaces ' + (taken.length === 1 ? 'it' : 'them') + '. To keep both, cancel and type another id under Advanced.', 'Replace ' + (taken.length === 1 ? 'it' : 'them'))) {
+      const again = new Set(taken.map(x => x.folder));
+      r = await qdo({ op: 'add', items: items.filter(i => again.has(i.car || i.track)).map(i => ({ ...i, overwrite: true })) });
+      added += r.added || 0;
+      bad.push(...(r.refused || []));
+    }
+    if (bad.length) toast((added ? added + ' queued, ' + bad.length + ' not: ' : '') + bad.slice(0, 3).map(x => x.folder + ' (' + x.error + ')').join(', ') + (bad.length > 3 ? '…' : ''), true);
+    else if (r.error) toast(r.error, true);
+    else if (added > 1) toast(added + ' queued');
+  }
+  // as Convert would send it, with this page's ticks
+  const asItem = c => T ? { track: c.folder, id: c.id, install: cbC.querySelector('input').checked }
+    : { car: c.folder, id: c.id, install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
+        upscale: cbU.querySelector('input').checked };
+  function paintQueue(q) {
+    queue = q || [];
+    const waiting = queue.filter(i => i.state === 'waiting').length, open = waiting + queue.filter(i => i.state === 'running').length;
+    // only what changed is drawn again: a button under the pointer stays
+    const seen = JSON.stringify(queue);
+    if (seen === qSeen) return;
+    qSeen = seen;
+    qc.hidden = !queue.length;
+    const good = queue.filter(i => i.state === 'done').length, bad = queue.filter(i => i.state === 'error').length;
+    qtitle.textContent = 'Queue · ' + [open ? open + ' to go' : '', good ? good + ' ready' : '', bad ? bad + ' failed' : ''].filter(Boolean).join(', ');
+    qclear.hidden = open === queue.length;
+    qstop.hidden = !open;
+    const top = qlist.scrollTop;
+    qlist.innerHTML = '';
+    for (const i of queue) {
+      const c = ((i.kind === 'track') === T && all.find(x => x.folder === i.folder)) || {};
+      const note = i.error || (i.warnings || []).join(' · ');
+      const row = el('div', '', '<div class="n"><b>' + esc(c.name || i.folder) + '</b><span class="tiny dim">' + esc(note || i.id) + '</span></div>'
+        + '<span class="s ' + i.state + '">' + ({ waiting: 'Waiting', running: 'Converting…', done: 'Ready · ' + Math.round(i.secs) + ' s', error: 'Failed', cancelled: 'Stopped' })[i.state] + '</span>');
+      if (i.state === 'error' || i.state === 'cancelled') {
+        const b = el('button', 'sm', 'Try again');
+        b.onclick = () => qdo({ op: 'retry', n: i.n });
+        row.append(b);
+      }
+      if (i.state !== 'running') {
+        const b = el('button', 'sm', '✕');
+        b.title = 'Take it out of the queue';
+        b.onclick = () => qdo({ op: 'remove', n: i.n });
+        row.append(b);
+      }
+      qlist.append(row);
+    }
+    qlist.scrollTop = top;
+    grid.querySelectorAll('.cv-card').forEach(x => { const b = x.querySelector('.cv-add'); if (b) mark(b, { folder: x.dataset.folder }); });
+  }
+  function mark(b, c) {
+    const on = inQueue(c);
+    b.classList.toggle('in', on);
+    b.textContent = on ? '✓' : '+';
+    b.title = on ? 'In the queue' : 'Add to the queue';
+  }
 
   // ---- setup (folded unless something is missing)
   const sc = el('details', 'card');
@@ -439,11 +540,12 @@ async function convertPage() {
     }
     return [c.year, c.power, c.class].filter(Boolean).map(esc).join(' · ') || esc(c.folder);
   }
+  let shownNow = [];
   function paint() {
     const q = filt.value.trim().toLowerCase();
     cvFilter = filt.value;
     grid.innerHTML = '';
-    const shown = all.filter(c => {
+    const shown = shownNow = all.filter(c => {
       if (cvShow === 'new' && c.last && c.last.ok) return false;
       if (cvShow === 'done' && !(c.last && c.last.ok)) return false;
       return !q || [c.folder, c.name, c.brand, c.year, c.class].join(' ').toLowerCase().includes(q);
@@ -463,6 +565,13 @@ async function convertPage() {
       pic.src = srcOf(c, true);
       pic.onerror = () => pic.remove();
       im.prepend(pic);
+      if (!c.protected) {
+        const plus = el('button', 'cv-add');
+        mark(plus, c);
+        plus.onclick = e => { e.stopPropagation(); if (!inQueue(c)) enqueue([asItem(c)]); };
+        plus.ondblclick = e => e.stopPropagation();
+        im.append(plus);
+      }
       card.append(im, el('div', 'cv-meta', '<b>' + esc(c.name || c.folder) + '</b><span>'
         + (T ? '' : esc(c.brand || '') + (c.brand ? ' · ' : '')) + line2(c) + '</span>'));
       // a protected track can still be looked at (and pointed at another copy)
@@ -653,14 +762,24 @@ async function convertPage() {
   if (again) pick(again);
 
   // ---- actions
+  const picked = () => T
+    ? { track: cvPick, id: idIn.value.trim(), install: cbC.querySelector('input').checked,
+        source: tSource, replace: replaceIds, layouts: tSel && tSel.size < tAll.length ? [...tSel] : [] }
+    : { car: cvPick, id: idIn.value.trim(), replace: replaceIds,
+        install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
+        upscale: cbU.querySelector('input').checked };
+  later.onclick = () => { if (cvPick) enqueue([picked()]); else toast('Pick a ' + noun + ' first', true); };
+  addAll.onclick = async () => {
+    const l = shownNow.filter(c => !c.protected && !inQueue(c));
+    if (!l.length) { toast('Nothing here to queue', true); return; }
+    const secs = l.reduce((n, c) => n + est(c.folder), 0);
+    if (l.length > 1 && !await ask('Convert these ' + l.length + ' ' + noun + 's one after another?\n\nThat can take about '
+      + (secs < 5400 ? Math.max(1, Math.round(secs / 60)) + ' minutes' : (secs / 3600).toFixed(1) + ' hours') + '. You can stop at any time.', 'Queue ' + l.length)) return;
+    enqueue(l.map(asItem));
+  };
   go_.onclick = async () => {
     if (!cvPick) { toast('Pick a ' + noun + ' first', true); return; }
-    const send = overwrite => T
-      ? api('convert/track_start', { overwrite, track: cvPick, id: idIn.value.trim(), install: cbC.querySelector('input').checked,
-          source: tSource, replace: replaceIds, layouts: tSel && tSel.size < tAll.length ? [...tSel] : [] })
-      : api('convert/start', { overwrite, car: cvPick, id: idIn.value.trim(), replace: replaceIds,
-          install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
-          upscale: cbU.querySelector('input').checked });
+    const send = overwrite => api(T ? 'convert/track_start' : 'convert/start', { overwrite, ...picked() });
     let r = await send(false);
     if (r.confirm === 'overwrite') {
       if (!await ask(r.error + '.\n\nConverting replaces it. To keep both, cancel and type another id under Advanced.', 'Replace it')) return;
@@ -685,14 +804,25 @@ async function convertPage() {
   // no stage output from the converter: progress is by time, against the
   // last run of this source (or a typical one)
   const est = folder => { const c = all.find(x => x.folder === folder); return (c && c.last && c.last.ok && c.last.secs) || (T ? 600 : 90); };
-  let wasRunning = false;
+  let wasRunning = false, qDone = null;
   async function poll() {
     if (!document.getElementById('cv-root')) { clearInterval(cvTimer); cvTimer = null; return; }
     const s = await api('convert/status');
     if (!s.ok) return;
     const running = s.state === 'running';
+    const qOpen = (s.queue || []).some(i => i.state === 'waiting' || i.state === 'running');
+    paintQueue(s.queue);
+    if ((running || qOpen) && !cvTimer) cvTimer = setInterval(poll, 800);
+    if (!running && !qOpen && cvTimer) { clearInterval(cvTimer); cvTimer = null; }
+    // one of the queue ended (the next may be running already): its tag
+    const ended = (s.queue || []).filter(i => i.state === 'done' || i.state === 'error').map(i => i.n + i.state).join();
+    const oneMore = qDone !== null && ended !== qDone;
+    if (oneMore) relist();
+    qDone = ended;
     const lines = s.lines || [];
     go_.disabled = running || (T && tBlocked);
+    later.disabled = T && tBlocked;
+    stop.textContent = qOpen && s.queue.some(i => i.state === 'waiting') ? 'Stop this one' : 'Stop';
     stop.hidden = !running;
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 40;
     pre.textContent = lines.join(String.fromCharCode(10));
@@ -741,13 +871,23 @@ async function convertPage() {
       if (res.check) pcheck.append(cvCheckBox(res.check));
       ptime.textContent = '';
     }
-    if (wasRunning && !running) {
-      const c2 = await api(T ? 'convert/tracks' : 'convert/cars');
-      if (c2.ok) { all.length = 0; all.push(...(T ? c2.tracks : c2.cars)); paint(); const c = all.find(x => x.folder === cvPick); if (c) pick(c); }
-    }
+    if (wasRunning && !running && !oneMore) relist(true);
     wasRunning = running;
-    if (running && !cvTimer) cvTimer = setInterval(poll, 800);
-    if (!running && cvTimer) { clearInterval(cvTimer); cvTimer = null; }
+  }
+  /* The list again, with what was just converted. */
+  async function relist(repick) {
+    const c2 = await api(T ? 'convert/tracks' : 'convert/cars');
+    if (!c2.ok) return;
+    const was = all.find(x => x.folder === cvPick);
+    all.length = 0;
+    all.push(...(T ? c2.tracks : c2.cars));
+    const top = grid.scrollTop;
+    paint();
+    grid.scrollTop = top;
+    // (picking again puts the ticks and the id back: not under someone's
+    // hands because another car of the queue is ready)
+    const c = all.find(x => x.folder === cvPick);
+    if (c && (repick || JSON.stringify(c.last) !== JSON.stringify((was || {}).last))) pick(c);
   }
   poll();
 }

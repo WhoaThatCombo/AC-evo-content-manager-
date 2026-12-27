@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use acecm::{convert, converttrack};
+use acecm::{convert, convertclean, convertqueue, converttrack};
 use serde_json::{json, Value};
 
 const ID: &str = "ks_my_test_car_1";
@@ -270,8 +270,68 @@ fn main() {
     assert_eq!(r["ok"], true, "its own track: {r}");
     wait();
 
+    // the queue: one after another, a failure does not hold the rest
+    let queue = || convert::status()["queue"].as_array().unwrap().clone();
+    let states = || queue().iter().map(|i| i["state"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let drained = || {
+        let t = Instant::now();
+        while convertqueue::active() {
+            assert!(t.elapsed().as_secs() < 40, "{:?}", queue());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        states()
+    };
+    for name in ["third", "fourth"] {
+        let d = ac1.join("content").join("cars").join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("data.acd"), b"x").unwrap();
+        std::fs::write(d.join("car.kn5"), b"x").unwrap();
+    }
+    let (a, b, c) = (json!({"car": "fourth", "id": "ks_queue_fourth_1"}), json!({"car": "no such car", "id": "ks_queue_missing_1"}), json!({"car": "third", "id": "ks_queue_third_1"}));
+    std::env::set_var("FAKE", "");
+    let r = convertqueue::edit(&json!({"op": "add", "items": [a, b, c, {"track": "trk", "id": "test_trk", "install": false}]}));
+    assert_eq!((r["ok"].as_bool(), r["added"].as_u64()), (Some(true), Some(4)), "{r}");
+    assert_eq!(drained(), ["done", "error", "done", "done"], "{:?}", queue());
+    assert!(queue()[1]["error"].as_str().unwrap().contains("not found"), "{:?}", queue());
+    assert!(client.join("ks_queue_fourth_1.kspkg").is_file() && client.join("ks_queue_third_1.kspkg").is_file());
+    // what is queued already, or under an id another one there has, is refused; an id in use is asked about
+    std::env::set_var("FAKE", "slow");
+    let _ = std::fs::remove_file(out.join("started"));
+    let r = convertqueue::edit(&json!({"op": "add", "items": [a, a, {"car": "third", "id": "ks_queue_fourth_1", "overwrite": true}, {"car": "third", "id": "ks_somebody_elses"}, c]}));
+    assert_eq!((r["added"].as_u64(), r["refused"].as_array().unwrap().len()), (Some(2), 3), "{r}");
+    assert_eq!(r["refused"][2]["confirm"], "overwrite", "{r}");
+    wait_file(&out.join("started"));
+    assert_eq!(states(), ["error", "done", "running", "waiting"], "{:?}", queue());
+    // Stop ends this one only: the next goes on
+    std::fs::remove_file(out.join("started")).unwrap();
+    assert_eq!(convert::cancel()["ok"], true);
+    wait_file(&out.join("started"));
+    assert_eq!(states()[2..], ["cancelled", "running"]);
+    assert_eq!(convertclean::cleanup(&json!({"what": ["replaced"]}))["ok"], false);
+    // stopping the queue: what waits goes, what runs is stopped
+    convertqueue::edit(&json!({"op": "add", "items": [{"car": car, "id": "ks_queue_first_1"}]}));
+    assert_eq!(convertqueue::edit(&json!({"op": "stop"}))["ok"], true);
+    assert_eq!(drained()[2..], ["cancelled", "cancelled"]);
+    // one of them again, after a conversion that was started by itself
+    std::env::set_var("FAKE", "slow");
+    let _ = std::fs::remove_file(out.join("started"));
+    assert_eq!(convert::start(&json!({"car": car, "id": "ks_queue_first_1"}))["ok"], true);
+    wait_file(&out.join("started"));
+    convertqueue::edit(&json!({"op": "retry", "n": queue()[3]["n"]}));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(states()[3], "waiting");
+    std::env::set_var("FAKE", "");
+    convert::cancel();
+    assert_eq!(drained()[3], "done");
+    convertqueue::edit(&json!({"op": "clear"}));
+    assert!(queue().is_empty());
+    for id in ["ks_queue_fourth_1", "ks_queue_third_1"] {
+        assert_eq!(convert::uninstall(&json!({"id": id}))["ok"], true);
+        std::fs::remove_file(out.join(format!("{id}.kspkg"))).unwrap();
+        std::fs::remove_file(out.join(format!("{id}.json"))).unwrap();
+    }
+
     // old files: measured, and only what was picked and is ours goes
-    use acecm::convertclean;
     let bytes = |k: &str| convertclean::leftovers()["groups"].as_array().unwrap().iter().find(|g| g["key"] == k).unwrap()["count"].as_u64().unwrap();
     std::fs::write(out.join("ks_not_from_acecm.kspkg"), b"x").unwrap();
     std::fs::create_dir_all(out.join("_replaced").join("my notes")).unwrap();
