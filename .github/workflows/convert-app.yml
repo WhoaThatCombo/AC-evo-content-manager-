@@ -1,0 +1,27 @@
+name: AC a EVO
+# Compila convert-app en Windows. El .exe queda en la ejecución, en «Artifacts».
+on:
+  push:
+    paths: ["convert-app/**", "converter/**", ".github/workflows/convert-app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: convert-app
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install 1.97.0 --profile minimal && rustup default 1.97.0
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: cd target/release && sha256sum ac-a-evo.exe | tee SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ac-a-evo
+          path: |
+            convert-app/target/release/ac-a-evo.exe
+            convert-app/target/release/SHA256SUMS
