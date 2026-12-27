@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 fn bundle() {
     let repo = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).parent().unwrap().to_path_buf();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
-    // the UI: .html / .css / .js only (backups and stray files stay out)
+    // the UI and the licensed Korean font (backups and stray files stay out)
     let web = repo.join("acecm").join("web");
     fn walk(base: &Path, d: &Path, out: &mut Vec<(String, PathBuf)>) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
@@ -17,7 +17,9 @@ fn bundle() {
                 if p.file_name().map(|n| n != "__pycache__").unwrap_or(false) {
                     walk(base, &p, out);
                 }
-            } else if matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("html" | "css" | "js")) {
+            } else if p == base.join("fonts/PretendardVariable.woff2")
+                || p == base.join("fonts/OFL.txt")
+                || matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("html" | "css" | "js")) {
                 let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
                 out.push((format!("web/{rel}"), p));
             }

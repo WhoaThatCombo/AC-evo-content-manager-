@@ -20,7 +20,7 @@ let driveFilter = {
   haveTrack: false,
   haveCar: false,
   acecmOnly: false,
-  evoforgeOnly: false,
+  directoryOnly: false,
 };
 let driveLocal = null;
 // the server a typed address or a favourite resolved to - it is deliberately
@@ -233,22 +233,22 @@ async function drivePage() {
   }
   function carsShort(s) {
     const cars = s.cars || [];
-    if (!cars.length) return 'Any car';
+    if (!cars.length) return uiText('Any car');
     const mods = cars.filter(carIsMod).length;
-    const base = cars.length === 1 ? carLabel(cars[0]) : cars.length + ' cars';
-    return base + (mods ? (mods === cars.length ? ' · mods' : ` · ${mods} mod${mods === 1 ? '' : 's'}`) : '');
+    const base = cars.length === 1 ? carLabel(cars[0]) : uiText('{0} cars', cars.length);
+    return base + (mods ? (mods === cars.length ? uiText(' · mods') : (mods === 1 ? uiText(' · {0} mod', mods) : uiText(' · {0} mods', mods))) : '');
   }
   function carsLine(s) {
     const cars = s.cars || [];
-    if (!cars.length) return 'all cars';
+    if (!cars.length) return uiText('all cars');
     const names = cars.slice(0, 3).map(carLabel);
     let bit = names.join(', ');
     if (cars.length > 3) bit += ' +' + (cars.length - 3);
     const mods = cars.filter(carIsMod);
     if (mods.length)
       bit += mods.length === cars.length
-        ? ' · mods'
-        : ' · ' + mods.length + ' mod' + (mods.length === 1 ? '' : 's');
+        ? uiText(' · mods')
+        : (mods.length === 1 ? uiText(' · {0} mod', mods.length) : uiText(' · {0} mods', mods.length));
     return bit;
   }
 
@@ -285,7 +285,7 @@ async function drivePage() {
   function paintModeBar() {
     modeRow.innerHTML = '';
     subRow.innerHTML = '';
-    [['sp', 'Single player'], ['roam', 'Free roam'], ['online', 'Online']].forEach(([v, lab]) => {
+    [['sp', uiText('Single player')], ['roam', uiText('Free roam')], ['online', uiText('Online')]].forEach(([v, lab]) => {
       const on = v === (sel.roam ? 'roam' : sel.via === 'sp' ? 'sp' : 'online');
       const b = el('button', 'sm' + (on ? ' primary' : ''), lab);
       b.onclick = () => {
@@ -302,10 +302,10 @@ async function drivePage() {
   viaBar.append(modeRow, subRow);
   paintModeBar();
 
-  carCol.innerHTML = '<h2>Car</h2>';
+  carCol.innerHTML = `<h2>${esc(uiText('Car'))}</h2>`;
   const carHead = el('div', 'drive-pick');
   const carSearch = el('input');
-  carSearch.placeholder = 'Filter cars…';
+  carSearch.placeholder = uiText('Filter cars…');
   carSearch.value = driveFilter.car;
   const carList = el('div', 'list drive-list');
   const specsBox = el('div', 'car-specs');
@@ -349,30 +349,26 @@ async function drivePage() {
        mod) falls back to numbers derived from the torque curve, and those
        keep the "~" and say so. */
     const exact = !!sp.exact;
-    if (sp.power_hp) bits.push(['Power', (exact ? '' : '~') + sp.power_hp + ' hp',
-      exact ? "The game's own figure for this trim"
-        : 'Derived from the engine torque curve'
-          + (sp.boost_bar ? ' at ' + sp.boost_bar + ' bar boost' : '')
-          + ' - approximate, not a manufacturer figure']);
-    if (sp.mass_kg) bits.push(['Weight', sp.mass_kg + ' kg', '']);
-    if (sp.accel_s) bits.push(['0-100', sp.accel_s + ' s', "km/h, from the game's spec sheet"]);
+    if (sp.power_hp) bits.push([uiText('Power'), (exact ? '' : '~') + sp.power_hp + ' hp',
+      exact ? uiText("The game's own figure for this trim")
+        : (sp.boost_bar ? uiText('Derived from the engine torque curve at {0} bar boost - approximate, not a manufacturer figure', sp.boost_bar) : uiText('Derived from the engine torque curve - approximate, not a manufacturer figure'))]);
+    if (sp.mass_kg) bits.push([uiText('Weight'), sp.mass_kg + ' kg', '']);
+    if (sp.accel_s) bits.push(['0-100', sp.accel_s + ' s', uiText("km/h, from the game's spec sheet")]);
     // ⚠ Spell the unit out. "PWR/WT 588 hp/t" reads as jargon and the number
     // looks wrong beside "382 hp" until you know it is scaled to a tonne.
     // "PER TONNE 588 hp" says what it is without needing the abbreviation.
-    if (sp.hp_per_tonne) bits.push(['Per tonne', sp.hp_per_tonne + ' hp',
-      'Power-to-weight: ' + (sp.power_hp || '?') + ' hp in '
-      + (sp.mass_kg || '?') + ' kg, so ' + sp.hp_per_tonne
-      + ' hp per 1000 kg. Higher is quicker.']);
+    if (sp.hp_per_tonne) bits.push([uiText('Per tonne'), sp.hp_per_tonne + ' hp',
+      uiText('Power-to-weight: {0} hp in {1} kg, so {2} hp per 1000 kg. Higher is quicker.', sp.power_hp || '?', sp.mass_kg || '?', sp.hp_per_tonne)]);
     if (sp.top_speed_kmh) {
-      bits.push(['Top spd', sp.top_speed_kmh + ' km/h',
-        "The game's own figure for this trim"]);
+      bits.push([uiText('Top spd'), sp.top_speed_kmh + ' km/h',
+        uiText("The game's own figure for this trim")]);
     } else if (sp.top_speed_kmh_est) {
-      bits.push(['Top spd', '~' + sp.top_speed_kmh_est,
-        "The AI's estimate, in km/h - it ignores a manufacturer limiter"]);
+      bits.push([uiText('Top spd'), '~' + sp.top_speed_kmh_est,
+        uiText("The AI's estimate, in km/h - it ignores a manufacturer limiter")]);
     }
-    if (sp.drive) bits.push(['Drive', sp.drive, '']);
-    if (sp.gears) bits.push(['Gears', String(sp.gears), '']);
-    if (sp.redline_rpm) bits.push(['Redline', Math.round(sp.redline_rpm / 100) / 10 + 'k',
+    if (sp.drive) bits.push([uiText('Drive type'), sp.drive, '']);
+    if (sp.gears) bits.push([uiText('Gears'), String(sp.gears), '']);
+    if (sp.redline_rpm) bits.push([uiText('Redline'), Math.round(sp.redline_rpm / 100) / 10 + 'k',
       sp.redline_rpm.toLocaleString() + ' rpm']);
     bits.forEach(([k, v, tip]) => {
       const c = el('span', 'spec');
@@ -402,24 +398,22 @@ async function drivePage() {
            the state the GAME itself ships for that car, which is what this
            button does - for every car at once, not just this one. */
         const why = el('div', 'livery-head livery-none');
-        why.textContent = 'no livery — this car has no garage record';
-        const fix = el('button', 'sm', 'Add liveries for all cars');
+        why.textContent = uiText('no livery — this car has no garage record');
+        const fix = el('button', 'sm', uiText('Add liveries for all cars'));
         fix.style.marginTop = '6px';
-        fix.title = 'Writes a garage record for every car that has none, '
-          + "using the game's own default for that car. Cars you already "
-          + 'own are left untouched.';
+        fix.title = uiText("Writes a garage record for every car that has none, using the game's own default for that car. Cars you already own are left untouched.");
         fix.onclick = async ev => {
           ev.stopPropagation();
           fix.disabled = true;
           const was = fix.textContent;
-          fix.textContent = 'Adding…';
+          fix.textContent = uiText('Adding…');
           try {
             const r = await api('livery/populate', {});
             if (!r || !r.ok) {
-              toast((r && r.error) || 'could not add liveries', true);
+              toast((r && r.error) || uiText('could not add liveries'), true);
               return;
             }
-            toast(`Added ${r.count} car(s) to the garage`);
+            toast(uiText("Added {0} car(s) to the garage", r.count));
             drawLivery(carId);
           } finally {
             fix.disabled = false;
@@ -444,9 +438,9 @@ async function drivePage() {
       const cur = owned.slots['EXT SKIN'] || '';
 
       const row = el('label', 'livery-row');
-      row.append(el('span', 'livery-lab', 'Livery'));
+      row.append(el('span', 'livery-lab', uiText('Livery')));
       const sel2 = el('select');
-      sel2.title = 'Change this car’s colour';
+      sel2.title = uiText('Change this car’s colour');
       list.forEach(pth => {
         const o = document.createElement('option');
         o.value = pth;
@@ -454,7 +448,7 @@ async function drivePage() {
            works for Kunos ("bmw_paint_blue_zandvoort" -> "blue zandvoort")
            and fails for mods, whose files are ac1_paint_4 - the prefix strip
            left a bare "4" in the dropdown. */
-        o.textContent = names[pth] || short(pth) || '(unnamed)';
+        o.textContent = names[pth] || short(pth) || uiText('(unnamed)');
         if (pth === cur) o.selected = true;
         sel2.append(o);
       });
@@ -462,18 +456,18 @@ async function drivePage() {
       sel2.onchange = async () => {
         const pth = sel2.value;
         sel2.disabled = true;
-        note.textContent = 'applying…';
+        note.textContent = uiText('applying…');
         const r = await api('livery/apply', {
           file: owned.file, model: model, slot: 'EXT SKIN', color: pth,
         });
         sel2.disabled = false;
         if (r && r.ok) {
-          note.textContent = 'saved — applies next game start';
+          note.textContent = uiText('saved — applies next game start');
           // the car is a different colour now: re-render this card's picture
           thumbBust = Date.now();
           paintSelected();
         } else {
-          note.textContent = (r && r.error) || 'could not apply that colour';
+          note.textContent = (r && r.error) || uiText('could not apply that colour');
           if (r && r.error) toast(r.error, true);
         }
       };
@@ -485,10 +479,10 @@ async function drivePage() {
     }
   }
 
-  trkCol.innerHTML = '<h2>Track</h2>';
+  trkCol.innerHTML = `<h2>${esc(uiText('Track'))}</h2>`;
   const trkHead = el('div', 'drive-pick');
   const trkSearch = el('input');
-  trkSearch.placeholder = 'Filter tracks…';
+  trkSearch.placeholder = uiText('Filter tracks…');
   trkSearch.value = driveFilter.track;
   const srvFilters = el('div', 'drive-srv-filters');
   srvFilters.style.display = 'none';
@@ -539,20 +533,20 @@ async function drivePage() {
     const t = (target || '').trim();
     if (!t) return null;
     const m = t.match(/^\s*(?:\w+:\/\/)?\[?([^\]\/\s]+?)\]?(?::(\d+))?\s*$/);
-    if (!m) { toast('type an address, like 1.2.3.4:9700', true); return null; }
+    if (!m) { toast(uiText('type an address, like 1.2.3.4:9700'), true); return null; }
     const ip = m[1], tcp = Number(m[2] || 9700);
     selectServer({ ip, tcp, udp: tcp, name: `${ip}:${tcp}`, cars: [],
                    pending: true });
 
     const r = await api('drive/direct', { target: t });
-    if (!r || !r.ok) { toast((r && r.error) || 'could not read that', true); return null; }
+    if (!r || !r.ok) { toast((r && r.error) || uiText('could not read that'), true); return null; }
     // the user may have moved on while we were waiting
     if (sel.server_ip !== ip || Number(sel.server_tcp_port) !== tcp) return r;
     selectServer(r);
     if (!quiet) {
-      toast(r.source === 'list' ? `Found in your list — ${r.name}`
-        : r.source === 'acecm' ? `ACECM host — ${r.name}`
-        : `Ready to join ${r.ip}:${r.tcp} (details unknown)`);
+      toast(r.source === 'list' ? uiText("Found in your list — {0}", r.name)
+        : r.source === 'acecm' ? uiText("ACECM host — {0}", r.name)
+        : uiText("Ready to join {0}:{1} (details unknown)", r.ip, r.tcp));
     }
     return r;
   }
@@ -564,23 +558,23 @@ async function drivePage() {
       directBox.dataset.ready = '1';
       const row = el('div', 'row wrap');
       const inp = el('input');
-      inp.placeholder = 'Direct connect — 1.2.3.4:9700';
+      inp.placeholder = uiText('Direct connect — 1.2.3.4:9700');
       inp.style.flex = '1';
       inp.style.minWidth = '12em';
-      const go = el('button', 'sm primary', 'Connect');
+      const go = el('button', 'sm primary', uiText('Connect'));
       const star = el('button', 'sm', '☆');
-      star.title = 'Save this address to favourites';
+      star.title = uiText('Save this address to favourites');
       go.onclick = () => lookupAndSelect(inp.value);
       // Enter is what people actually press after typing an address
       inp.onkeydown = e => { if (e.key === 'Enter') go.onclick(); };
       star.onclick = async () => {
         const t = inp.value.trim()
           || (sel.server_ip ? `${sel.server_ip}:${sel.server_tcp_port}` : '');
-        if (!t) { toast('type an address first', true); return; }
+        if (!t) { toast(uiText('type an address first'), true); return; }
         const r = await api('drive/fav/add', { target: t });
-        if (!r || !r.ok) { toast((r && r.error) || 'could not save', true); return; }
+        if (!r || !r.ok) { toast((r && r.error) || uiText('could not save'), true); return; }
         favs = r.favourites || [];
-        toast('Saved to Favourites');
+        toast(uiText('Saved to Favourites'));
         paintOnlTabs();
       };
       row.append(inp, go, star);
@@ -611,7 +605,7 @@ async function drivePage() {
         + `<div class="tiny dim">${esc(f.ip)}:${f.tcp}</div>`;
       // ⚠ look it up again rather than trusting what was saved: the player
       // count and even the name will have moved on since it was pinned
-      r.title = 'Double click joins';
+      r.title = uiText('Double click joins');
       r.onclick = () => {
         const go = twice(f.ip + ':' + f.tcp);
         lookupAndSelect(`${f.ip}:${f.tcp}`, true).then(() => { paintServers(); if (go) driveBtn.click(); });
@@ -620,8 +614,8 @@ async function drivePage() {
          finding it in a list. Content only comes from a host running ACECM,
          and we cannot know whether it is until we ask - so the button is
          always here and says so plainly when the answer is no. */
-      const get = el('button', 'sm', 'Get content');
-      get.title = 'Download the tracks and mods this server needs';
+      const get = el('button', 'sm', uiText('Get content'));
+      get.title = uiText('Download the tracks and mods this server needs');
       /* ⚠ Go through contentFrom, the SAME path the browser list uses.
          This used to ask drive/direct instead, which answers the question
          "what am I about to join?" - and for any server present in the
@@ -635,7 +629,7 @@ async function drivePage() {
         ev.stopPropagation();
         get.disabled = true;
         const was = get.textContent;
-        get.textContent = 'Checking…';
+        get.textContent = uiText('Checking…');
         try {
           await contentFrom({
             server_ip: f.ip,
@@ -648,7 +642,7 @@ async function drivePage() {
         }
       };
       const x = el('button', 'sm', '×');
-      x.title = 'Remove from favourites';
+      x.title = uiText('Remove from favourites');
       x.onclick = async ev => {
         ev.stopPropagation();
         const res = await api('drive/fav/remove', { id: f.id });
@@ -672,7 +666,7 @@ async function drivePage() {
   const sessionPane = el('div', 'pane');
   const assistPane = el('div', 'pane');
   assistPane.style.display = 'none';
-  [['session', 'Session'], ['assists', 'Assists']].forEach(([k, lab]) => {
+  [['session', uiText('Session')], ['assists', uiText('Assists')]].forEach(([k, lab]) => {
     const b = el('button', 'sm' + (k === 'session' ? ' primary' : ''), lab);
     b.dataset.pane = k;
     b.onclick = () => {
@@ -704,9 +698,9 @@ async function drivePage() {
      screen never writes, so a 0-100 slider here would be inventing a
      precision the save file cannot hold. */
   const grip = el('select');
-  [['OPTIMUM', 'Optimum — rubbered in'],
-   ['FAST', 'Fast — some rubber'],
-   ['GREEN', 'Green — dusty, low grip']].forEach(([v, lab]) => {
+  [['OPTIMUM', uiText('Optimum — rubbered in')],
+   ['FAST', uiText('Fast — some rubber')],
+   ['GREEN', uiText('Green — dusty, low grip')]].forEach(([v, lab]) => {
     const o = el('option', null, lab);
     o.value = v;
     if (v === sel.grip) o.selected = true;
@@ -740,16 +734,15 @@ async function drivePage() {
     tmult.value = '1';
     sel.time_mult = 1;
   }
-  tmult.title = 'How fast the clock runs. These are the only values the game '
-    + 'accepts.';
+  tmult.title = uiText("How fast the clock runs. These are the only values the game accepts.");
   tmult.onchange = () => { sel.time_mult = Number(tmult.value); };
   // two columns: one tall stack of six selects pushed Drive below the fold
   const sessGrid = el('div', 'sess-grid');
-  sessGrid.append(mkf('Game mode', mode), mkf('Weather', weather),
-                  mkf('Track grip', grip), mkf('Time', hour),
-                  mkf('Time multiplier', tmult), extras);
+  sessGrid.append(mkf(uiText('Game mode'), mode), mkf(uiText('Weather'), weather),
+                  mkf(uiText('Track grip'), grip), mkf(uiText('Time'), hour),
+                  mkf(uiText('Time multiplier'), tmult), extras);
   sessionPane.append(sessGrid);
-  const driveBtn = el('button', 'primary go-btn', 'Drive');
+  const driveBtn = el('button', 'primary go-btn', uiText('Drive'));
   // what the live feed said last: picking something else changes the button
   let lastJob = null;
   // a second click on the same server joins it. (Not ondblclick: the first
@@ -765,18 +758,18 @@ async function drivePage() {
      track loads by itself, the car is the one picked here (its exact
      mechanical preset), the evoview tab's settings and Driver name ride
      along. Online only. */
-  const evoBtn = el('button', 'go-btn evo-join', 'Join in evoview');
-  evoBtn.title = 'Drive this server in evoview (ACECM\'s own viewer) instead of the game';
+  const evoBtn = el('button', 'go-btn evo-join', uiText('Join in evoview'));
+  evoBtn.title = uiText('Drive this server in evoview (ACECM\'s own viewer) instead of the game');
   evoBtn.style.display = 'none';
   const st = el('div', 'drive-status tiny dim');
   const pwField = el('label', 'f');
   pwField.style.display = 'none';
   const pwInp = el('input');
   pwInp.type = 'password';
-  pwInp.placeholder = 'Server password';
+  pwInp.placeholder = uiText('Server password');
   pwInp.value = sel.password || '';
   pwInp.oninput = () => { sel.password = pwInp.value; };
-  pwField.append(el('span', null, 'Password'), pwInp);
+  pwField.append(el('span', null, uiText('Password')), pwInp);
   /* Free roam servers only: where evoview drops you in - the pit garage the
      server hands out, or a spot you saved in evoview with Esc > Places on
      that map. The game picks its own spawn, so this is for Join in evoview. */
@@ -784,8 +777,8 @@ async function drivePage() {
   frField.style.display = 'none';
   const frSel = el('select');
   frSel.onchange = () => { sel.fr_place = frSel.value; };
-  frField.title = 'Spots come from evoview\'s Esc > Places > Save spot on this map';
-  frField.append(el('span', null, 'Start at (evoview)'), frSel);
+  frField.title = uiText('Spots come from evoview\'s Esc > Places > Save spot on this map');
+  frField.append(el('span', null, uiText('Start at (evoview)')), frSel);
   let frTrack = null;
   async function paintFreeRoam() {
     const s = sel.via === 'local' ? localOf() : (sel.via === 'server' ? serverOf() : null);
@@ -800,18 +793,17 @@ async function drivePage() {
     try { names = ((await api('evoview/places?track=' + encodeURIComponent(track))) || {}).places || []; } catch (e) { /* none saved */ }
     frSel.innerHTML = '';
     const opt = (v, lab) => { const o = el('option', null, esc(lab)); o.value = v; frSel.append(o); };
-    opt('', 'Pit garage (the server\'s)');
+    opt('', uiText('Pit garage (the server\'s)'));
     names.forEach(n => opt(n, '★ ' + n));
     if (!names.length) {
-      const o = el('option', null, 'No saved spots yet - Esc > Places in evoview');
+      const o = el('option', null, uiText('No saved spots yet - Esc > Places in evoview'));
       o.disabled = true;
       frSel.append(o);
     }
     frSel.value = names.includes(sel.fr_place) ? sel.fr_place : '';
     sel.fr_place = frSel.value;
   }
-  const SP_HINT = 'Starts the session and opens the pit menu, where you can '
-    + 'change the setup. An open game goes on from where it is.';
+  const SP_HINT = uiText("Starts the session and opens the pit menu, where you can change the setup. An open game goes on from where it is.");
   const hint = el('div', 'tiny dim',
     SP_HINT);
   // the step checklist sits right under the button it reports on
@@ -835,25 +827,24 @@ async function drivePage() {
   const onlTools = el('div', 'onl-tools');
   const slotSearch = el('div', 'onl-search');
   const slotDirect = el('div', 'onl-direct');
-  const filtBtn = el('button', 'sm', 'Filters');
+  const filtBtn = el('button', 'sm', uiText('Filters'));
   filtBtn.onclick = () => {
     onl.classList.toggle('filters-open');
     filtBtn.classList.toggle('on', onl.classList.contains('filters-open'));
   };
-  const refreshBtn = el('button', 'sm', 'Refresh');
-  refreshBtn.title = 'Ask the lobby for the public list (a few seconds). If '
-    + 'that cannot work, launches the game and reads it from Multiplayer';
+  const refreshBtn = el('button', 'sm', uiText('Refresh'));
+  refreshBtn.title = uiText("Ask the lobby for the public list (a few seconds). If that cannot work, launches the game and reads it from Multiplayer");
   refreshBtn.onclick = async () => {
     const r = await api('drive/capture', {});
-    if (!r.ok) { toast(r.error || 'Could not start', true); return; }
+    if (!r.ok) { toast(r.error || uiText('Could not start'), true); return; }
     liveKick();
   };
   // ⚠ onDrive() disables this while a job runs - through the outer binding
   pullBtn = refreshBtn;
-  const manageBtn = el('button', 'sm', 'Manage servers');
+  const manageBtn = el('button', 'sm', uiText('Manage servers'));
   manageBtn.onclick = () => go('servers');
-  const ipBtn = el('button', 'sm', '+ Add by IP');
-  ipBtn.title = 'Join or save a server by its address';
+  const ipBtn = el('button', 'sm', uiText('+ Add by IP'));
+  ipBtn.title = uiText('Join or save a server by its address');
   ipBtn.onclick = e => {
     e.stopPropagation();
     const open = !onl.classList.contains('direct-open');
@@ -894,18 +885,18 @@ async function drivePage() {
       l.append(el('span', null, label), s);
       roamOpts.append(l);
     };
-    pickOne('Time', 'tod_hour', Array.from({ length: 24 }, (_, h) => [h, String(h).padStart(2, '0') + ':00']), true);
-    pickOne('Clock speed', 'time_mult', [1, 2, 4, 6, 12, 24, 48].map(v => [v, v + '×']), true);
-    pickOne('Weather', 'weather', (d.weather || ['CLEAR']).map(w => [w, enumLabel(w)]));
-    pickOne('Traffic', 'fr_traffic', ['Off', 'Low', 'Medium', 'High'].map(v => [v, v]));
-    pickOne('Traffic mix', 'fr_traffic_mode', [['Standard', 'Standard'], ['Realistic', 'By time of day']]);
-    pickOne('Experience', 'fr_experience', [['Easy', 'Easy'], ['Realistic', 'Realistic']]);
+    pickOne(uiText('Time'), 'tod_hour', Array.from({ length: 24 }, (_, h) => [h, String(h).padStart(2, '0') + ':00']), true);
+    pickOne(uiText('Clock speed'), 'time_mult', [1, 2, 4, 6, 12, 24, 48].map(v => [v, v + '×']), true);
+    pickOne(uiText('Weather'), 'weather', (d.weather || ['CLEAR']).map(w => [w, enumLabel(w)]));
+    pickOne(uiText('Traffic'), 'fr_traffic', [['Off', uiText('Off')], ['Low', uiText('Low')], ['Medium', uiText('Medium')], ['High', uiText('High')]]);
+    pickOne(uiText('Traffic mix'), 'fr_traffic_mode', [['Standard', uiText('Standard')], ['Realistic', uiText('By time of day')]]);
+    pickOne(uiText('Experience'), 'fr_experience', [['Easy', uiText('Easy')], ['Realistic', uiText('Realistic')]]);
     const cl = el('label', 'ctl');
     const cb = el('input');
     cb.type = 'checkbox';
     cb.checked = sel.fr_collisions;
     cb.onchange = () => { sel.fr_collisions = cb.checked; };
-    cl.append(cb, el('span', null, 'Traffic can hit you'));
+    cl.append(cb, el('span', null, uiText('Traffic can hit you')));
     roamOpts.append(cl);
   }
   /* The map: Eifel, or one of your own. Shown only when there is one. */
@@ -923,7 +914,7 @@ async function drivePage() {
       s.append(o);
     });
     s.onchange = () => { sel.fr_map = s.value; sel.fr_start = ''; paintAlone(); paintSelected(); };
-    roamMap.append(el('span', null, 'Map'), s);
+    roamMap.append(el('span', null, uiText('Map')), s);
     roamMap.hidden = !roamMaps.length;
     roamOpts.prepend(roamMap);
   }
@@ -941,7 +932,7 @@ async function drivePage() {
     const on = !!favOfSel();
     favBtn.textContent = on ? '★' : '☆';
     favBtn.classList.toggle('on', on);
-    favBtn.title = on ? 'Remove from Favourites' : 'Save to Favourites';
+    favBtn.title = on ? uiText('Remove from Favourites') : uiText('Save to Favourites');
     favBtn.style.display = sel.via === 'server' && sel.server_ip ? '' : 'none';
   }
   favBtn.onclick = async () => {
@@ -949,14 +940,14 @@ async function drivePage() {
     const r = f ? await api('drive/fav/remove', { id: f.id })
       : await api('drive/fav/add',
                   { target: `${sel.server_ip}:${sel.server_tcp_port}` });
-    if (!r || r.ok === false) { toast((r && r.error) || 'could not save', true); return; }
+    if (!r || r.ok === false) { toast((r && r.error) || uiText('could not save'), true); return; }
     favs = r.favourites || [];
-    toast(f ? 'Removed from Favourites' : 'Saved to Favourites');
+    toast(f ? uiText('Removed from Favourites') : uiText('Saved to Favourites'));
     paintOnlTabs();
     if (sel.favTab) paintServers();
   };
-  const assistBtn = el('button', '', 'Assists');
-  assistBtn.title = 'Driving assists - saved to your game profile';
+  const assistBtn = el('button', '', uiText('Assists'));
+  assistBtn.title = uiText('Driving assists - saved to your game profile');
   assistBtn.onclick = () => openAssists();
   onlFoot.append(footSel, footCar, footGo);
   onl.append(onlBar, onlBody, onlFoot);
@@ -982,12 +973,12 @@ async function drivePage() {
     const tab = sel.via === 'roam' ? 'alone' : sel.via === 'local' ? 'mine'
       : (sel.favTab ? 'favs' : 'public');
     (sel.roam
-      ? [['public', 'Servers', (d.servers || []).filter(s => s.free_roam).length],
-         ['alone', 'Drive alone', 0],
-         ['mine', 'My servers', (d.local_servers || []).filter(isRoamServer).length]]
-      : [['public', 'Public', (d.servers || []).length],
-         ['favs', 'Favourites', favs.length],
-         ['mine', 'My servers', (d.local_servers || []).length]]).forEach(([k, lab, n]) => {
+      ? [['public', uiText('Servers'), (d.servers || []).filter(s => s.free_roam).length],
+         ['alone', uiText('Drive alone'), 0],
+         ['mine', uiText('My servers'), (d.local_servers || []).filter(isRoamServer).length]]
+      : [['public', uiText('Public'), (d.servers || []).length],
+         ['favs', uiText('Favourites'), favs.length],
+         ['mine', uiText('My servers'), (d.local_servers || []).length]]).forEach(([k, lab, n]) => {
       const b = el('button', k === tab ? 'on' : '');
       b.append(document.createTextNode(lab));
       if (n) b.append(el('span', 'n', String(n)));
@@ -1020,7 +1011,7 @@ async function drivePage() {
     const box = el('div', 'pk-box');
     const head = el('div', 'pk-head');
     const x = el('button', 'pk-x', '×');
-    head.append(el('h3', null, 'Assists'), x);
+    head.append(el('h3', null, uiText('Assists')), x);
     const body = el('div', 'pk-body pk-pad');
     const was = assistPane.style.display;
     borrow(assistPane, body);
@@ -1085,22 +1076,20 @@ async function drivePage() {
     const isOff = info.state === 'off';
     const isOn = info.state === 'on';
     const head = el('div', 'sp-pen-head');
-    head.innerHTML = '<b>Single player penalties</b>'
-      + `<span class="tiny dim">currently ${esc(isOff ? 'OFF' : isOn ? 'ON'
-                                                : String(info.state))}</span>`;
+    head.innerHTML = `<b>${esc(uiText('Single player penalties'))}</b>`
+      + `<span class="tiny dim">${esc(uiText('currently {0}', isOff ? uiText('OFF') : isOn ? uiText('ON') : String(info.state)))}</span>`;
     penBox.append(head);
     penBox.append(el('div', 'tiny dim',
-      'Cutting, speeding in the pits and so on, for your own offline sessions. '
-      + 'This edits the game’s own content, so a Kunos update resets it.'));
+      uiText("Cutting, speeding in the pits and so on, for your own offline sessions. This edits the game’s own content, so a Kunos update resets it.")));
     if (isOff || isOn) {
       const b = el('button', 'sm' + (isOn ? ' danger' : ''),
-                   isOn ? 'Turn penalties off' : 'Turn penalties on');
+                   isOn ? uiText('Turn penalties off') : uiText('Turn penalties on'));
       b.onclick = async () => {
         b.disabled = true;
         const r = await api('penalties/set', { side: 'client', off: isOn });
         b.disabled = false;
-        toast(r.ok ? `Single player penalties ${(r.state || '').toUpperCase()}`
-                   : (r.error || 'Failed'), !r.ok);
+        toast(r.ok ? uiText("Single player penalties {0}", (r.state || '').toUpperCase())
+                   : (r.error || uiText('Failed')), !r.ok);
         loadSpPenalties();
       };
       penBox.append(b);
@@ -1119,24 +1108,22 @@ async function drivePage() {
     try { w = await api('freeroamwalls'); } catch (e) { return; }
     if (!w || !w.ok || !w.walls) return;
     const head = el('div', 'sp-pen-head');
-    const label = w.state === 'off' ? 'removed' : w.state === 'on' ? 'in place'
-      : `${w.removed} of ${w.walls} removed`;
-    head.innerHTML = '<b>Free roam walls</b>'
-      + `<span class="tiny dim">currently ${esc(label)}</span>`;
+    const label = w.state === 'off' ? uiText('removed') : w.state === 'on' ? uiText('in place')
+      : uiText("{0} of {1} removed", w.removed, w.walls);
+    head.innerHTML = `<b>${esc(uiText('Free roam walls'))}</b>`
+      + `<span class="tiny dim">${esc(uiText('currently {0}', label))}</span>`;
     wallBox.append(head);
     wallBox.append(el('div', 'tiny dim',
-      'The invisible walls that keep you inside the Eifel free roam map and off '
-      + 'closed roads. Removing them lets you drive past the edge, where the '
-      + 'map may simply end. A Kunos update puts them back.'));
+      uiText("The invisible walls that keep you inside the Eifel free roam map and off closed roads. Removing them lets you drive past the edge, where the map may simply end. A Kunos update puts them back.")));
     const removing = w.state !== 'off';
     const b = el('button', 'sm' + (removing ? ' danger' : ''),
-                 removing ? 'Remove walls' : 'Put walls back');
+                 removing ? uiText('Remove walls') : uiText('Put walls back'));
     b.onclick = async () => {
       b.disabled = true;
       const r = await api('freeroamwalls/set', { on: !removing });
       b.disabled = false;
-      toast(r.ok ? (removing ? 'Free roam walls removed' : 'Free roam walls back in place')
-                 : (r.error || 'Failed'), !r.ok);
+      toast(r.ok ? (removing ? uiText('Free roam walls removed') : uiText('Free roam walls back in place'))
+                 : (r.error || uiText('Failed')), !r.ok);
       loadFreeroamWalls();
     };
     wallBox.append(b);
@@ -1148,11 +1135,10 @@ async function drivePage() {
     asBody.innerHTML = '';
     if (!r || !r.ok) {
       asBadge.textContent = '';
-      asBody.append(el('div', 'tiny dim', (r && r.error) || 'unavailable'));
+      asBody.append(el('div', 'tiny dim', (r && r.error) || uiText('unavailable')));
       return;
     }
-    asBadge.textContent = 'Applies to the game itself, not to a session - '
-      + 'these are the same settings as the in-game Assists page.';
+    asBadge.textContent = uiText("Applies to the game itself, not to a session - these are the same settings as the in-game Assists page.");
     const pending = {};
     const grid = el('div', 'assists-grid');
     function mkNum(key, label, val) {
@@ -1163,8 +1149,8 @@ async function drivePage() {
       l.append(el('span', null, label), i);
       return l;
     }
-    grid.append(mkNum('damage_pct', 'Damage %', r.damage_pct),
-                mkNum('stability_control', 'Stability %', r.stability_control));
+    grid.append(mkNum('damage_pct', uiText('Damage %'), r.damage_pct),
+                mkNum('stability_control', uiText('Stability %'), r.stability_control));
     (r.toggles || []).forEach(t => {
       const l = el('label', 'f');
       const s = el('select');
@@ -1176,8 +1162,8 @@ async function drivePage() {
          Free here asked a question with no meaning. It is still shown if the
          file already holds it, rather than silently rewriting a value we did
          not put there. */
-      const opts = [['off', 'Off'], ['on', 'On']];
-      if (t.value === 'free') opts.push(['free', 'Free (from a preset)']);
+      const opts = [['off', uiText('Off')], ['on', uiText('On')]];
+      if (t.value === 'free') opts.push(['free', uiText('Free (from a preset)')]);
       opts.forEach(([v, lab]) => {
         const o = el('option', null, lab);
         o.value = v;
@@ -1185,17 +1171,17 @@ async function drivePage() {
         s.append(o);
       });
       s.onchange = () => { pending[t.name] = s.value; };
-      l.append(el('span', null, t.label), s);
+      l.append(el('span', null, esc(uiText(t.label))), s);
       grid.append(l);
     });
-    const save = el('button', 'sm primary', 'Save assists');
+    const save = el('button', 'sm primary', uiText('Save assists'));
     save.onclick = async () => {
-      if (!Object.keys(pending).length) { toast('Nothing changed'); return; }
+      if (!Object.keys(pending).length) { toast(uiText('Nothing changed')); return; }
       save.disabled = true;
       const res = await api('assists', pending);
       save.disabled = false;
-      if (!res || !res.ok) { toast((res && res.error) || 'Could not save', true); return; }
-      toast('Assists saved');
+      if (!res || !res.ok) { toast((res && res.error) || uiText('Could not save'), true); return; }
+      toast(uiText('Assists saved'));
       loadAssists();
     };
     asBody.append(grid, save);
@@ -1285,17 +1271,17 @@ async function drivePage() {
        timed race could not be set up here at all. */
     const raceBits = () => {
       const t = el('select');
-      [['LAPS', 'Laps'], ['TIME', 'Time']].forEach(([v, lab]) => {
+      [['LAPS', uiText('Laps')], ['TIME', uiText('Time')]].forEach(([v, lab]) => {
         const o = el('option', null, lab);
         o.value = v;
         if (v === sel.race_type) o.selected = true;
         t.append(o);
       });
       t.onchange = () => { sel.race_type = t.value; paintExtras(); };
-      return [mkf('Race type', t),
+      return [mkf(uiText('Race type'), t),
               sel.race_type === 'TIME'
-                ? mkf('Race (minutes)', numInp('race_minutes', 1, 600))
-                : mkf('Race (laps)', numInp('race_laps', 1, 200))];
+                ? mkf(uiText('Race (minutes)'), numInp('race_minutes', 1, 600))
+                : mkf(uiText('Race (laps)'), numInp('race_laps', 1, 200))];
     };
     const span = (label, node) => {
       const l = mkf(label, node);
@@ -1303,15 +1289,15 @@ async function drivePage() {
       return l;
     };
     if (m === 'PRACTICE' || m === 'HOTLAP' || m === 'HOTSTINT' || m === 'TEST_DRIVE') {
-      extras.append(span('Duration (minutes)', numInp('duration_min', 1, 600)));
+      extras.append(span(uiText('Duration (minutes)'), numInp('duration_min', 1, 600)));
     }
     if (aiModes.includes(m)) {
       extras.append(
         // the game's slider is min=1 max=32
-        mkf('AI cars', numInp('num_opponents', 1, 32)),
-        mkf('Same car as you', (() => {
+        mkf(uiText('AI cars'), numInp('num_opponents', 1, 32)),
+        mkf(uiText('Same car as you'), (() => {
           const c = el('select');
-          [['true', 'Yes'], ['false', 'No']].forEach(([v, lab]) => {
+          [['true', uiText('Yes')], ['false', uiText('No')]].forEach(([v, lab]) => {
             const o = el('option', null, lab);
             o.value = v;
             if (String(sel.single_make) === v) o.selected = true;
@@ -1322,31 +1308,31 @@ async function drivePage() {
         })()),
         // ⚠ the game's skill slider starts at 80, not 0 - anything lower has
         // no position on it
-        mkf('AI skill min', numInp('skill_min', 80, 100)),
-        mkf('AI skill max', numInp('skill_max', 80, 100)),
+        mkf(uiText('AI skill min'), numInp('skill_min', 80, 100)),
+        mkf(uiText('AI skill max'), numInp('skill_max', 80, 100)),
       );
       const agg = el('select');
       (d.aggressiveness || ['Safe', 'Normal', 'Competitive']).forEach(a => {
-        const o = el('option', null, a);
+        const o = el('option', null, uiText(a));
         o.value = a;
         if (a === sel.aggressiveness) o.selected = true;
         agg.append(o);
       });
       agg.onchange = () => { sel.aggressiveness = agg.value; };
-      extras.append(span('AI behaviour', agg));
+      extras.append(span(uiText('AI behaviour'), agg));
     }
     if (m === 'RACE_WEEKEND') {
       extras.append(
-        mkf('Practice (min)', numInp('practice_min', 1, 240)),
-        mkf('Qualifying (min)', numInp('quali_min', 1, 120)),
-        mkf('Warmup (min)', numInp('warmup_min', 0, 60)),
+        mkf(uiText('Practice (min)'), numInp('practice_min', 1, 240)),
+        mkf(uiText('Qualifying (min)'), numInp('quali_min', 1, 120)),
+        mkf(uiText('Warmup (min)'), numInp('warmup_min', 0, 60)),
         ...raceBits(),
       );
     }
     if (m === 'INSTANT_RACE') {
       extras.append(
         ...raceBits(),
-        mkf('Grid position (0=auto)', numInp('starting_position', 0, 40)),
+        mkf(uiText('Grid position (0=auto)'), numInp('starting_position', 0, 40)),
       );
     }
   }
@@ -1375,13 +1361,13 @@ async function drivePage() {
     }
     const bar = el('div', 'dp-bar');
     const t = el('div', 'grow');
-    t.innerHTML = `<b>${esc(title || 'Nothing selected')}</b>`
+    t.innerHTML = `<b>${esc(title || uiText('Nothing selected'))}</b>`
       + (sub ? `<div class="dp-sub">${esc(sub)}</div>` : '');
     bar.append(t);
     if (open) bar.append(el('span', 'dp-kebab', '⋮'));
     box.append(bar);
     box.onclick = open || null;
-    box.title = open ? 'Click to choose' : '';
+    box.title = open ? uiText('Click to choose') : '';
   }
 
   /* One picker, used by both columns. It does NOT rebuild the list: it moves
@@ -1477,7 +1463,7 @@ async function drivePage() {
       const pool = (d.cars || []).filter(c => !allow || carAllowed(c, allow));
       if (!pool.length) {
         carList.append(el('div', 'empty',
-          allow ? 'No cars allowed on this server' : 'No cars'));
+          allow ? uiText('No cars allowed on this server') : uiText('No cars')));
       } else {
         /* ⚠ One row per CAR, not per preset. The AE86 ships four presets
            and the Gr86 three, so a flat list repeated the same car name over
@@ -1518,7 +1504,7 @@ async function drivePage() {
           t.innerHTML = `<div class="name">${esc(shown)}</div>`
             + `<div class="tiny dim">${esc(c.id)}</div>`;
           r.append(t);
-          if (c.mod) r.append(el('span', 'pill warn', 'mod'));
+          if (c.mod) r.append(el('span', 'pill warn', uiText('mod')));
           r.onclick = () => { sel.car = c.id; paintCars(); paintSelected(); };
           return r;
         };
@@ -1560,12 +1546,12 @@ async function drivePage() {
     });
     let empty = carList.querySelector('.empty');
     if (!vis && !empty) {
-      empty = el('div', 'empty', q ? 'No matching cars' : 'No cars');
+      empty = el('div', 'empty', q ? uiText('No matching cars') : uiText('No cars'));
       carList.append(empty);
     } else if (empty && vis) {
       empty.remove();
     } else if (empty && !vis && q) {
-      empty.textContent = 'No matching cars';
+      empty.textContent = uiText('No matching cars');
     }
   }
 
@@ -1593,7 +1579,7 @@ async function drivePage() {
      not guesswork from the name: drive sets source='evoforge' on the row when
      the directory matched it by address, and only those rows carry share_url
      - the operator's own http share for the modded track they run. */
-  function isEvoforge(s) {
+  function isDirectoryServer(s) {
     return String(s.source || '') === 'evoforge';
   }
   function tagDriveIps(rows) {
@@ -1628,8 +1614,8 @@ async function drivePage() {
     if (sel.via !== 'server' || srvFilters.dataset.ready) return;
     srvFilters.dataset.ready = '1';
     const sort = el('select');
-    [['players', 'Most players'], ['ping', 'Lowest ping'],
-     ['name', 'Name'], ['track', 'Track']].forEach(([v, lab]) => {
+    [['players', uiText('Most players')], ['ping', uiText('Lowest ping')],
+     ['name', uiText('Name')], ['track', uiText('Track')]].forEach(([v, lab]) => {
       const o = el('option', null, lab);
       o.value = v;
       if (v === driveFilter.sort) o.selected = true;
@@ -1638,9 +1624,8 @@ async function drivePage() {
     sort.onchange = () => { driveFilter.sort = sort.value; paintServers(); };
     const modeSel = srvFilters._mode = el('select');
     modeSel.style.display = sel.roam ? 'none' : '';
-    modeSel.title = 'Free roam servers are open maps to drive around; the rest run '
-      + 'practice, qualifying and race sessions';
-    [['', 'All modes'], ['roam', 'Free roam'], ['race', 'Sessions']].forEach(([v, lab]) => {
+    modeSel.title = uiText("Free roam servers are open maps to drive around; the rest run practice, qualifying and race sessions");
+    [['', uiText('All modes')], ['roam', uiText('Free roam')], ['race', uiText('Sessions')]].forEach(([v, lab]) => {
       const o = el('option', null, lab);
       o.value = v;
       if (v === (driveFilter.mode || '')) o.selected = true;
@@ -1656,16 +1641,16 @@ async function drivePage() {
       l.append(c, el('span', null, lab));
       return l;
     };
-    const maps = srvFilters._maps = chk('customMap', 'Custom maps only');
+    const maps = srvFilters._maps = chk('customMap', uiText('Custom maps only'));
     maps.style.display = sel.roam ? '' : 'none';
     srvFilters.append(sort, modeSel, maps,
-      chk('hideFull', 'Hide full'),
-      chk('hideLocked', 'Hide password'),
-      chk('hasPlayers', 'Has players'),
-      chk('haveTrack', 'Track I have'),
-      chk('haveCar', 'Car I have'),
-      chk('acecmOnly', 'ACECM only'),
-      chk('evoforgeOnly', 'EvoForge only'));
+      chk('hideFull', uiText('Hide full')),
+      chk('hideLocked', uiText('Hide password')),
+      chk('hasPlayers', uiText('Has players')),
+      chk('haveTrack', uiText('Track I have')),
+      chk('haveCar', uiText('Car I have')),
+      chk('acecmOnly', uiText('ACECM only')),
+      chk('directoryOnly', uiText('External directory only')));
     if (!driveLocal) {
       api('browser/local').then(l => { driveLocal = l || {}; paintServers(); });
     }
@@ -1683,7 +1668,7 @@ async function drivePage() {
           d.servers_pending = false;
           // ⚠ keep captured_at: without it the live feed's newer-list check
           // would fire again on every tick and refetch forever
-          d.servers_meta = { error: (r && r.error) || 'could not load list',
+          d.servers_meta = { error: (r && r.error) || uiText('could not load list'),
                              captured_at: (d.servers_meta || {}).captured_at };
         } else {
           expandPool(r);
@@ -1716,18 +1701,17 @@ async function drivePage() {
   function paintServers() {
     paintSrvFilters();
     delete trkList.dataset.built;
-    trkCol.querySelector('h2').textContent = 'Public servers';
-    trkSearch.placeholder = 'Filter name, track, car…';
+    trkCol.querySelector('h2').textContent = uiText('Public servers');
+    trkSearch.placeholder = uiText('Filter name, track, car…');
     const q = (trkSearch.value || '').toLowerCase();
     driveFilter.track = trkSearch.value;
     trkList.innerHTML = '';
     if (sel.favTab) {
-      trkSearch.placeholder = 'Filter favourites…';
+      trkSearch.placeholder = uiText('Filter favourites…');
       if (!favs.length) {
         trkList.append(el('div', 'empty', favsLoaded
-          ? 'No favourites yet. Pick a server, or type an address in Direct '
-            + 'connect, and press ☆.'
-          : 'Loading…'));
+          ? uiText("No favourites yet. Pick a server, or type an address in Direct connect, and press ☆.")
+          : uiText('Loading…')));
         if (!favsLoaded) loadFavs();
         return;
       }
@@ -1741,9 +1725,9 @@ async function drivePage() {
       // the list had failed, a moment before it appeared.
       // ⚠ el() sets innerHTML: the hint/error text comes from the lobby side
       trkList.append(el('div', 'empty', esc(
-        d.servers_pending ? 'Loading public servers…'
+        d.servers_pending ? uiText('Loading public servers…')
         : (meta.hint || meta.error
-           || 'No public list yet. Use Refresh list.'))));
+           || uiText('No public list yet. Use Refresh list.')))));
       return;
     }
     const num = v => (typeof v === 'number' ? v : 0);
@@ -1759,7 +1743,7 @@ async function drivePage() {
       if (driveFilter.haveTrack && !ownTrack(s)) return false;
       if (driveFilter.haveCar && !ownCarOn(s)) return false;
       if (driveFilter.acecmOnly && !isAcecm(s)) return false;
-      if (driveFilter.evoforgeOnly && !isEvoforge(s)) return false;
+      if (driveFilter.directoryOnly && !isDirectoryServer(s)) return false;
       if (!q) return true;
       const blob = [s.name, s.track, s.layout, s.game_mode, s.server_ip]
         .concat(s.cars || []).join(' ').toLowerCase();
@@ -1776,12 +1760,12 @@ async function drivePage() {
     });
     if (!rows.length) {
       trkList.append(el('div', 'empty',
-        'No matches — loosen the filters above'));
+        uiText('No matches — loosen the filters above')));
       return;
     }
     const shown = rows.slice(0, 250);
     trkList.append(srvHead(rows.length > shown.length
-      ? `Showing ${shown.length} of ${rows.length}` : `${rows.length} servers`));
+      ? uiText("Showing {0} of {1}", shown.length, rows.length) : uiText("{0} servers", rows.length)));
     shown.forEach(s => {
       const on = (sel.server_id && s.id === sel.server_id)
         || (sel.server_ip && s.server_ip === sel.server_ip
@@ -1791,21 +1775,21 @@ async function drivePage() {
       const t = el('div', 'grow');
       const name = el('div', 'name');
       name.append(el('span', 'nm',
-        esc((s.name || '(unnamed)') + (s.locked ? ' 🔒' : ''))));
-      if (s.free_roam && !sel.roam) name.append(el('span', 'pill roam', 'Free roam'));
+        esc((s.name || uiText('(unnamed)')) + (s.locked ? ' 🔒' : ''))));
+      if (s.free_roam && !sel.roam) name.append(el('span', 'pill roam', uiText('Free roam')));
       if (sel.roam && String(s.track || '').toLowerCase() !== 'eifel') {
-        const pill = el('span', 'pill roam', 'Custom map');
-        pill.title = 'You need this map installed to join';
+        const pill = el('span', 'pill roam', uiText('Custom map'));
+        pill.title = uiText('You need this map installed to join');
         name.append(pill);
       }
       if (isAcecm(s)) {
         name.append(el('span', 'pill acecm', '<i class="dot"></i>ACECM'));
       }
-      if (isEvoforge(s)) {
+      if (isDirectoryServer(s)) {
         const pill = el('span', 'pill evo', 'EvoForge');
         pill.title = s.share_url
-          ? ('shares its content at ' + s.share_url)
-          : 'listed in the EvoForge directory';
+          ? uiText('shares its content at {0}', s.share_url)
+          : uiText('Listed in the external server directory');
         name.append(pill);
       }
       const sub = el('div', 'tiny dim',
@@ -1821,10 +1805,10 @@ async function drivePage() {
         + `<i><u style="width:${pct}%"></u></i>`);
       const carsC = el('div', 'cell dim', esc(carsShort(s)));
       carsC.title = (s.cars || []).map(carLabel).join(', ');
-      const get = el('button', 'sm', 'Get content');
+      const get = el('button', 'sm', uiText('Get content'));
       get.title = s.share_url
-        ? ('Download this track from ' + s.share_url)
-        : 'Ask this host\'s ACECM for anything you are missing';
+        ? uiText('Download this track from {0}', s.share_url)
+        : uiText('Ask this host\'s ACECM for anything you are missing');
       get.onclick = ev => {
         ev.stopPropagation();
         contentFrom({
@@ -1836,7 +1820,7 @@ async function drivePage() {
         });
       };
       r.append(trackThumb(s.track), t, ply, carsC, get);
-      r.title = 'Double click joins';
+      r.title = uiText('Double click joins');
       r.onclick = () => {
         const go = twice(s.id);
         sel.server_id = s.id;
@@ -1866,8 +1850,8 @@ async function drivePage() {
       if (key) c.onclick = () => { driveFilter.sort = key; paintServers(); };
       return c;
     };
-    h.append(el('div', 'cell dim', ''), col('Server · ' + count, 'name'),
-             col('Players', 'players'), col('Cars'), el('div', 'cell', ''));
+    h.append(el('div', 'cell dim', ''), col(uiText('Server · {0}', count), 'name'),
+             col(uiText('Players'), 'players'), col(uiText('Cars')), el('div', 'cell', ''));
     return h;
   }
 
@@ -1880,7 +1864,7 @@ async function drivePage() {
     let m;
     try { m = await api('freeroam/map?track=' + encodeURIComponent(map)); } catch (e) { m = null; }
     if (sel.fr_map !== map) return;
-    roamInfo = Object.assign({ spawns: [], traffic: true }, m || { error: 'Could not read this map' }, { map });
+    roamInfo = Object.assign({ spawns: [], traffic: true }, m || { error: uiText('Could not read this map') }, { map });
     if (sel.via === 'roam') { paintAlone(); paintSelected(); }
   }
 
@@ -1894,14 +1878,14 @@ async function drivePage() {
     const places = own ? roamInfo.spawns : (d.fr_places || []);
     const need = own ? d.fr_maps_need : '';
     roamNote.textContent = need || (own && !roamInfo.loading && !roamInfo.traffic
-      ? 'This map has no roads for traffic, so there is none.' : '');
+      ? uiText('This map has no roads for traffic, so there is none.') : '');
     roamNote.classList.toggle('need', !!need);
     roamNote.style.display = roamNote.textContent ? '' : 'none';
     trkList.innerHTML = '';
     if (!places.length) {
       trkList.append(el('div', 'empty', own
-        ? (roamInfo.loading ? 'Reading the map…' : (roamInfo.error || 'This map has no places to start from'))
-        : 'No start places found. They come with the dedicated server (free, on Steam): install it, or set its folder in Settings.'));
+        ? (roamInfo.loading ? uiText('Reading the map…') : (roamInfo.error || uiText('This map has no places to start from')))
+        : uiText('No start places found. They come with the dedicated server (free, on Steam): install it, or set its folder in Settings.')));
       return;
     }
     if (!places.includes(sel.fr_start)) sel.fr_start = places[0];
@@ -1928,8 +1912,8 @@ async function drivePage() {
   function paintLocal() {
     srvFilters.style.display = 'none';
     delete trkList.dataset.built;
-    trkCol.querySelector('h2').textContent = 'My servers';
-    trkSearch.placeholder = 'Filter your servers…';
+    trkCol.querySelector('h2').textContent = uiText('My servers');
+    trkSearch.placeholder = uiText('Filter your servers…');
     const q = (trkSearch.value || '').toLowerCase();
     trkList.innerHTML = '';
     const be = d.backend || {};
@@ -1942,11 +1926,11 @@ async function drivePage() {
     });
     if (!rows.length) {
       const e = el('div', 'empty', sel.roam
-        ? 'No free roam server yet. Host Eifel, or any map you have installed.'
-        : 'No ACECM server profiles yet. Open Servers and create one, then come back.');
+        ? uiText('No free roam server yet. Host Eifel, or any map you have installed.')
+        : uiText('No ACECM server profiles yet. Open Servers and create one, then come back.'));
       if (sel.roam) {
         sel.local_id = '';
-        const b = el('button', 'primary', 'New free roam server');
+        const b = el('button', 'primary', uiText('New free roam server'));
         b.style.cssText = 'display:block;margin:12px auto 0';
         b.onclick = newRoamServer;
         e.append(b);
@@ -1957,22 +1941,21 @@ async function drivePage() {
     if (rows[0] && !rows.some(s => s.id === sel.local_id)) sel.local_id = (rows.find(s => s.running) || rows[0]).id;
     const note = el('div', 'tiny dim');
     note.style.padding = '6px 4px 10px';
-    note.innerHTML = 'Join starts the host if it is stopped, writes the lobby '
-      + 'row (track, cars, name), and opens Multiplayer so it shows as '
+    note.innerHTML = uiText("Join starts the host if it is stopped, writes the lobby row (track, cars, name), and opens Multiplayer so it shows as ")
       + '<b>[ACECM]</b>. '
       + (be.listening
-        ? 'Lobby proxy is on.'
-        : 'Lobby proxy starts with Join.');
+        ? uiText('Lobby proxy is on.')
+        : uiText('Lobby proxy starts with Join.'));
     trkList.append(note);
     rows.forEach(s => {
       const on = s.id === sel.local_id;
       const r = el('div', 'drive-row' + (on ? ' on' : ''));
       const t = el('div', 'grow');
       const name = el('div', 'name');
-      name.append(document.createTextNode(s.name || '(unnamed)'));
+      name.append(document.createTextNode(s.name || uiText('(unnamed)')));
       name.append(el('span', 'pill acecm', '<i class="dot"></i>ACECM'));
-      if (s.running) name.append(el('span', 'pill on', 'running'));
-      if (s.no_lobby) name.append(el('span', 'pill warn', 'private'));
+      if (s.running) name.append(el('span', 'pill on', uiText('running')));
+      if (s.no_lobby) name.append(el('span', 'pill warn', uiText('private')));
       const sub = el('div', 'tiny dim',
         `${esc(s.track || '—')} · ${esc(s.layout || '')}`
         + ` · :${s.tcp_port}`
@@ -1980,17 +1963,16 @@ async function drivePage() {
         + ` · ${esc(carsLine(s))}`);
       t.append(name, sub);
       const listB = el('button', 'sm' + (s.listed ? '' : ' primary'),
-                       s.listed ? 'Listed' : 'List in browser');
-      listB.title = 'Write the lobby advertisement and start the proxy so this '
-        + 'row appears in Multiplayer';
+                       s.listed ? uiText('Listed') : uiText('List in browser'));
+      listB.title = uiText("Write the lobby advertisement and start the proxy so this row appears in Multiplayer");
       listB.onclick = async ev => {
         ev.stopPropagation();
         const r = await api('drive/list', { id: s.id });
         toast(r.ok
           ? ((r.ad && r.ad.track)
-            ? `Listed "${r.ad.name}" · ${r.ad.track}`
-            : 'Listed in the lobby')
-          : (r.error || 'Could not list'), !r.ok);
+            ? uiText("Listed \"{0}\" · {1}", r.ad.name, r.ad.track)
+            : uiText('Listed in the lobby'))
+          : (r.error || uiText('Could not list')), !r.ok);
         if (r.ok) drivePage();
       };
       r.append(trackThumb(s.track), t, listB);
@@ -2013,8 +1995,8 @@ async function drivePage() {
     if (sel.via === 'local') { paintLocal(); return; }
     if (sel.via === 'roam') { paintAlone(); return; }
     srvFilters.style.display = 'none';
-    trkCol.querySelector('h2').textContent = 'Track';
-    trkSearch.placeholder = 'Filter tracks…';
+    trkCol.querySelector('h2').textContent = uiText('Track');
+    trkSearch.placeholder = uiText('Filter tracks…');
     const q = (trkSearch.value || '').toLowerCase();
     driveFilter.track = trkSearch.value;
     if (trkList.dataset.built !== 'tracks') {
@@ -2022,7 +2004,7 @@ async function drivePage() {
       trkList.dataset.built = 'tracks';
       const pool = d.tracks || [];
       if (!pool.length) {
-        trkList.append(el('div', 'empty', d.tracks_error || 'No tracks'));
+        trkList.append(el('div', 'empty', d.tracks_error || uiText('No tracks')));
       } else {
         pool.forEach(t => {
           const r = el('div', 'drive-row');
@@ -2038,7 +2020,7 @@ async function drivePage() {
           cap.innerHTML = `<div class="name">${esc(t.label || t.name)}</div>`
             + `<div class="tiny dim">#${t.index} · ${esc(t.layout || '')}</div>`;
           r.append(img, cap);
-          if (t.mod) r.append(el('span', 'pill warn', 'mod'));
+          if (t.mod) r.append(el('span', 'pill warn', uiText('mod')));
           r.onclick = () => {
             sel.track_index = t.index;
             sel.custom_track = t.custom_track || '';
@@ -2060,12 +2042,12 @@ async function drivePage() {
     });
     let empty = trkList.querySelector('.empty');
     if (!vis && !empty) {
-      empty = el('div', 'empty', q ? 'No matching tracks' : (d.tracks_error || 'No tracks'));
+      empty = el('div', 'empty', q ? uiText('No matching tracks') : (d.tracks_error || uiText('No tracks')));
       trkList.append(empty);
     } else if (empty && vis) {
       empty.remove();
     } else if (empty && !vis && q) {
-      empty.textContent = 'No matching tracks';
+      empty.textContent = uiText('No matching tracks');
     }
   }
 
@@ -2089,22 +2071,22 @@ async function drivePage() {
       'api/thumb/car?make=1&id=' + encodeURIComponent((c && (c.model || c.id)) || '')
         + '&preset=' + encodeURIComponent((c && c.id) || '')
         + (thumbBust ? '&t=' + thumbBust : '') + picV(),
-      c ? c.label : 'Pick a car',
+      c ? c.label : uiText('Pick a car'),
       c ? c.id : '',
-      () => { paintCars(); openPicker('Choose a car', carSearch, carList); });
+      () => { paintCars(); openPicker(uiText('Choose a car'), carSearch, carList); });
     if (sel.via === 'server') {
       const s = serverOf();
       paintHead(trkHead,
         'api/thumb/track?folder=' + encodeURIComponent((s && s.track) || ''),
-        s ? s.name : 'Pick a public server',
+        s ? s.name : uiText('Pick a public server'),
         // ⚠ A direct address we know nothing about must not borrow the
         // shape of a real entry - "0/0 · all cars" reads as an empty server
         // that allows everything, when the truth is we have not been told.
         s ? ((s.direct && !s.track && !s.max_players)
-             ? `${s.server_ip}:${s.server_tcp_port} · details unknown`
+             ? uiText("{0}:{1} · details unknown", s.server_ip, s.server_tcp_port)
              : `${s.track || ''} · ${s.players || 0}/${s.max_players || 0}`
                + ` · ${carsLine(s)}`
-               + (s.locked ? ' · password' : '')) : '',
+               + (s.locked ? uiText(' · password') : '')) : '',
         null);
       showTrackList(true);
       return;
@@ -2113,27 +2095,27 @@ async function drivePage() {
       const s = localOf();
       paintHead(trkHead,
         'api/thumb/track?folder=' + encodeURIComponent((s && s.track) || ''),
-        s ? s.name : 'Pick your server',
+        s ? s.name : uiText('Pick your server'),
         s ? `${s.track || ''} · :${s.tcp_port}`
           + ` · ${carsLine(s)}`
-          + (s.running ? ' · running' : ' · stopped')
-          + (s.no_lobby ? ' · private' : '') : '',
+          + (s.running ? uiText(' · running') : uiText(' · stopped'))
+          + (s.no_lobby ? uiText(' · private') : '') : '',
         null);
       showTrackList(true);
       return;
     }
     if (sel.via === 'roam') {
       paintHead(trkHead, 'api/thumb/track?folder=' + encodeURIComponent(roamFolder()),
-                sel.fr_start || 'Pick a start place', (sel.fr_map || 'Eifel') + ' · free roam alone', null);
+                sel.fr_start || uiText('Pick a start place'), uiText('{0} · free roam alone', sel.fr_map || 'Eifel'), null);
       showTrackList(true);
       return;
     }
     const t = pickedTrack();
     paintHead(trkHead,
       'api/thumb/track?folder=' + encodeURIComponent((t && t.track) || ''),
-      t ? (t.label || t.name) : 'Pick a track',
+      t ? (t.label || t.name) : uiText('Pick a track'),
       t ? `#${t.index} · ${t.layout || ''}` : '',
-      () => { paintTracks(); openPicker('Choose a track', trkSearch, trkList); });
+      () => { paintTracks(); openPicker(uiText('Choose a track'), trkSearch, trkList); });
     showTrackList(false);
   }
 
@@ -2156,9 +2138,9 @@ async function drivePage() {
     trkSearch.style.display = inline ? '' : 'none';
     trkList.style.display = inline ? '' : 'none';
     trkSearch.placeholder = sel.via === 'server'
-      ? 'Filter name, track, car…'
-      : (sel.via === 'local' ? 'Filter your servers…'
-        : (sel.via === 'roam' ? 'Filter places…' : 'Filter tracks…'));
+      ? uiText('Filter name, track, car…')
+      : (sel.via === 'local' ? uiText('Filter your servers…')
+        : (sel.via === 'roam' ? uiText('Filter places…') : uiText('Filter tracks…')));
   }
 
   function paintVia() {
@@ -2179,28 +2161,24 @@ async function drivePage() {
       const s = serverOf();
       const meta = d.servers_meta || {};
       hint.textContent = s
-        ? `Sets your car to one this server allows, then joins `
-          + `${s.server_ip}:${s.server_tcp_port}.`
-        : (meta.hint || 'Pick a public server. Refresh list fetches the '
-          + 'latest from the lobby in a few seconds.');
-      driveBtn.textContent = 'Join';
+        ? uiText('Sets your car to one this server allows, then joins {0}:{1}.', s.server_ip, s.server_tcp_port)
+        : (meta.hint || uiText("Pick a public server. Refresh list fetches the latest from the lobby in a few seconds."));
+      driveBtn.textContent = uiText('Join');
       pwField.style.display = (s && s.locked) ? '' : 'none';
     } else if (sel.via === 'local') {
       const s = localOf();
       hint.textContent = s
-        ? ((s.running ? 'Joins ' : 'Starts then joins ')
-          + `127.0.0.1:${s.tcp_port} as [ACECM] ${s.name}. `
-          + 'The lobby row uses this profile\'s track and cars.')
-        : 'Create a server on the Servers tab, then pick it here.';
-      driveBtn.textContent = s && !s.running ? 'Start & Join' : 'Join';
+        ? (s.running ? uiText("Joins 127.0.0.1:{0} as [ACECM] {1}. The lobby row uses this profile's track and cars.", s.tcp_port, s.name) : uiText("Starts then joins 127.0.0.1:{0} as [ACECM] {1}. The lobby row uses this profile's track and cars.", s.tcp_port, s.name))
+        : uiText('Create a server on the Servers tab, then pick it here.');
+      driveBtn.textContent = s && !s.running ? uiText('Start & Join') : uiText('Join');
       pwField.style.display = (s && s.locked) ? '' : 'none';
     } else if (sel.via === 'roam') {
       pwField.style.display = 'none';
-      driveBtn.textContent = 'Drive';
+      driveBtn.textContent = uiText('Drive');
     } else {
       pwField.style.display = 'none';
       hint.textContent = SP_HINT;
-      driveBtn.textContent = 'Drive';
+      driveBtn.textContent = uiText('Drive');
       paintExtras();
     }
     paintTracks();
@@ -2226,12 +2204,12 @@ async function drivePage() {
 
   function idleLabel() {
     if (sel.via === 'local')
-      return (localOf() && !localOf().running) ? 'Start & Join' : 'Join';
-    return sel.via === 'server' ? 'Join' : 'Drive';
+      return (localOf() && !localOf().running) ? uiText('Start & Join') : uiText('Join');
+    return sel.via === 'server' ? uiText('Join') : uiText('Drive');
   }
   async function stopJob() {
     const x = await api('drive/cancel', {});
-    if (!x.ok) toast(x.error || 'Could not stop', true);
+    if (!x.ok) toast(x.error || uiText('Could not stop'), true);
     liveKick();
   }
   /* Is something else picked than what the running Drive goes to? Then the
@@ -2254,7 +2232,7 @@ async function drivePage() {
     const busy = jobBusy(r);
     const other = busy && elsewhere(r);
     driveBtn.disabled = busy && !other;
-    driveBtn.textContent = other ? (sel.via === 'server' || sel.via === 'local' ? 'Join this instead' : 'Drive this instead')
+    driveBtn.textContent = other ? (sel.via === 'server' || sel.via === 'local' ? uiText('Join this instead') : uiText('Drive this instead'))
       : busy ? (JOB_STEP[phase] || r.hint || phase) + '…' : idleLabel();
   }
   /* Everything the job reports arrives through the live feed now, so there
@@ -2271,7 +2249,7 @@ async function drivePage() {
       onRetry: async () => {
         if (r.kind === 'capture') {
           const x = await api('drive/capture', {});
-          if (!x.ok) toast(x.error || 'Could not start', true);
+          if (!x.ok) toast(x.error || uiText('Could not start'), true);
           liveKick();
         } else driveBtn.onclick();
       },
@@ -2280,14 +2258,14 @@ async function drivePage() {
     // carries everything about a job
     if (busy || !stepsBox.hidden) st.textContent = '';
     else if (r.game_running) st.textContent = sel.via === 'server' || sel.via === 'local'
-      ? 'The game is open: Join takes it there.'
-      : 'The game is open: Drive goes on with it.';
+      ? uiText('The game is open: Join takes it there.')
+      : uiText('The game is open: Drive goes on with it.');
     else st.textContent = sel.via === 'local'
-      ? 'Pick your ACECM server and an allowed car, then Join.'
+      ? uiText('Pick your ACECM server and an allowed car, then Join.')
       : (sel.via === 'server'
-        ? 'Pick a public server and an allowed car, then Join.'
-        : (sel.via === 'roam' ? 'Pick a car and a start place, then Drive.'
-          : 'Pick a car and track, then Drive.'));
+        ? uiText('Pick a public server and an allowed car, then Join.')
+        : (sel.via === 'roam' ? uiText('Pick a car and a start place, then Drive.')
+          : uiText('Pick a car and track, then Drive.')));
     // a finished list capture brings new servers: rebuild once for it
     if (r.kind === 'capture' && phase === 'launched' && (r.captured || 0) > 0
         && drivePage._reloadedFor !== r.started) {
@@ -2298,12 +2276,12 @@ async function drivePage() {
 
   async function joinInEvoview(replace) {
     const s = sel.via === 'local' ? localOf() : serverOf();
-    if (!s) { toast('Pick a server first', true); return; }
+    if (!s) { toast(uiText('Pick a server first'), true); return; }
     const addr = sel.via === 'local' ? `127.0.0.1:${s.tcp_port}` : `${s.server_ip}:${s.server_tcp_port}`;
     const c = carOf(sel.car);
-    if (!c || !c.model) { toast('Pick a car first', true); return; }
+    if (!c || !c.model) { toast(uiText('Pick a car first'), true); return; }
     const allow = allowedCars();
-    if (allow && !carAllowed(c, allow)) { toast('This server does not allow that car - pick one it does', true); return; }
+    if (allow && !carAllowed(c, allow)) { toast(uiText('This server does not allow that car - pick one it does'), true); return; }
     // the evoview tab's saved profile: its knobs and Driver name, not changed
     // by this (the backend is told not to save it)
     const cfg = await api('config');
@@ -2322,33 +2300,31 @@ async function drivePage() {
     const r = await api('evoview/launch', { profile, env, replace: !!replace, no_save: true });
     evoBtn.disabled = false;
     if (r && r.busy) {
-      if (await ask('evoview is already running (' + (r.error || '') + ').\n\nStop it and join '
-                    + (s.name || addr) + ' instead?', 'Restart')) joinInEvoview(true);
+      if (await ask(uiText('evoview is already running ({0}).\n\nStop it and join {1} instead?', r.error || '', s.name || addr), uiText('Restart'))) joinInEvoview(true);
       return;
     }
-    if (!r || !r.ok) { toast((r && r.error) || 'evoview could not start', true); return; }
-    toast('Joining ' + (s.name || addr) + ' in evoview - the server\'s track loads first');
+    if (!r || !r.ok) { toast((r && r.error) || uiText('evoview could not start'), true); return; }
+    toast(uiText("Joining {0} in evoview - the server's track loads first", s.name || addr));
   }
   evoBtn.onclick = () => joinInEvoview(false);
 
   driveBtn.onclick = async () => {
-    if (!sel.car) { toast('Pick a car first', true); return; }
+    if (!sel.car) { toast(uiText('Pick a car first'), true); return; }
     if (sel.via === 'server' && !sel.server_ip && !sel.server_id) {
-      toast('Pick a public server first', true); return;
+      toast(uiText('Pick a public server first'), true); return;
     }
     const via = sel.via;
     if (via === 'local' && !sel.local_id) {
-      toast('Pick one of your ACECM servers first', true); return;
+      toast(uiText('Pick one of your ACECM servers first'), true); return;
     }
     // a map you do not have: say so before the game tries to load it
     if (via === 'server') {
       const s = serverOf();
       if (s && driveLocal && driveLocal.track_map && !ownTrack(s)
-          && !await ask(`This server runs "${s.track}", and no map of that name is installed here.\n\n`
-            + 'If you have it under another name, go on. If not, use Get content on the server first.', 'Join anyway')) return;
+          && !await ask(uiText("This server runs \"{0}\", and no map of that name is installed here.\n\nIf you have it under another name, go on. If not, use Get content on the server first.", s.track), uiText('Join anyway'))) return;
     }
     driveBtn.disabled = true;
-    driveBtn.textContent = 'Starting…';
+    driveBtn.textContent = uiText('Starting…');
     const r = await api('drive', {
       via,
       local_id: sel.local_id,
@@ -2387,8 +2363,8 @@ async function drivePage() {
     });
     if (!r.ok) {
       driveBtn.disabled = false;
-      driveBtn.textContent = sel.via === 'server' ? 'Join' : 'Drive';
-      st.innerHTML = `<b style="color:var(--red)">${esc(r.error || 'failed')}</b>`;
+      driveBtn.textContent = sel.via === 'server' ? uiText('Join') : uiText('Drive');
+      st.innerHTML = `<b style="color:var(--red)">${esc(r.error || uiText('failed'))}</b>`;
       return;
     }
     liveKick();

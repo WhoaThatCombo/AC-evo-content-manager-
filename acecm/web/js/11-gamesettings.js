@@ -8,18 +8,16 @@ async function gameSettingsPage() {
   const d = await api('gamesettings?decodable=1');
 
   if (d.game_running)
-    p.append(el('div', 'err', 'The game is <b>running</b>. It rewrites these '
-      + 'files when it exits, so changes saved now would be lost. Close it first.'));
+    p.append(el('div', 'err', uiText('The game is {0}. It rewrites these files when it exits, so changes saved now would be lost. Close it first.', '<b>' + uiText('running') + '</b>')));
 
   // file picker
   const pick = el('div', 'card');
-  pick.innerHTML = '<h2>Settings files</h2>'
+  pick.innerHTML = '<h2>' + uiText('Settings files') + '</h2>'
     + `<div class="tiny dim" style="margin-bottom:9px">${esc(d.dir || '')}<br>`
-    + 'Stored as protobuf; decoded with the schemas extracted from the client, '
-    + 'so these are the game&rsquo;s real field names.</div>';
+    + uiText('Stored as protobuf; decoded with the schemas extracted from the client, so these are the game&rsquo;s real field names.') + '</div>';
   const sel = el('select');
   (d.files || []).filter(f => f.decodable).forEach(f => {
-    const o = el('option', null, esc(f.label ? f.label + ' — ' + f.file : f.file));
+    const o = el('option', null, esc(f.label ? uiText(f.label) + ' — ' + f.file : f.file));
     o.value = f.file;
     if (f.file === gsFile) o.selected = true;
     sel.append(o);
@@ -30,23 +28,18 @@ async function gameSettingsPage() {
 
   // ---- backup / share ----------------------------------------------------
   const share = el('div', 'card');
-  share.innerHTML = '<h2>Backup &amp; share</h2>'
-    + '<div class="tiny dim">Exports your settings as readable JSON rather '
-    + 'than raw files: you can diff it, edit it, and it re-encodes against '
-    + 'whatever schema the receiving machine has. Every import backs up what '
-    + 'it replaces.</div>';
+  share.innerHTML = '<h2>' + uiText('Backup &amp; share') + '</h2>' + '<div class="tiny dim">' + uiText('Exports your settings as readable JSON rather than raw files: you can diff it, edit it, and it re-encodes against whatever schema the receiving machine has. Every import backs up what it replaces.') + '</div>';
   const srow = el('div', 'row wrap');
   srow.style.margin = '10px 0';
-  const bAll = el('button', 'primary sm', 'Export all settings');
-  const bOne = el('button', 'sm', 'Export this file only');
-  const bImp = el('button', 'sm', 'Import bundle…');
+  const bAll = el('button', 'primary sm', uiText('Export all settings'));
+  const bOne = el('button', 'sm', uiText('Export this file only'));
+  const bImp = el('button', 'sm', uiText('Import bundle…'));
   const devs = el('label', 'tiny dim');
   const devChk = el('input');
   devChk.type = 'checkbox';
-  devs.append(devChk, document.createTextNode(' include device bindings'));
-  devs.title = 'Bindings reference specific hardware, so they are skipped '
-             + 'unless you ask for them';
-  const bBack = el('button', 'sm', 'Backups of this file…');
+  devs.append(devChk, document.createTextNode(uiText(' include device bindings')));
+  devs.title = uiText('Bindings reference specific hardware, so they are skipped unless you ask for them');
+  const bBack = el('button', 'sm', uiText('Backups of this file…'));
   srow.append(bAll, bOne, bImp, bBack, devs);
   const snote = el('div', 'tiny dim');
   share.append(srow, snote);
@@ -64,17 +57,17 @@ async function gameSettingsPage() {
   const stamp = () => new Date().toISOString().slice(0, 10);
 
   bAll.onclick = async () => {
-    snote.textContent = 'exporting…';
+    snote.textContent = uiText('exporting…');
     const b = await api('gamesettings/export');
     download(`ace-settings-${stamp()}.json`, b);
-    snote.textContent = `exported ${Object.keys(b.files || {}).length} file(s)`
+    snote.textContent = uiText('exported {0} file(s)', Object.keys(b.files || {}).length)
       + (Object.keys(b.skipped || {}).length
-         ? `, skipped ${Object.keys(b.skipped).length}` : '');
+         ? uiText(', skipped {0}', Object.keys(b.skipped).length) : '');
   };
   bOne.onclick = async () => {
     const b = await api('gamesettings/export?file=' + encodeURIComponent(gsFile));
     download(`ace-${gsFile.replace(/[^a-z0-9]+/gi, '-')}-${stamp()}.json`, b);
-    snote.textContent = 'exported ' + gsFile;
+    snote.textContent = uiText('exported {0}', gsFile);
   };
   bImp.onclick = () => {
     const inp = document.createElement('input');
@@ -85,22 +78,19 @@ async function gameSettingsPage() {
       if (!f) return;
       let bundle;
       try { bundle = JSON.parse(await f.text()); }
-      catch (e) { toast('That file is not valid JSON', true); return; }
+      catch (e) { toast(uiText('That file is not valid JSON'), true); return; }
       const names = Object.keys(bundle.files || {});
-      if (!await ask(`Apply ${names.length} settings file(s) from ${f.name}?
-
-`
-                   + 'Whatever they replace is backed up first.')) return;
+      if (!await ask(uiText('Apply {0} settings file(s) from {1}?\n\nWhatever they replace is backed up first.', names.length, f.name))) return;
       const r = await api('gamesettings/import',
         { bundle, include_devices: devChk.checked });
       snote.innerHTML = r.ok
-        ? `applied ${(r.applied || []).length} file(s)`
+        ? uiText('applied {0} file(s)', (r.applied || []).length)
           + ((r.skipped && Object.keys(r.skipped).length)
-             ? `, skipped ${Object.keys(r.skipped).length} (device bindings)` : '')
-        : `<b>${esc(r.error || 'import failed')}</b>`;
+             ? uiText(', skipped {0} (device bindings)', Object.keys(r.skipped).length) : '')
+        : `<b>${esc(r.error || uiText('import failed'))}</b>`;
       if (r.failed && Object.keys(r.failed).length)
         snote.innerHTML += '<pre class="log">' + esc(JSON.stringify(r.failed, null, 2)) + '</pre>';
-      toast(r.ok ? 'Settings imported' : 'Import failed', !r.ok);
+      toast(r.ok ? uiText('Settings imported') : uiText('Import failed'), !r.ok);
       if (r.ok) setTimeout(gameSettingsPage, 900);
     };
     inp.click();
@@ -108,18 +98,18 @@ async function gameSettingsPage() {
   bBack.onclick = async () => {
     const r = await api('gamesettings/backups?file=' + encodeURIComponent(gsFile));
     const list = r.backups || [];
-    if (!list.length) { snote.textContent = 'no backups of this file yet'; return; }
+    if (!list.length) { snote.textContent = uiText('no backups of this file yet'); return; }
     snote.innerHTML = '';
     list.forEach(b => {
       const row = el('div', 'chk',
         `<span class="name">${esc(b.name)}<div class="tiny dim">`
-        + `${new Date(b.mtime * 1000).toLocaleString()} · ${b.size} bytes</div></span>`);
-      const rb = el('button', 'sm', 'Restore');
+        + `${new Date(b.mtime * 1000).toLocaleString()} · ${uiText('{0} bytes', b.size)}</div></span>`);
+      const rb = el('button', 'sm', uiText('Restore'));
       rb.onclick = async () => {
-        if (!await ask('Restore ' + b.name + '?')) return;
+        if (!await ask(uiText('Restore {0}?', b.name))) return;
         const res = await api('gamesettings/restore_backup',
                               { file: gsFile, name: b.name });
-        toast(res.ok ? 'Restored' : (res.error || 'Failed'), !res.ok);
+        toast(res.ok ? uiText('Restored') : (res.error || uiText('Failed')), !res.ok);
         if (res.ok) setTimeout(gameSettingsPage, 800);
       };
       row.append(rb);
@@ -129,7 +119,7 @@ async function gameSettingsPage() {
 
   const r = await api('gamesettings/read?file=' + encodeURIComponent(gsFile));
   if (!r.ok) { p.append(el('div', 'card').appendChild(
-      el('div', 'empty', esc(r.error || 'cannot read'))).parentElement); return; }
+      el('div', 'empty', esc(r.error || uiText('cannot read')))).parentElement); return; }
 
   const card = el('div', 'card');
   card.innerHTML = `<h2>${esc(r.message)}</h2>`;
@@ -151,7 +141,7 @@ async function gameSettingsPage() {
         return;
       }
       if (Array.isArray(v)) {
-        const l = el('label', 'f', `<span>${esc(k)} (${v.length} item(s), read-only)</span>`);
+        const l = el('label', 'f', `<span>${esc(k)} (${uiText('{0} item(s), read-only', v.length)})</span>`);
         const ta = el('input');
         ta.value = JSON.stringify(v).slice(0, 120);
         ta.disabled = true;
@@ -186,22 +176,22 @@ async function gameSettingsPage() {
   render(draft, card, []);
 
   const row = el('div', 'row');
-  const save = el('button', 'primary', 'Save to game');
+  const save = el('button', 'primary', uiText('Save to game'));
   save.disabled = !!d.game_running;
   save.onclick = async () => {
     const res = await api('gamesettings/write', { file: gsFile, values: draft });
-    toast(res.ok ? `Saved ${res.bytes} bytes (backup kept)` : (res.error || 'Failed'),
+    toast(res.ok ? uiText('Saved {0} bytes (backup kept)', res.bytes) : (res.error || uiText('Failed')),
           !res.ok);
   };
-  const rest = el('button', 'sm danger', 'Restore backup');
+  const rest = el('button', 'sm danger', uiText('Restore backup'));
   rest.onclick = async () => {
-    if (!await ask('Restore this file from the ACECM backup?')) return;
+    if (!await ask(uiText('Restore this file from the ACECM backup?'))) return;
     const res = await api('gamesettings/restore', { file: gsFile });
-    toast(res.ok ? 'Restored' : (res.error || 'Failed'), !res.ok);
+    toast(res.ok ? uiText('Restored') : (res.error || uiText('Failed')), !res.ok);
     gameSettingsPage();
   };
   const note = el('div', 'tiny dim grow',
-    'Every save backs up first, and keeps a timestamped copy.');
+    uiText('Every save backs up first, and keeps a timestamped copy.'));
   row.append(save, rest, note);
   card.append(row);
   p.append(card);

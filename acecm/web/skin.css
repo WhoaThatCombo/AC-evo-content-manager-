@@ -6,7 +6,7 @@
    - Blue-grey graphite surfaces, one accent (Assetto Corsa red by default;
      the theme picker still overrides it) used for the main action and the
      current selection only.
-   - One family (Segoe UI Variable, ships with Windows: no web fonts),
+   - Segoe UI Variable by default, bundled Pretendard for Korean,
      sentence case, a fixed scale: 12 / 13 / 14 / 16 / 20 / 26 px.
    - Flat panels separated by space and one hairline; small radii
      (6 px panels, 4 px controls); no all-caps labels, no pill soup.
@@ -23,6 +23,18 @@
   --display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,"Noto Sans",sans-serif;
   --body:var(--ui);
   --mono:"Cascadia Mono","Consolas",ui-monospace,monospace;
+}
+@font-face {
+  font-family: "Pretendard Variable";
+  src: url("/fonts/PretendardVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root:lang(ko) {
+  --ui: "Pretendard Variable", "Malgun Gothic", sans-serif;
+  --display: var(--ui);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 /* the old default ("Ember" orange) becomes the red default; a saved theme
    still wins through data-theme */
@@ -115,7 +127,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);outline:none}
 .hero .txt{padding:26px 28px;gap:10px;
   background:linear-gradient(90deg,var(--panel) 45%,transparent)}
 .hero .kick{font:500 13px/1.2 var(--ui) !important;color:var(--dim)}
-.hero h2{font:600 26px/1.2 var(--display);max-width:22ch}
+.hero h2{font:600 26px/1.4 var(--display);max-width:22ch}
 .hero .chips span{border-radius:3px;background:var(--panel2);color:var(--dim);font-size:12px}
 .hero .acts{gap:8px;margin-top:6px}
 .hgrid{gap:16px}

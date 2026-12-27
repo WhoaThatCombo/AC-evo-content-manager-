@@ -13,7 +13,7 @@ async function homePage() {
   const p = $('#page');
   p.innerHTML = '';
   if (!d || (d.error && !d.cars)) {
-    p.append(el('div', 'err', esc((d && d.error) || 'could not load')));
+    p.append(el('div', 'err', esc((d && d.error) || uiText('could not load'))));
     return;
   }
   const pick = d.pick || {};
@@ -31,7 +31,7 @@ async function homePage() {
 
   /* ---- continue -------------------------------------------------------- */
   const hero = el('section', 'hero');
-  hero.setAttribute('aria-label', 'Continue');
+  hero.setAttribute('aria-label', uiText('Continue'));
   const trackFolder = (track && track.track) || (local && local.track) || (via === 'roam' ? 'Eifel' : '');
   if (trackFolder) {
     const bg = el('img', 'bg');
@@ -42,28 +42,30 @@ async function homePage() {
   }
   const txt = el('div', 'txt');
   const where = via === 'sp'
-    ? (track ? (track.label || track.name) : 'Pick a track')
-    : via === 'roam' ? 'Eifel, ' + (pick.fr_place || 'free roam')
-    : (via === 'local' ? (local ? local.name : 'Your server')
+    ? (track ? (track.label || track.name) : uiText('Pick a track'))
+    : via === 'roam' ? 'Eifel, ' + (pick.fr_place || uiText('free roam'))
+    : (via === 'local' ? (local ? local.name : uiText('Your server'))
                        : (pick.server_ip ? pick.server_ip + ':' + pick.server_tcp_port
-                                         : 'A public server'));
-  txt.append(el('div', 'kick', car ? 'Pick up where you left off' : 'Ready when you are'));
+                                         : uiText('A public server')));
+  txt.append(el('div', 'kick', car ? uiText('Pick up where you left off') : uiText('Ready when you are')));
   txt.append(el('h2', null, car
     ? esc(car.label) + '<br>' + esc(where)
-    : 'Choose a car<br>and a track'));
+    : uiText('Choose a car<br>and a track')));
   if (car) {
     const chips = el('div', 'chips');
     const mode = String(pick.game_mode || '').replace(/_/g, ' ').toLowerCase();
-    [via === 'sp' ? mode : (via === 'roam' ? 'free roam' : via === 'local' ? 'your server' : 'online'),
-     via === 'sp' ? String(pick.weather || '').toLowerCase().replace(/_/g, ' ') : '',
+    [via === 'sp' ? uiText(mode) : (via === 'roam' ? uiText('free roam') : via === 'local' ? uiText('your server') : uiText('online')),
+     via === 'sp' ? uiText(String(pick.weather || '').toLowerCase().replace(/_/g, ' ')) : '',
      via === 'sp' && pick.tod_hour != null
-       ? String(pick.tod_hour).padStart(2, '0') + ':00' : '']
+       ? new Intl.DateTimeFormat(document.documentElement.lang === 'en' ? 'en-GB' : document.documentElement.lang,
+           { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })
+           .format(Date.UTC(2000, 0, 1, Number(pick.tod_hour) || 0, Number(pick.tod_minute) || 0)) : '']
       .filter(Boolean).forEach(t => chips.append(el('span', null, esc(t))));
     txt.append(chips);
   }
   const acts = el('div', 'acts');
   const goBtn = el('button', 'primary bigbtn',
-    car ? (via === 'sp' || via === 'roam' ? 'Drive again' : 'Join again') : 'Choose');
+    car ? (via === 'sp' || via === 'roam' ? uiText('Drive again') : uiText('Join again')) : uiText('Choose'));
   goBtn.onclick = async () => {
     if (!car) { go('drive'); return; }
     goBtn.disabled = true;
@@ -71,11 +73,11 @@ async function homePage() {
     // Play shows the run, so go there once it has started
     const r = await api('drive', pick);
     goBtn.disabled = false;
-    if (!r.ok) { toast(r.error || 'could not start', true); return; }
+    if (!r.ok) { toast(r.error || uiText('could not start'), true); return; }
     liveKick();
     go('drive');
   };
-  const change = el('button', null, 'Change car or track');
+  const change = el('button', null, uiText('Change car or track'));
   change.onclick = () => go('drive');
   acts.append(goBtn);
   if (car) acts.append(change);
@@ -96,17 +98,17 @@ async function homePage() {
   /* ---- servers + quick actions ----------------------------------------- */
   const grid = el('div', 'hgrid');
   const srv = el('section', 'card');
-  srv.setAttribute('aria-label', 'Your servers');
+  srv.setAttribute('aria-label', uiText('Your servers'));
   const head = el('div', 'row');
-  head.append(el('h2', 'grow', 'Your servers'));
-  const manage = el('button', 'sm', 'Manage');
+  head.append(el('h2', 'grow', uiText('Your servers')));
+  const manage = el('button', 'sm', uiText('Manage'));
   manage.onclick = () => go('servers');
   head.append(manage);
   srv.append(head);
   const list = d.local_servers || [];
   if (!list.length) {
-    const e = el('div', 'empty', 'No servers yet.');
-    const mk = el('button', 'primary', 'Create one');
+    const e = el('div', 'empty', uiText('No servers yet.'));
+    const mk = el('button', 'primary', uiText('Create one'));
     mk.onclick = () => go('servers');
     e.append(el('div', null, ''), mk);
     srv.append(e);
@@ -122,8 +124,8 @@ async function homePage() {
     g.append(el('div', 'nm', esc(s.name)),
              el('div', 'tiny dim', esc([s.track, s.layout].filter(Boolean).join(' ')
                + ' · :' + s.tcp_port)));
-    const state = el('span', s.running ? 'live' : 'off', s.running ? 'Live' : 'Stopped');
-    const btn = el('button', 'sm', s.running ? 'Join' : 'Start');
+    const state = el('span', s.running ? 'live' : 'off', s.running ? uiText('Live') : uiText('Stopped'));
+    const btn = el('button', 'sm', s.running ? uiText('Join') : uiText('Start'));
     btn.onclick = async () => {
       if (rows[s.id].running) {
         // Play opens on this server; the user still chooses the car there
@@ -132,14 +134,14 @@ async function homePage() {
         return;
       }
       btn.disabled = true;
-      btn.textContent = 'Starting…';
+      btn.textContent = uiText('Starting…');
       const res = await api('server/start', { id: s.id });
       if (!res.ok) {
         btn.disabled = false;
-        btn.textContent = 'Start';
-        toast(res.error || 'could not start', true);
+        btn.textContent = uiText('Start');
+        toast(res.error || uiText('could not start'), true);
       } else if (res.warning) {
-        toast('Starting — but ' + res.warning, true);
+        toast(uiText('Starting — but ') + res.warning, true);
       }
       liveKick();
     };
@@ -154,15 +156,15 @@ async function homePage() {
       if (!row || row.running === !!v.running) continue;
       row.running = !!v.running;
       row.state.className = v.running ? 'live' : 'off';
-      row.state.textContent = v.running ? 'Live' : 'Stopped';
+      row.state.textContent = v.running ? uiText('Live') : uiText('Stopped');
       row.btn.disabled = false;
-      row.btn.textContent = v.running ? 'Join' : 'Start';
+      row.btn.textContent = v.running ? uiText('Join') : uiText('Start');
     }
   });
 
   const qa = el('section', 'card');
-  qa.setAttribute('aria-label', 'Quick actions');
-  qa.append(el('h2', null, 'Quick actions'));
+  qa.setAttribute('aria-label', uiText('Quick actions'));
+  qa.append(el('h2', null, uiText('Quick actions')));
   const qg = el('div', 'qa');
   const quick = [
     ['Browse public servers', 'Join someone else\'s race', () => {
@@ -172,7 +174,7 @@ async function homePage() {
     ['Game settings', 'FFB, graphics, controls', () => go('gamesettings')],
   ];
   for (const [title, sub, fn] of quick) {
-    const b = el('button', null, '<b>' + esc(title) + '</b><span>' + esc(sub) + '</span>');
+    const b = el('button', null, '<b>' + esc(uiText(title)) + '</b><span>' + esc(uiText(sub)) + '</span>');
     b.onclick = fn;
     qg.append(b);
   }

@@ -60,8 +60,12 @@ if (t && t !== '__ACECM' + '_THEME__') document.documentElement.dataset.theme = 
 window.addEventListener('error', function (e) {
   var p = document.getElementById('page');
   if (p && !p.dataset.booted) {
-    p.innerHTML = '<div class="err"><b>UI script failed</b><br>'
-      + String(e.message || e) + '</div>';
+    const error = document.createElement('div');
+    error.className = 'err';
+    const title = document.createElement('b');
+    title.textContent = window.uiText ? uiText('UI script failed') : 'UI script failed';
+    error.append(title, document.createElement('br'), String(e.message || e));
+    p.replaceChildren(error);
   }
 });
 </script>
@@ -69,6 +73,9 @@ window.addEventListener('error', function (e) {
      modules: the pages call each other and the router rebinds them by
      name). ORDER MATTERS only in that 15-nav.js, which boots the app,
      comes last. -->
+<script>const uiCatalogs = Object.create(null);</script>
+<!-- locale -->
+<script src="/js/00-i18n.js"></script>
 <script src="/js/01-core.js"></script>
 <script src="/js/02-drive.js"></script>
 <script src="/js/03-shared.js"></script>
