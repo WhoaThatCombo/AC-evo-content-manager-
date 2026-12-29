@@ -94,6 +94,10 @@ pub fn cleanup(body: &Value) -> Value {
     if what.is_empty() {
         return json!({"ok": false, "error": "nothing picked"});
     }
+    // (between two of them nothing runs, and a waiting one may need its source)
+    if crate::convertqueue::active() {
+        return json!({"ok": false, "error": "the convert queue is running - wait for it to finish"});
+    }
     {
         // under the job's lock, which a starting conversion takes too
         let j = JOB.lock().unwrap_or_else(|e| e.into_inner());

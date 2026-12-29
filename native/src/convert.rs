@@ -64,6 +64,7 @@ impl Drop for JobEnd {
             j.state = "error";
             j.result = json!({"ok": false, "error": "the conversion stopped unexpectedly - see ACECM's log"});
         }
+        crate::convertqueue::ended(&j);
     }
 }
 
@@ -1310,9 +1311,10 @@ pub fn cars() -> Value {
 
 /// GET /api/convert/status
 pub fn status() -> Value {
+    let queue = crate::convertqueue::list();
     let j = JOB.lock().unwrap();
     let secs = match (j.state, j.started) { ("running", Some(t)) => t.elapsed().as_secs_f64(), _ => j.secs };
-    json!({"ok": true, "state": j.state, "car": j.car, "id": j.id, "secs": (secs * 10.0).round() / 10.0, "lines": j.lines, "result": j.result})
+    json!({"ok": true, "state": j.state, "car": j.car, "id": j.id, "secs": (secs * 10.0).round() / 10.0, "lines": j.lines, "result": j.result, "queue": queue})
 }
 
 pub(crate) fn valid_folder(f: &str) -> bool {
@@ -1416,10 +1418,10 @@ pub fn start(body: &Value) -> Value {
     {
         let mut j = JOB.lock().unwrap();
         if j.state == "running" {
-            return json!({"ok": false, "error": format!("already converting {}", j.car)});
+            return json!({"ok": false, "busy": true, "error": format!("already converting {}", j.car)});
         }
         if crate::convertclean::CLEANING.load(std::sync::atomic::Ordering::SeqCst) {
-            return json!({"ok": false, "error": "old files are being deleted - try again in a moment"});
+            return json!({"ok": false, "busy": true, "error": "old files are being deleted - try again in a moment"});
         }
         *j = Job::running(car.clone(), id.clone());
     }

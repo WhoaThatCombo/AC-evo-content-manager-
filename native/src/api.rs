@@ -372,7 +372,7 @@ fn known(m: &Method, path: &str) -> bool {
             
             | "/api/install/run" | "/api/install/remove" | "/api/update/apply" | "/api/app/restart"
             | "/api/app/show" 
-            | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/uninstall" | "/api/convert/cleanup"
+            | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/queue" | "/api/convert/uninstall" | "/api/convert/cleanup"
             | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/remove"
             | "/api/convert/track_start" | "/api/convert/repair" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
             | "/api/evoview/profile" | "/api/evoview/launch" | "/api/evoview/stop" | "/api/evoview/bind"
@@ -486,6 +486,7 @@ pub async fn handle(peer: IpAddr, req: Request) -> Response {
         (true, "/api/convert/start") => { let b = body.clone(); json_resp(200, &blocking(move || crate::convert::start(&b)).await) }
         (false, "/api/convert/leftovers") => json_resp(200, &blocking(crate::convertclean::leftovers).await),
         (true, "/api/convert/cleanup") => { let b = body.clone(); json_resp(200, &blocking(move || crate::convertclean::cleanup(&b)).await) }
+        (true, "/api/convert/queue") => { let b = body.clone(); json_resp(200, &blocking(move || crate::convertqueue::edit(&b)).await) }
         (true, "/api/convert/cancel") => json_resp(200, &blocking(crate::convert::cancel).await),
         (false, "/api/convert/earlier") => {
             let (k, f) = (q_get(&query, "kind").unwrap_or_default(), q_get(&query, "folder").unwrap_or_default());

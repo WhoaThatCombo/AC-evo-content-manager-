@@ -100,6 +100,7 @@ Turns cars and tracks from the original Assetto Corsa installed on your PC into 
 - **Tracks**: every layout, surfaces and collision, materials, AI lines, pits and the pit limiter, grid / pit / hotlap spots, timing, TV cameras, DRS zones, the dynamic (rubbering) track, baked lighting, 3D trees and grass, CSP lights, and the track pictures and maps.
 - Every conversion is checked before anything is installed, and the result (errors / warnings) is shown. Nothing that fails the check is put in the game.
 - Nothing from either game is shipped: the base car and the material / sound templates are built once from **your own** AC EVO install, the first time you convert.
+- **Queue**: the + on a picture, **Add to queue** or **Queue all shown** line up as many cars and tracks as you like. They are converted one after another whatever page is open, each checked and installed as usual; one that fails is named and the rest go on.
 - Converting again replaces the earlier version, and earlier conversions of the same car or track are offered for replacement. Replacing a car also resets the game's saved cameras and mirrors for it (the settings files are backed up first).
 - A track is added to the game's track list only when you ask, using the same backed-up and verified writer as track deploy. That needs the game closed, or the switch for new cars and tracks in the open game.
 - Tracks converted with an earlier version are looked at: known faults (pit lanes, solid grass) are repaired in place with one press.
