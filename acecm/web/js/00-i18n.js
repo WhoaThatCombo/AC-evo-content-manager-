@@ -24,3 +24,9 @@ for (const [selector, attr] of [
 }
 const dropHint = document.querySelector('#dropveil div');
 dropHint.textContent = uiText(dropHint.textContent);
+
+// A label used inside a sentence. Only English drops its capital: German nouns
+// keep theirs, and lower-casing Turkish needs its own rules.
+function uiInside(label) {
+  return document.documentElement.lang === 'en' ? label.toLowerCase() : label;
+}

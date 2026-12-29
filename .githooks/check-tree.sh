@@ -28,5 +28,6 @@ if [ -z "$1" ] && command -v node >/dev/null 2>&1; then
     for f in acecm/web/js/*.js; do node --check "$f" || bad=1; done
     [ "$bad" = 0 ] || { echo "a script does not even parse" >&2; exit 1; }
     echo "scripts: all parse"
+    node tools/check_locales.mjs
 fi
 exit 0

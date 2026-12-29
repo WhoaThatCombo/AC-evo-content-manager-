@@ -154,6 +154,7 @@ Leave **proxy** on unless you need a fully offline lobby.
 - **Game settings** — read, backup, export, and restore client settings files.
 - **Share** — other ACECM users can pull the cars and tracks a server needs. Hosts also offer a compressed copy of each: files identical to the game's own are not sent and are rebuilt from the joiner's game, so a converted car of ~580 MB downloads as ~45 MB. Every rebuilt file is checked against the host's checksums; if it cannot be rebuilt (a different game version), the normal files are downloaded instead.
 - **Logs** — ACECM and server output, with the noisy server time spam filtered.
+- **Languages**: English and 13 others, under **Settings → Language**. Corrections from native speakers are welcome: one file per language in `acecm/web/locales`, and `node tools/check_locales.mjs` lists what a language is missing.
 - **Updates** — from GitHub Releases, inside the app; each download is checked against the release signature and checksum before it replaces anything.
 
 ## Configuration

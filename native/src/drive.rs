@@ -172,7 +172,14 @@ fn phase() -> String {
 /// Update the job and keep a step history for the UI's checklist: a phase
 /// change is a new step, a new hint for the SAME phase updates that step.
 fn set(kw: Value) {
-    let Value::Object(kw) = kw else { return };
+    let Value::Object(mut kw) = kw else { return };
+    // the start of the game itself, not a session that went wrong later
+    if let Some(f) = kw.get("fault").and_then(|v| v.as_str()).filter(|f| f.starts_with("the game closed before")) {
+        if let Some(advice) = launch::optiscaler_advice() {
+            let f = format!("{f}. {advice}");
+            kw.insert("fault".into(), json!(f));
+        }
+    }
     with_job(|job| {
         if kw.contains_key("started") {
             job.insert("steps".into(), json!([]));

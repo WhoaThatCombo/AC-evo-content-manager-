@@ -325,6 +325,21 @@ fn main() {
     assert_eq!(drained()[3], "done");
     convertqueue::edit(&json!({"op": "clear"}));
     assert!(queue().is_empty());
+    // a failed one is not tried again while another one has its id
+    convertqueue::edit(&json!({"op": "add", "items": [{"car": "no such car", "name": "A name", "id": "ks_queue_fourth_1", "overwrite": true}]}));
+    assert_eq!(drained(), ["error"]);
+    assert_eq!(queue()[0]["name"], "A name");
+    std::env::set_var("FAKE", "slow");
+    let _ = std::fs::remove_file(out.join("started"));
+    convertqueue::edit(&json!({"op": "add", "items": [a]}));
+    wait_file(&out.join("started"));
+    let b = convertqueue::brief();
+    assert_eq!((b["running"].as_bool(), b["name"].as_str(), b["failed"].as_u64()), (Some(true), Some("fourth"), Some(1)), "{b}");
+    assert_eq!(convertqueue::edit(&json!({"op": "retry", "n": queue()[0]["n"]}))["ok"], false);
+    convertqueue::edit(&json!({"op": "stop"}));
+    assert_eq!(drained(), ["error", "cancelled"]);
+    std::env::set_var("FAKE", "");
+    convertqueue::edit(&json!({"op": "clear"}));
     for id in ["ks_queue_fourth_1", "ks_queue_third_1"] {
         assert_eq!(convert::uninstall(&json!({"id": id}))["ok"], true);
         std::fs::remove_file(out.join(format!("{id}.kspkg"))).unwrap();

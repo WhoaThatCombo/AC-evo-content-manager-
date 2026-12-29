@@ -36,6 +36,10 @@ impl Item {
     fn id(&self) -> &str {
         self.body["id"].as_str().unwrap_or("")
     }
+    /// what the page calls it (the other tab's list does not know it)
+    fn name(&self) -> &str {
+        self.body["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(self.folder())
+    }
     /// The job's name for it (Job::car)
     fn key(&self) -> String {
         if self.track { format!("track:{}", self.folder()) } else { self.folder().to_string() }
@@ -66,8 +70,21 @@ pub fn active() -> bool {
 
 /// The queue for GET /api/convert/status.
 pub fn list() -> Value {
-    json!(queue().items.iter().map(|i| json!({"n": i.n, "kind": if i.track { "track" } else { "car" }, "folder": i.folder(), "id": i.id(),
+    json!(queue().items.iter().map(|i| json!({"n": i.n, "kind": if i.track { "track" } else { "car" }, "folder": i.folder(), "name": i.name(), "id": i.id(),
         "state": i.state, "error": i.error, "warnings": i.warnings, "secs": i.secs})).collect::<Vec<_>>())
+}
+
+/// For the other pages (events.rs): what is being converted, how many wait,
+/// and how the queue went.
+pub fn brief() -> Value {
+    let job = {
+        let j = JOB.lock().unwrap_or_else(|e| e.into_inner());
+        (j.state == "running").then(|| j.car.clone())
+    };
+    let q = queue();
+    let count = |s: &str| q.items.iter().filter(|i| i.state == s).count();
+    let name = job.as_ref().map(|k| q.items.iter().find(|i| i.state == "running" && i.key() == *k).map_or_else(|| k.trim_start_matches("track:").to_string(), |i| i.name().to_string()));
+    json!({"running": job.is_some(), "name": name, "open": q.items.iter().any(Item::open), "waiting": count("waiting"), "done": count("done"), "failed": count("error")})
 }
 
 /// Every job's end comes through here (convert::JobEnd), with the job still
@@ -234,6 +251,10 @@ pub fn edit(body: &Value) -> Value {
         }
         "retry" => {
             let mut q = queue();
+            // its place may have been taken since: the same source or the same id
+            if let Some(e) = q.items.iter().find(|i| i.n == n && !i.open()).and_then(|i| twice(&q, i.track, i.folder(), i.id())) {
+                return json!({"ok": false, "error": e});
+            }
             if let Some(i) = q.items.iter_mut().find(|i| i.n == n && (i.state == "error" || i.state == "cancelled")) {
                 i.state = "waiting";
                 i.error.clear();

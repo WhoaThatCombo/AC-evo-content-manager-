@@ -193,6 +193,19 @@ fn stayed(child: &mut std::process::Child, limit: Duration) -> bool {
     procs::game_running()
 }
 
+/// Is OptiScaler beside the game? Its proxy may have any of several dll names,
+/// its settings file has one.
+pub fn optiscaler_found() -> bool {
+    Path::new(&backend::game_exe()).parent().is_some_and(|d| d.join("OptiScaler.ini").is_file())
+}
+
+/// What to add when the game closed while it was starting: with OptiScaler the
+/// start through Steam is known to help.
+pub fn optiscaler_advice() -> Option<&'static str> {
+    (optiscaler_found() && !optiscaler(&config::load()))
+        .then_some("OptiScaler is in the game folder: turn on \"I use OptiScaler\" in Settings and try again")
+}
+
 // Keep Steam in charge of starting EVO. The intro can be skipped without
 // passing the direct session, flag file or backend arguments to the game.
 fn optiscaler(cfg: &Map<String, Value>) -> bool {

@@ -136,6 +136,7 @@ pub fn public_cfg(cfg: &Map<String, Value>) -> Value {
     let set = !get_str(cfg, "update_token").is_empty();
     out.insert("update_token".into(), json!(""));
     out.insert("update_token_set".into(), json!(set));
+    out.insert("optiscaler_found".into(), json!(crate::launch::optiscaler_found()));
     if let Some(why) = problem() {
         out.insert("config_error".into(), json!(format!("{why} - ACECM is running on default settings and will not save over the file until it is fixed (or deleted)")));
     }

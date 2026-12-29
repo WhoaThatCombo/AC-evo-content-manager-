@@ -114,11 +114,12 @@ fn build() -> Value {
     }
     let progress = timed("progress", crate::jobs::progress);
     let compress = timed("compress", crate::compress::status);
+    let convert = timed("convert", crate::convertqueue::brief);
     let evoshare = timed("evoshare", crate::evoshare::status);
     let thumbs = timed("thumbs", crate::thumbs::job);
     let covers = timed("covers", crate::thumbs::cover_job);
     let mut st = STATE.lock().unwrap();
-    let snap = json!({"ok": true, "at": now(), "drive": d, "progress": progress, "compress": compress,
+    let snap = json!({"ok": true, "at": now(), "drive": d, "progress": progress, "compress": compress, "convert": convert,
         "evoshare": evoshare, "thumbs": thumbs, "covers": covers, "pic_gen": crate::thumbs::pic_gen(),
         "live_cars": crate::liveadd::cars(),
         "servers": if st.servers.is_null() { json!([]) } else { st.servers.clone() },

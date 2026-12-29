@@ -294,7 +294,8 @@ function updatePopup(ver) {
 let _updBusy = false;
 async function installUpdate(ver) {
   if (_updBusy) return;
-  if (!await ask(uiText('Download and install ACECM {0}? It is checked against the release signature first, then ACECM restarts.', ver), uiText('Update'))) return;
+  const busy = ((live.snap || {}).convert || {}).running ? '\n\n' + uiText('A conversion is running. Updating stops it, and the queue with it.') : '';
+  if (!await ask(uiText('Download and install ACECM {0}? It is checked against the release signature first, then ACECM restarts.', ver) + busy, uiText('Update'))) return;
   _updBusy = true;
   toast(uiText('Downloading ACECM {0}…', ver));
   const r = await apiLong('update/apply', {});
@@ -353,7 +354,7 @@ function paintSideStat(s) {
      px.up ? (px.ours === false ? uiText('Lobby proxy · not ours') : uiText('Lobby proxy · ready'))
            : uiText('Lobby proxy · down')],
     [jobBusy(d) ? 'busy' : (d.game_running ? 'ok' : ''),
-     jobBusy(d) ? uiText('Game · {0}', (JOB_STEP[d.phase] || uiText('working')).toLowerCase())
+     jobBusy(d) ? uiText('Game · {0}', uiInside(JOB_STEP[d.phase] || uiText('working')))
                 : (d.game_running ? uiText('Game · running') : uiText('Game · closed'))],
     [up.length ? 'ok' : '', up.length === 1 ? uiText('{0} · live', up[0].name || uiText('Server'))
                          : (up.length ? uiText('{0} servers live', up.length) : uiText('No server running'))],
@@ -372,6 +373,7 @@ function paintSideStat(s) {
 /* ---- activity strip: what is happening, on every page ----------------- */
 let _actFailSeen = 0;
 const _liveCars = {}; // name -> is it finished
+let _cvOpen = false; // was the convert queue at work a moment ago?
 function paintActivity(s) {
   const box = $('#activity');
   if (!box) return;
@@ -389,6 +391,15 @@ function paintActivity(s) {
     chips.push({ cls: 'bad', go: 'drive', dismiss: () => { _actFailSeen = d.started; },
       text: uiText('{0} failed: {1}', (JOB_KIND[d.kind] || uiText('Drive')), d.fault || uiText('see Drive')) });
   }
+  // a conversion goes on whatever page is open: show it on the others
+  const cv = s.convert || {};
+  if (cv.running && _page !== 'convert') chips.push({ cls: 'busy', go: 'convert',
+    text: cv.waiting ? uiText('Converting {0} · {1} waiting', cv.name, cv.waiting) : uiText('Converting {0}', cv.name) });
+  if (_cvOpen && !cv.open && _page !== 'convert' && (cv.done || cv.failed)) {
+    toast(cv.failed ? uiText('Convert queue finished: {0} ready, {1} failed', cv.done, cv.failed)
+      : uiText('Convert queue finished: {0} ready', cv.done), !!cv.failed);
+  }
+  _cvOpen = !!cv.open;
   const c = s.compress || {};
   if (c.active) chips.push({ cls: 'busy', go: 'settings',
     text: c.undo ? uiText('Uncompressing the mods folder…') : uiText('Compressing the mods folder…') });

@@ -62,7 +62,8 @@ async function settingsPage() {
   p.append(language);
   picker.onchange = async () => {
     const previous = document.documentElement.lang;
-    if (!confirm(uiText('Reload ACECM to change language? Unsaved edits will be lost.'))) {
+    // (ask, not confirm: the app's window answers confirm() with no, unseen)
+    if (!await ask(uiText('Reload ACECM to change language? Unsaved edits will be lost.'))) {
       picker.value = previous;
       return;
     }
@@ -213,10 +214,14 @@ async function settingsPage() {
   opti.type = 'checkbox';
   opti.id = 'use-optiscaler';
   opti.checked = cfg.optiscaler === true;
-  optiLabel.append(opti, document.createTextNode(' I use OptiScaler'));
-  const optiHint = el('div', 'tiny dim', 'Start EVO through Steam and skip the intro. Drive uses the game menu to start the session. This setting leaves your OptiScaler files unchanged.');
+  optiLabel.append(opti, document.createTextNode(' ' + uiText('I use OptiScaler')));
+  const optiHint = el('div', 'tiny dim', uiText('Starts EVO through Steam and skips the intro. Drive then goes through the game menu, so the track comes up a little later. Your OptiScaler files are not touched.'));
+  const optiTip = el('div', 'tiny', uiText('OptiScaler is in your game folder. If the game closes while it starts, turn this on.'));
+  optiTip.hidden = !cfg.optiscaler_found || opti.checked;
+  optiTip.style.marginBottom = '10px';
   optiHint.style.marginBottom = '10px';
-  lc.append(optiLabel, optiHint, lrow);
+  // (beside the hint, not in it: a long hint is folded to two lines)
+  lc.append(optiLabel, optiHint, optiTip, lrow);
   p.append(lc);
 
   // (The "More" card that linked Game settings, Backend and Logs is gone:
@@ -305,9 +310,10 @@ async function settingsPage() {
     const r = await api('config', { optiscaler: on });
     if (!r || r.error || r.optiscaler !== on) {
       opti.checked = !on;
-      toast((r && r.error) || 'Could not save the OptiScaler setting.', true);
+      toast((r && r.error) || uiText('Could not save the OptiScaler setting.'), true);
     }
     dbox.disabled = opti.checked;
+    optiTip.hidden = !cfg.optiscaler_found || opti.checked;
     opti.disabled = lbtn.disabled = false;
   };
 

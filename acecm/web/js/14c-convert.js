@@ -88,7 +88,7 @@ function cvCss() {
   .cv-queue > div:last-child{border-bottom:none}
   .cv-queue .n{flex:1;min-width:0}
   .cv-queue .n b,.cv-queue .n span{display:block;overflow:hidden;text-overflow:ellipsis}
-  .cv-queue .s{color:var(--dim);white-space:nowrap} .cv-queue .s.done,.cv-queue .s.running{color:var(--accent)} .cv-queue .s.error{color:var(--red)}
+  .cv-queue .s{color:var(--dim);white-space:nowrap} .cv-queue .s.running{color:var(--fg)} .cv-queue .s.done{color:var(--ok)} .cv-queue .s.error{color:var(--red)}
   .cv-meta{padding:7px 9px}
   .cv-meta b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .cv-meta span{font-size:11px;color:var(--dim)}
@@ -240,8 +240,8 @@ async function convertPage() {
   const chip = (k, label) => { const b = el('button', 'cv-chip' + (cvShow === k ? ' on' : ''), label);
     b.onclick = () => { cvShow = k; chips.querySelectorAll('.cv-chip').forEach(x => x.classList.remove('on')); b.classList.add('on'); paint(); }; return b; };
   chips.append(chip('all', uiText('All')), chip('new', uiText('Not converted')), chip('done', uiText('Converted')));
-  const addAll = el('button', 'sm', 'Queue all shown');
-  addAll.title = 'Convert every ' + noun + ' in the list below, one after another';
+  const addAll = el('button', 'sm', uiText('Queue all shown'));
+  addAll.title = T ? uiText('Convert every track in the list below, one after another') : uiText('Convert every car in the list below, one after another');
   const count = el('span', 'tiny dim grow');
   count.style.textAlign = 'right';
   count.style.whiteSpace = 'nowrap';
@@ -280,8 +280,8 @@ async function convertPage() {
   const prevBox = el('div');
   const actions = el('div', 'row wrap');
   const go_ = el('button', 'primary cv-big', uiText('Convert'));
-  const later = el('button', 'cv-big', 'Add to queue');
-  later.title = 'Convert it after the ones before it. The queue goes on while you do something else in ACECM.';
+  const later = el('button', 'cv-big', uiText('Add to queue'));
+  later.title = uiText('Convert it after the ones before it. The queue goes on while you do something else in ACECM.');
   const stop = el('button', 'sm', uiText('Stop'));
   stop.hidden = true;
   const uninst = el('button', 'sm', uiText('Remove from the game'));
@@ -332,9 +332,9 @@ async function convertPage() {
   qc.hidden = true;
   const qhead = el('div', 'row');
   const qtitle = el('h2', 'grow');
-  const qclear = el('button', 'sm', 'Clear finished');
-  const qstop = el('button', 'sm', 'Stop all');
-  qstop.title = 'Stops the one being converted and takes out the ones that wait';
+  const qclear = el('button', 'sm', uiText('Clear finished'));
+  const qstop = el('button', 'sm', uiText('Stop all'));
+  qstop.title = uiText('Stops the one being converted and takes out the ones that wait');
   qhead.append(qtitle, qclear, qstop);
   const qlist = el('div', 'cv-queue');
   qc.append(qhead, qlist);
@@ -343,7 +343,7 @@ async function convertPage() {
   const inQueue = c => queue.some(i => (i.kind === 'track') === T && i.folder === c.folder && (i.state === 'waiting' || i.state === 'running'));
   const qdo = async b => {
     const r = await apiLong('convert/queue', b);
-    if (!r.ok && b.op !== 'add') toast(r.error || 'could not do that', true);
+    if (!r.ok && b.op !== 'add') toast(r.error || uiText('could not do that'), true);
     poll();
     return r;
   };
@@ -357,20 +357,26 @@ async function convertPage() {
     const left = r.refused || [];
     const taken = left.filter(x => x.confirm === 'overwrite');
     const bad = left.filter(x => x.confirm !== 'overwrite');
-    if (taken.length && await ask(taken.slice(0, 8).map(x => x.folder + ': ' + x.error + '.').join('\n') + (taken.length > 8 ? '\n… and ' + (taken.length - 8) + ' more.' : '')
-      + '\n\nConverting replaces ' + (taken.length === 1 ? 'it' : 'them') + '. To keep both, cancel and type another id under Advanced.', 'Replace ' + (taken.length === 1 ? 'it' : 'them'))) {
+    // what is in the way, and the question once for all of them
+    const inTheWay = taken.slice(0, 8).map(x => x.folder + ': ' + x.error).join('\n')
+      + (taken.length > 8 ? '\n' + uiText('… and {0} more', taken.length - 8) : '');
+    const question = taken.length === 1
+      ? uiText('{0}.\n\nConverting replaces it. To keep both, cancel and type another id under Advanced.', inTheWay)
+      : uiText('{0}\n\nConverting replaces them. To keep an old one, cancel and queue its replacement with another id under Advanced.', inTheWay);
+    if (taken.length && await ask(question, taken.length === 1 ? uiText('Replace it') : uiText('Replace them'))) {
       const again = new Set(taken.map(x => x.folder));
       r = await qdo({ op: 'add', items: items.filter(i => again.has(i.car || i.track)).map(i => ({ ...i, overwrite: true })) });
       added += r.added || 0;
       bad.push(...(r.refused || []));
     }
-    if (bad.length) toast((added ? added + ' queued, ' + bad.length + ' not: ' : '') + bad.slice(0, 3).map(x => x.folder + ' (' + x.error + ')').join(', ') + (bad.length > 3 ? '…' : ''), true);
+    const why = bad.slice(0, 3).map(x => x.folder + ' (' + x.error + ')').join(', ') + (bad.length > 3 ? '…' : '');
+    if (bad.length) toast(added ? uiText('{0} queued, {1} not: {2}', added, bad.length, why) : why, true);
     else if (r.error) toast(r.error, true);
-    else if (added > 1) toast(added + ' queued');
+    else if (added > 1) toast(uiText('{0} queued', added));
   }
   // as Convert would send it, with this page's ticks
-  const asItem = c => T ? { track: c.folder, id: c.id, install: cbC.querySelector('input').checked }
-    : { car: c.folder, id: c.id, install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
+  const asItem = c => T ? { track: c.folder, name: c.name, id: c.id, install: cbC.querySelector('input').checked }
+    : { car: c.folder, name: c.name, id: c.id, install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
         upscale: cbU.querySelector('input').checked };
   function paintQueue(q) {
     queue = q || [];
@@ -381,24 +387,26 @@ async function convertPage() {
     qSeen = seen;
     qc.hidden = !queue.length;
     const good = queue.filter(i => i.state === 'done').length, bad = queue.filter(i => i.state === 'error').length;
-    qtitle.textContent = 'Queue · ' + [open ? open + ' to go' : '', good ? good + ' ready' : '', bad ? bad + ' failed' : ''].filter(Boolean).join(', ');
+    qtitle.textContent = uiText('Queue') + ' · ' + [open ? uiText('{0} to go', open) : '', good ? uiText('{0} ready', good) : '',
+      bad ? uiText('{0} failed', bad) : ''].filter(Boolean).join(', ');
     qclear.hidden = open === queue.length;
     qstop.hidden = !open;
     const top = qlist.scrollTop;
     qlist.innerHTML = '';
     for (const i of queue) {
-      const c = ((i.kind === 'track') === T && all.find(x => x.folder === i.folder)) || {};
       const note = i.error || (i.warnings || []).join(' · ');
-      const row = el('div', '', '<div class="n"><b>' + esc(c.name || i.folder) + '</b><span class="tiny dim">' + esc(note || i.id) + '</span></div>'
-        + '<span class="s ' + i.state + '">' + ({ waiting: 'Waiting', running: 'Converting…', done: 'Ready · ' + Math.round(i.secs) + ' s', error: 'Failed', cancelled: 'Stopped' })[i.state] + '</span>');
+      const row = el('div', '', '<div class="n"><b>' + esc(i.name || i.folder) + '</b><span class="tiny dim">' + esc(note || i.id) + '</span></div>'
+        + '<span class="s ' + i.state + '">' + esc({ waiting: uiText('Waiting'), running: uiText('Converting…'), done: uiText('Ready · {0} s', Math.round(i.secs)),
+          error: uiText('Failed'), cancelled: uiText('Stopped') }[i.state]) + '</span>');
       if (i.state === 'error' || i.state === 'cancelled') {
-        const b = el('button', 'sm', 'Try again');
+        const b = el('button', 'sm', uiText('Try again'));
         b.onclick = () => qdo({ op: 'retry', n: i.n });
         row.append(b);
       }
       if (i.state !== 'running') {
         const b = el('button', 'sm', '✕');
-        b.title = 'Take it out of the queue';
+        b.title = uiText('Take it out of the queue');
+        b.setAttribute('aria-label', b.title);
         b.onclick = () => qdo({ op: 'remove', n: i.n });
         row.append(b);
       }
@@ -411,7 +419,8 @@ async function convertPage() {
     const on = inQueue(c);
     b.classList.toggle('in', on);
     b.textContent = on ? '✓' : '+';
-    b.title = on ? 'In the queue' : 'Add to the queue';
+    b.title = on ? uiText('In the queue') : uiText('Add to the queue');
+    b.setAttribute('aria-label', b.title);
   }
 
   // ---- setup (folded unless something is missing)
@@ -756,19 +765,21 @@ async function convertPage() {
   if (again) pick(again);
 
   // ---- actions
+  const nameOf = folder => (all.find(x => x.folder === folder) || {}).name || '';
   const picked = () => T
-    ? { track: cvPick, id: idIn.value.trim(), install: cbC.querySelector('input').checked,
+    ? { track: cvPick, name: nameOf(cvPick), id: idIn.value.trim(), install: cbC.querySelector('input').checked,
         source: tSource, replace: replaceIds, layouts: tSel && tSel.size < tAll.length ? [...tSel] : [] }
-    : { car: cvPick, id: idIn.value.trim(), replace: replaceIds,
+    : { car: cvPick, name: nameOf(cvPick), id: idIn.value.trim(), replace: replaceIds,
         install_client: cbC.querySelector('input').checked, install_server: cbS.querySelector('input').checked,
         upscale: cbU.querySelector('input').checked };
-  later.onclick = () => { if (cvPick) enqueue([picked()]); else toast('Pick a ' + noun + ' first', true); };
+  later.onclick = () => { if (cvPick) enqueue([picked()]); else toast(T ? uiText('Pick a track first') : uiText('Pick a car first'), true); };
   addAll.onclick = async () => {
     const l = shownNow.filter(c => !c.protected && !inQueue(c));
-    if (!l.length) { toast('Nothing here to queue', true); return; }
+    if (!l.length) { toast(uiText('Nothing here to queue'), true); return; }
     const secs = l.reduce((n, c) => n + est(c.folder), 0);
-    if (l.length > 1 && !await ask('Convert these ' + l.length + ' ' + noun + 's one after another?\n\nThat can take about '
-      + (secs < 5400 ? Math.max(1, Math.round(secs / 60)) + ' minutes' : (secs / 3600).toFixed(1) + ' hours') + '. You can stop at any time.', 'Queue ' + l.length)) return;
+    const time = secs < 5400 ? uiText('{0} minutes', Math.max(2, Math.round(secs / 60))) : uiText('{0} hours', (secs / 3600).toFixed(1));
+    if (l.length > 1 && !await ask(T ? uiText('Convert these {0} tracks one after another?\n\nThat can take about {1}. You can stop at any time.', l.length, time)
+      : uiText('Convert these {0} cars one after another?\n\nThat can take about {1}. You can stop at any time.', l.length, time), uiText('Queue {0}', l.length))) return;
     enqueue(l.map(asItem));
   };
   go_.onclick = async () => {
@@ -816,7 +827,7 @@ async function convertPage() {
     const lines = s.lines || [];
     go_.disabled = running || (T && tBlocked);
     later.disabled = T && tBlocked;
-    stop.textContent = qOpen && s.queue.some(i => i.state === 'waiting') ? 'Stop this one' : 'Stop';
+    stop.textContent = qOpen && s.queue.some(i => i.state === 'waiting') ? uiText('Stop this one') : uiText('Stop');
     stop.hidden = !running;
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 40;
     pre.textContent = lines.join(String.fromCharCode(10));
