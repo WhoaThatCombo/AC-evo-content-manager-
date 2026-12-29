@@ -371,13 +371,13 @@ pub const SELECT: &str = r###"
      SetCurrentCar wants that exact pair. Matching on a flattened string of
      names picks whichever trim sorts first, which is how you ask for a Cup
      car and get the base one. Narrow in that order and only then widen:
-        name + mech + visual  ->  name + mech  ->  name
+        name + mech  ->  name  ->  a name that has it as a part
      checking the top-level list and each model's __uimetadata.presets at
-     every step, exactly as the game's own menu resolves it. */
+     every step, exactly as the game's own menu resolves it. (A part comes
+     last: ks_porsche_992_gt3_r is also a part of ..._gt3_r_rennsport.) */
   var norm = function(x){ return String(x == null ? '' : x).trim().toLowerCase(); };
   var model  = norm(want.model);
   var mech   = norm(want.mech);
-  var visual = norm(want.visual || want.preset);
   function names(m){
     if (!m) return null;
     return {
@@ -386,20 +386,18 @@ pub const SELECT: &str = r###"
       p: norm(m.preset && m.preset.name)
     };
   }
-  function byName(m){
-    var x = names(m);
-    if (!x) return false;
-    if (!model) return false;
-    return x.n === model || (x.n && x.n.indexOf(model) >= 0);
-  }
-  function byMech(m){ var x = names(m); return byName(m) && (!mech || x.c === mech); }
-  function byPair(m){ var x = names(m); return byMech(m) && (!visual || x.p === visual); }
+  function byName(m){ var x = names(m); return !!x && !!model && x.n === model; }
+  function byMech(m){ return byName(m) && names(m).c === mech; }
+  function byTrim(m){ var x = names(m); return !!x && !!mech && x.c === mech; }
+  function byPart(m){ var x = names(m); return !!x && !!model && x.n.indexOf(model) >= 0; }
   function presets(m){
     return (m && m.__uimetadata && Array.isArray(m.__uimetadata.presets))
       ? m.__uimetadata.presets : [];
   }
   var list = [];
   try { list = (await VEHICLES.getAllModels()) || []; } catch (e) { list = []; }
+  /* right after a session the page is there before its cars are */
+  if (!list.length) return 'no-VEHICLES';
   function search(pred){
     var hit = list.find(pred);
     if (hit) return hit;
@@ -409,19 +407,17 @@ pub const SELECT: &str = r###"
     }
     return null;
   }
-  var found = search(byPair) || search(byMech) || search(byName);
+  var found = search(byMech) || search(byName) || search(byTrim) || search(byPart);
   /* last resort: the old loose match, so a guid or display-name still works */
-  if (!found && (model || visual)) {
+  if (!found && model) {
     var loose = function(m){
       var x = [m && m.name, m && m.display_name, m && m.car_guid].join(' ').toLowerCase();
-      return (model && x.indexOf(model) >= 0) || (visual && x.indexOf(visual) >= 0);
+      return x.indexOf(model) >= 0;
     };
     found = search(loose);
   }
-  if (!found && list.length)
+  if (!found)
     return 'not-found:' + list.length + ':' + norm(list[0] && list[0].name).slice(0, 60);
-  if (!found && model) found = { name: want.model, display_name: want.model };
-  if (!found) return 'not-found';
   try { await VEHICLES.setCurrent(found); }
   catch (e) { return 'set-fail:' + String(e && e.message || e); }
   var x = names(found) || {};

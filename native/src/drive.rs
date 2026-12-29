@@ -436,11 +436,42 @@ fn when_ready(ask: impl Fn() -> Result<Value, String>) -> Result<Result<Value, S
     let t = Instant::now();
     loop {
         let r = ask();
-        let loading = r.as_ref().map_or(true, |v| val_str(v).starts_with("no-GAMEMODESELECTION"));
+        let loading = r.as_ref().map_or(true, |v| ["no-GAMEMODESELECTION", "no-VEHICLES"].iter().any(|n| val_str(v).starts_with(n)));
         if !loading || t.elapsed() > Duration::from_secs(12) || !game_running() {
             return Ok(r);
         }
         sleep(0.4)?;
+    }
+}
+
+/// The car that was picked is the game's current one, or the reason why not.
+/// ⚠ Whatever the game answered was taken for a yes: asked while the menu
+/// still loaded its cars (3 of 10 changes of car in a running game), the
+/// session started with the car before. A trim of the same model was never
+/// asked for, and of another the first one came.
+fn choose_car(car: &str) -> Result<Result<(), String>, Cancelled> {
+    let model = car_model(car);
+    if model.is_empty() {
+        return Ok(Ok(()));
+    }
+    let (have, trim) = gameui::current_car();
+    if have == model && (trim == car || car == model) {
+        logs::info(format!("drive car already {have} ({trim})"));
+        return Ok(Ok(()));
+    }
+    set(json!({"phase": "selecting_car", "hint": format!("setting {model}")}));
+    let r = when_ready(|| gameui::select_car(&model, car))?;
+    logs::info(format!("drive set car: {}", r.as_ref().map_or_else(|e| e.clone(), py_repr)));
+    Ok(car_taken(r.map(|v| val_str(&v))))
+}
+
+fn car_taken(said: Result<String, String>) -> Result<(), String> {
+    match said {
+        Ok(s) if s.starts_with("set:") => Ok(()),
+        Ok(s) if s.starts_with("not-found") => Err("the game does not have this car in its list. Close the game once, then press Drive again.".into()),
+        Ok(s) if s.starts_with("no-") => Err("the game's menu did not load its cars. Press Drive again.".into()),
+        Ok(s) => Err(format!("could not set car: {s}")),
+        Err(e) => Err(format!("could not set car: {e}")),
     }
 }
 
@@ -963,6 +994,24 @@ fn loading_session(log: &[u8]) -> bool {
     })
 }
 
+/// Is the garage built after a session, and the menu's own page in its place?
+/// The game opens its loading page ("paintshop"), builds the garage, sends the
+/// menu back to where the session came from ("goto_origin") and that page
+/// reports ("Arming"). ⚠ A menu page opened by us before that looks the same,
+/// but it goes away under us: a car set just then crashed the game (2 of 33
+/// changes of session), or was not taken.
+fn garage_settled(log: &[u8]) -> bool {
+    let find = memchr::memmem::find;
+    let key = b"\"goto_loadingpage\" parameters: \"";
+    let Some(i) = memchr::memmem::rfind(log, key) else { return true };
+    let rest = &log[i + key.len()..];
+    if !rest.starts_with(b"paintshop") {
+        return true;
+    }
+    let there = [&b"command: \"goto_origin\""[..], b"command: \"goto\" parameters: \"menu.html\""];
+    there.iter().filter_map(|k| find(rest, k)).min().is_some_and(|j| find(&rest[j..], b"Arming UIGameModeEvent").is_some())
+}
+
 /// Take the running game back to its garage, to go on from there without a new
 /// start. Err(why not): it has to be started anew.
 fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
@@ -1000,6 +1049,7 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
     // (a session that is still loading takes the wish to leave only at its end)
     let mut until = Instant::now() + Duration::from_secs(120);
     let (mut left, mut home, mut flushed) = (None::<Instant>, None::<Instant>, None::<Instant>);
+    let mut unsettled = None::<Instant>;
     let every = |t: &mut Option<Instant>, s: u64| {
         let go = t.map_or(true, |t| t.elapsed() >= Duration::from_secs(s));
         if go { *t = Some(Instant::now()); }
@@ -1026,6 +1076,25 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
                 set(json!({"phase": "leaving_session", "hint": "waiting for the last session to load"}));
                 sleep(0.5)?;
                 continue;
+            }
+            if page != "intro" {
+                gameui::flush_log();
+                sleep(0.15)?;
+                let since = *unsettled.get_or_insert_with(Instant::now);
+                if since.elapsed() < Duration::from_secs(15) {
+                    if !std::fs::read(&log).is_ok_and(|b| garage_settled(&b)) {
+                        set(json!({"phase": "leaving_session", "hint": "waiting for the garage"}));
+                        sleep(0.15)?;
+                        continue;
+                    }
+                    // (the page that was asked above may have been the one before)
+                    if !gameui::boot_state().contains("|car|") {
+                        sleep(0.3)?;
+                        continue;
+                    }
+                } else {
+                    logs::warn("drive: the log did not say that the garage is ready, going on");
+                }
             }
             // what the last session left in the log's memory belongs to it
             // new cars go in here, in the garage
@@ -1063,7 +1132,8 @@ fn garage_of_running_game() -> Result<Result<(), String>, Cancelled> {
                     left = None;
                 }
             }
-        } else if boot.contains("|car|") && page != "intro" && every(&mut home, 4) {
+        // (out of a session just now, the game opens its menu itself)
+        } else if boot.contains("|car|") && page != "intro" && left.map_or(true, |l| l.elapsed() > Duration::from_secs(10)) && every(&mut home, 4) {
             logs::info(format!("drive: on {page:?}, sending the menu home: {}", py_repr(&gameui::go_home())));
         }
         sleep(0.4)?;
@@ -1423,14 +1493,9 @@ fn run_roam(pick: &Map<String, Value>) -> Result<(), Cancelled> {
         "ready" | "loading" => {}
         _ => { fail(menu_not_ready_error("Start")); return Ok(()) }
     }
-    let car = s_or(get(pick, "car"));
-    let model = car_model(&car);
-    if !model.is_empty() && gameui::current_car_name() != model {
-        set(json!({"phase": "selecting_car", "hint": format!("setting {model}")}));
-        match gameui::select_car(&model, &car, "", "") {
-            Ok(c) => logs::info(format!("drive set car: {}", py_repr(&c))),
-            Err(e) => { fail(format!("could not set car: {e}")); return Ok(()) }
-        }
+    if let Err(e) = choose_car(&s_or(get(pick, "car")))? {
+        fail(e);
+        return Ok(());
     }
     let one_of = |k: &str, all: &[&str], d: &str| { let v = s_or(get(pick, k)); if all.contains(&v.as_str()) { v } else { d.to_string() } };
     let weather = { let w = s_or(get(pick, "weather")).to_uppercase(); if w.is_empty() { "CLEAR".into() } else { w } };
@@ -1487,13 +1552,8 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
     }
     let car = s_or(get(pick, "car"));
     let model = car_model(&car);
-    let have = gameui::current_car_name();
-    if !model.is_empty() && have != model {
-        set(json!({"phase": "selecting_car", "hint": format!("setting {model}")}));
-        match gameui::select_car(&model, &car, "", "") {
-            Ok(chosen) => logs::info(format!("drive set car: {}", py_repr(&chosen))),
-            Err(e) => return Ok(json!({"ok": false, "error": format!("could not set car: {e}")})),
-        }
+    if let Err(e) = choose_car(&car)? {
+        return Ok(json!({"ok": false, "error": e}));
     }
     let host = s_or(sv.get("server_ip")).trim().to_string();
     let tcp = int0(sv.get("server_tcp_port"));
@@ -1506,7 +1566,7 @@ fn enter_and_join(pick: &Map<String, Value>, sv: &Value, joined: Option<&dyn Fn(
     }
     if state == "loading" || kept() {
         let udp = match int0(sv.get("server_udp_port")) { 0 => tcp, u => u };
-        let who = if model.is_empty() { gameui::current_car_name() } else { model.clone() };
+        let who = if model.is_empty() { gameui::current_car().0 } else { model.clone() };
         match join_from_loading(&host, tcp as u32, udp as u32, &pw, &who)? {
             Ok(()) => return await_connected(json!({"ok": true, "value": "direct"}), joined),
             Err(Some(e)) => {
@@ -1834,7 +1894,7 @@ fn tell_car() -> bool {
     if since.elapsed() < Duration::from_millis(2500) || !gameui::in_pits(None) {
         return false;
     }
-    match gameui::select_car(&car_model(car), car, "", "") {
+    match gameui::select_car(&car_model(car), car) {
         Ok(v) if val_str(&v).starts_with("set:") => {
             logs::info(format!("drive: the game knows its car now ({car})"));
             *u = None;
@@ -2190,8 +2250,6 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         _ => return Ok(json!({"ok": false, "error": menu_not_ready_error("Start")})),
     }
     boot_took("menu ready");
-    let car = s_or(get(pick, "car"));
-    let model = car_model(&car);
     if !game_running() {
         return Ok(json!({"ok": false, "error": "the game closed before Start"}));
     }
@@ -2200,15 +2258,8 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         return Ok(json!({"ok": true, "started": "already"}));
     }
     gameui::focus_game();
-    let have = gameui::current_car_name();
-    if !model.is_empty() && have != model {
-        set(json!({"phase": "selecting_car", "hint": format!("setting {model}")}));
-        match gameui::select_car(&model, &car, "", "") {
-            Ok(chosen) => logs::info(format!("drive set car: {}", py_repr(&chosen))),
-            Err(e) => return Ok(json!({"ok": false, "error": format!("could not set car: {e}")})),
-        }
-    } else if !model.is_empty() {
-        logs::info(format!("drive car already {have}"));
+    if let Err(e) = choose_car(&s_or(get(pick, "car")))? {
+        return Ok(json!({"ok": false, "error": e}));
     }
     set(json!({"phase": "setting_conditions", "hint": "setting weather, time and mode"}));
     // (a new start reads grip, time multiplier and a timed race from the save;
@@ -2982,6 +3033,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_car_that_was_set_is_taken() {
+        let is = |s: &str| car_taken(Ok(s.into()));
+        assert!(is("set:ks_ford_gt40/preset_gt40_mech_1/- now:ks_ford_gt40").is_ok());
+        for s in ["no-VEHICLES", "not-found:343:ks_abarth_695_biposto", "set-fail:x", ""] {
+            assert!(is(s).is_err(), "{s}");
+        }
+        assert!(car_taken(Err("the page is gone".into())).is_err());
+    }
+
+    #[test]
     fn a_track_is_not_mixed_with_the_last_one() {
         let of = |v: Value| if let Value::Object(m) = v { m } else { Map::new() };
         let prev = of(json!({"track_index": 10320, "custom_track": "Barcelona - GP"}));
@@ -3016,6 +3077,25 @@ mod tests {
         assert!(is(&[to("cruise")]) && is(&[garage.concat(), to("cruise")]));
         // back in the garage from one that never finished
         assert!(!is(&[to("cruise"), to("paintshop")]));
+    }
+
+    #[test]
+    fn the_garage_is_settled_once_its_own_page_reports() {
+        let ev = |s: &str| format!("[2026-12-28 21:39:26.131] [ui] [info] [UIGameModeEvent]: 'command: {s}'\n");
+        let garage = ev("\"goto_loadingpage\" parameters: \"paintshop\"");
+        let origin = ev("\"goto_origin\" parameters: \"menu.html\" parameters: \"main/main\"");
+        let page = "[2026-12-28 21:39:27.500] [gameface] [info] Arming UIGameModeEvent \n";
+        let is = |l: &[&str]| garage_settled(l.concat().as_bytes());
+        assert!(is(&[]));
+        assert!(!is(&[&garage]));
+        // the page we opened ourselves, before the game's own
+        assert!(!is(&[&garage, page]));
+        assert!(!is(&[&garage, page, &origin]));
+        assert!(is(&[&garage, page, &origin, page]));
+        // a start of the game ends with "goto", a session leaves nothing to wait for
+        assert!(is(&[&garage, &ev("\"goto\" parameters: \"menu.html\" parameters: \"main/main\" override: true"), page]));
+        assert!(is(&[&garage, &ev("\"goto_loadingpage\" parameters: \"race\"")]));
+        assert!(!is(&[&garage, &origin, page, &garage]));
     }
 
     #[test]

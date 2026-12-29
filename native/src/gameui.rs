@@ -441,15 +441,18 @@ pub fn press_start() -> Result<Value, String> {
     run(js::START, &menu_page(), 8.0, 2, true)
 }
 
-pub fn current_car_name() -> String {
-    run("(window.CurrentCar && CurrentCar.model && (CurrentCar.model.name||'')) || ''", &menu_page(), 2.0, 1, false)
-        .ok().and_then(|r| ok_str(&r)).unwrap_or_default()
+/// The game's current car: its model and its trim ("" = not told).
+pub fn current_car() -> (String, String) {
+    let r = run("(function(){var m = window.CurrentCar && CurrentCar.model; return m ? (m.name||'') + '|' + ((m.configuration && m.configuration.name)||'') : ''})()", &menu_page(), 2.0, 1, false)
+        .ok().and_then(|r| ok_str(&r)).unwrap_or_default();
+    let (model, trim) = r.split_once('|').unwrap_or((&r, ""));
+    (model.into(), trim.into())
 }
 
-/// Make this the current car: model + mechanical trim + visual preset.
-pub fn select_car(model: &str, preset: &str, mech: &str, visual: &str) -> Result<Value, String> {
-    let visual = if visual.is_empty() { preset } else { visual };
-    let want = json!({"model": model, "preset": preset, "mech": mech, "visual": visual});
+/// Make this the current car: its model and its trim (the name of its
+/// mechanical preset).
+pub fn select_car(model: &str, trim: &str) -> Result<Value, String> {
+    let want = json!({"model": model, "mech": trim});
     run(&format!("({})({})", js::SELECT, want), &menu_page(), 30.0, 2, false)
 }
 
