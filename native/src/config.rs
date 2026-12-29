@@ -44,6 +44,7 @@ pub fn defaults() -> Map<String, Value> {
         "skip_menu": false,
         "keep_game": true,
         "direct_start": true,
+        "optiscaler": false,
         "live_cars": false,
         "upnp": true,
         "default_tcp_port": 9700,
@@ -185,6 +186,21 @@ fn write(p: &std::path::Path, cfg: &Map<String, Value>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optiscaler_is_opt_in_and_preserves_direct_start() {
+        let dir = crate::safefs::test_dir().join(format!("optiscaler_{}", std::process::id()));
+        let p = dir.join("config.json");
+        save_at(&p, &json!({"direct_start": true})).unwrap();
+        assert_eq!(load_at(&p)["optiscaler"], false);
+        save_at(&p, &json!({"optiscaler": true})).unwrap();
+        assert_eq!(load_at(&p)["optiscaler"], true);
+        save_at(&p, &json!({"optiscaler": false})).unwrap();
+        assert_eq!(load_at(&p)["direct_start"], true);
+        assert_eq!(load_at(&p)["optiscaler"], false);
+        std::fs::remove_file(p).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     /// ACECM_TEST_OLD_DATA=<a COPY of the ACECM folder of an earlier version>,
     /// with ACECM_ROOT the same and ACECM_DATA its data folder: what it holds

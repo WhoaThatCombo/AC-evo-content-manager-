@@ -149,17 +149,26 @@ async function settingsPage() {
     lbtn.disabled = true;
     lnote.textContent = 'launching…';
     try {
+      opti.disabled = true;
       const r = await apiLong('game/launch', {}, 120000);
       lnote.textContent = r && r.ok
         ? 'launched' + (r.via ? ' (' + r.via + ')' : '')
         : ((r && r.error) || 'could not launch');
       if (!r || !r.ok) toast((r && r.error) || 'Could not launch', true);
     } finally {
-      lbtn.disabled = false;
+      opti.disabled = lbtn.disabled = false;
     }
   };
   lrow.append(lbtn, lnote);
-  lc.append(lrow);
+  const optiLabel = el('label', 'ctl');
+  const opti = el('input');
+  opti.type = 'checkbox';
+  opti.id = 'use-optiscaler';
+  opti.checked = cfg.optiscaler === true;
+  optiLabel.append(opti, document.createTextNode(' I use OptiScaler'));
+  const optiHint = el('div', 'tiny dim', 'Start EVO through Steam and skip the intro. Drive uses the game menu to start the session. This setting leaves your OptiScaler files unchanged.');
+  optiHint.style.marginBottom = '10px';
+  lc.append(optiLabel, optiHint, lrow);
   p.append(lc);
 
   // (The "More" card that linked Game settings, Backend and Logs is gone:
@@ -254,6 +263,18 @@ async function settingsPage() {
   dhint.style.margin = '2px 0 10px';
   dlab.append(dbox, document.createTextNode(' Straight onto the track when it is known'));
   boot.append(dlab, dhint);
+  dbox.disabled = opti.checked;
+  opti.onchange = async () => {
+    const on = opti.checked;
+    opti.disabled = lbtn.disabled = dbox.disabled = true;
+    const r = await api('config', { optiscaler: on });
+    if (!r || r.error || r.optiscaler !== on) {
+      opti.checked = !on;
+      toast((r && r.error) || 'Could not save the OptiScaler setting.', true);
+    }
+    dbox.disabled = opti.checked;
+    opti.disabled = lbtn.disabled = false;
+  };
 
   // ---- in-game HUD -------------------------------------------------------
   const hud = el('div', 'card');

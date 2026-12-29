@@ -50,6 +50,8 @@ If you already have 1.0.21, its setup notes are in the
 5. **Convert**: pick an Assetto Corsa car or track from the grid and press Convert. It is checked and put in the game, ready to drive.
 6. **Track editor**: New map, draw a road, Test. Build puts it in the game.
 
+If EVO closes during startup with OptiScaler installed, try **Settings → Launch the game → I use OptiScaler**. On the next launch, ACECM asks Steam to start EVO with `-no_intro`. Drive uses the game menu to start your session, so the shortcut straight to the track is unavailable. When ACECM runs as administrator it uses the standard Steam link, which may still show the intro. Clearing the checkbox restores the usual launch behaviour. The checkbox leaves OptiScaler and its settings untouched.
+
 ## Features
 
 ### Drive

@@ -193,9 +193,22 @@ fn stayed(child: &mut std::process::Child, limit: Duration) -> bool {
     procs::game_running()
 }
 
+// Keep Steam in charge of starting EVO. The intro can be skipped without
+// passing the direct session, flag file or backend arguments to the game.
+fn optiscaler(cfg: &Map<String, Value>) -> bool {
+    cfg.get("optiscaler").and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn steam_request(root: &Path, appid: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(root.join("steam.exe"));
+    cmd.current_dir(root).args(["-applaunch", appid, "-no_intro"]);
+    cmd
+}
+
 /// Will the next start be our own (not handed to Steam)?
 pub fn goes_direct() -> bool {
-    !is_elevated() && !refusal_holds(config::load().get("direct_launch_refused"), &exe_stamp(&backend::game_exe()), now_secs())
+    let cfg = config::load();
+    !optiscaler(&cfg) && !is_elevated() && !refusal_holds(cfg.get("direct_launch_refused"), &exe_stamp(&backend::game_exe()), now_secs())
 }
 
 /// Start the client, rewriting the exe first so Steam cannot skip us.
@@ -279,8 +292,8 @@ pub fn launch_game(extra_args: &[String]) -> Value {
         }
     }
     let cwd = Path::new(&exe).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let flagfile = paths::data().join("evo.flags");
-    {
+    if !optiscaler(&cfg) {
+        let flagfile = paths::data().join("evo.flags");
         let mut lines = vec![format!("--backend={url}")];
         let has = |env: &Vec<(String, String)>, k: &str| env.iter().any(|(ek, ev)| ek == k && !ev.is_empty());
         if has(&env, "FLAGS_ai_player_car") {
@@ -323,7 +336,26 @@ pub fn launch_game(extra_args: &[String]) -> Value {
     let mut cmd: Vec<String> = Vec::new();
     let mut argv_full = vec![format!("-backend={url}"), format!("--backend={url}")];
     argv_full.extend(extra.iter().cloned());
-    if refusal_holds(cfg.get("direct_launch_refused"), &exe_stamp(&exe), now_secs()) {
+    if optiscaler(&cfg) {
+        if !appid.bytes().all(|c| c.is_ascii_digit()) {
+            return json!({"ok": false, "error": "Invalid Steam App ID"});
+        }
+        tried_direct = json!("skipped (OptiScaler)");
+        env.clear();
+        if !is_elevated() {
+            let root = detect::steam_root();
+            if root.is_empty() {
+                return json!({"ok": false, "error": "Steam folder not found"});
+            }
+            let mut request = steam_request(Path::new(&root), &appid);
+            if let Err(e) = request.spawn() {
+                return json!({"ok": false, "error": format!("Steam launch failed: {e}")});
+            }
+            via = "steam".into();
+            cmd = std::iter::once(request.get_program()).chain(request.get_args())
+                .map(|s| s.to_string_lossy().into_owned()).collect();
+        }
+    } else if refusal_holds(cfg.get("direct_launch_refused"), &exe_stamp(&exe), now_secs()) {
         tried_direct = json!("skipped (refused before)");
     } else if want_flags && !is_elevated() {
         setenv(&mut env, "SteamAppId", &appid);
@@ -359,6 +391,9 @@ pub fn launch_game(extra_args: &[String]) -> Value {
         let (v, c) = start_via_steam(&appid);
         via = v;
         cmd = c;
+    }
+    if via.is_empty() && optiscaler(&cfg) {
+        return json!({"ok": false, "error": "Steam launch failed"});
     }
     if via.is_empty() {
         setenv(&mut env, "SteamAppId", &appid);
@@ -412,6 +447,19 @@ fn refusal_holds(v: Option<&Value>, stamp: &str, now: u64) -> bool {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn optiscaler_uses_steam_and_skips_the_intro() {
+        let mut cfg = config::defaults();
+        assert!(!optiscaler(&cfg));
+        cfg.insert("optiscaler".into(), json!(true));
+        assert!(optiscaler(&cfg));
+        let root = Path::new("Steam Folder");
+        let cmd = steam_request(root, "123");
+        assert_eq!(cmd.get_program(), root.join("steam.exe").as_os_str());
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-applaunch", "123", "-no_intro"]);
+        assert_eq!(cmd.get_envs().count(), 0);
+    }
 
     #[test]
     fn a_refusal_lapses() {
