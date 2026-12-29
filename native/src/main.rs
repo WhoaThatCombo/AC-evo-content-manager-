@@ -277,6 +277,8 @@ fn main() {
             let _ = acecm::backend::stop();
             // our evoview server, its share entry and router ports go with us
             let _ = acecm::evonethost::stop();
+            // (nor do we hang up on a game that is about to answer)
+            acecm::gameui::settle(std::time::Duration::from_secs(3));
             std::process::exit(0);
         });
         acecm::api::set_show(|| false);
@@ -339,6 +341,8 @@ fn main() {
             let _ = acecm::backend::stop();
             // our evoview server, its share entry and router ports go with us
             let _ = acecm::evonethost::stop();
+            // (nor do we hang up on a game that is about to answer)
+            acecm::gameui::settle(std::time::Duration::from_secs(3));
             let _ = handle.get_webview_window("main");
         }
     });
