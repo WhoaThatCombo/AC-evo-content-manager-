@@ -122,6 +122,38 @@ pub fn tools_dir() -> PathBuf {
 mod tests {
     use super::*;
 
+    // Exercise the actual compressed resources shipped in the executable.
+    #[test]
+    fn ui_language_catalogues_match() {
+        fn slots(s: &str) -> Vec<&str> {
+            let mut found: Vec<_> = s.split('{').skip(1)
+                .filter_map(|part| part.split_once('}').map(|(digits, _)| digits))
+                .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .collect();
+            found.sort_unstable();
+            found
+        }
+
+        let mut reference = None;
+        for &(path, packed, size) in FILES.iter().filter(|f| f.0.starts_with("web/locales/")) {
+            let lang = path.trim_start_matches("web/locales/").trim_end_matches(".js");
+            let script = String::from_utf8(inflate(packed, size)).unwrap();
+            let prefix = format!("uiCatalogs['{lang}'] = ");
+            let data = script.trim().strip_prefix(&prefix).unwrap().strip_suffix(';').unwrap();
+            let strings: std::collections::BTreeMap<String, String> = serde_json::from_str(data).unwrap();
+            let keys: Vec<_> = strings.keys().cloned().collect();
+            assert!(!keys.is_empty());
+            assert_eq!(&keys, reference.get_or_insert_with(|| keys.clone()), "{lang}");
+            for (source, text) in strings {
+                assert!(!text.trim().is_empty(), "{lang}: {source}");
+                assert_eq!(slots(&source), slots(&text), "{lang}: {source}");
+                assert_eq!(source.matches('\n').count(), text.matches('\n').count(), "{lang}: {source}");
+                assert_eq!(source.matches("<br>").count(), text.matches("<br>").count(), "{lang}: {source}");
+            }
+        }
+        assert!(reference.is_some());
+    }
+
     /// ACECM_TEST_BUNDLE=<a COPY of the data folder of an earlier version>,
     /// with ACECM_DATA the same and ACECM_BUNDLE=1.
     #[test]

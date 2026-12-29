@@ -24,16 +24,16 @@ function liveryPicker(carId, label) {
       if (d && d.error) box.append(el('span', 'tiny dim', esc(d.error)));
       return;
     }
-    box.append(el('span', 'tiny dim', 'Livery'));
+    box.append(el('span', 'tiny dim', uiText('Livery')));
     list.forEach((l, i) => {
       const c = el('a', 'chip', esc(l.name || l.stem));
-      c.title = l.stem + (l.number ? '  ·  #' + l.number : '') + (i === 0 ? '  ·  default' : '');
+      c.title = l.stem + (l.number ? '  ·  #' + l.number : '') + (i === 0 ? '  ·  ' + uiText('default') : '');
       c.onclick = async () => {
         box.querySelectorAll('.chip').forEach(x => x.classList.remove('on'));
         c.classList.add('on');
         const r = await api('viewer/open', { id: carId, livery: l.stem });
         toast(r && r.ok ? (label || carId) + ' · ' + (l.name || l.stem)
-                        : ((r && r.error) || 'could not open the viewer'), !(r && r.ok));
+                        : ((r && r.error) || uiText('could not open the viewer')), !(r && r.ok));
       };
       box.append(c);
     });
@@ -54,34 +54,34 @@ async function modStrip(p) {
   const names = [...new Set([...(srv.mods || []), ...(cli.mods || [])]
     .map(m => m.name))].sort();
   const c = el('div', 'card');
-  c.innerHTML = `<h2>Car mods &middot; ${names.length}</h2>`;
+  c.innerHTML = `<h2>${uiText('Car mods · {0}', names.length)}</h2>`;
   const add = el('div', 'row wrap');
   const path = el('input');
-  path.placeholder = 'Folder or .zip holding <mod>.kspkg + <mod>.json…';
+  path.placeholder = uiText('Folder or .zip holding <mod>.kspkg + <mod>.json…');
   path.style.minWidth = '340px';
-  const go = el('button', 'sm primary', 'Install');
+  const go = el('button', 'sm primary', uiText('Install'));
   go.onclick = async () => {
-    if (!path.value.trim()) { toast('Give a path first', true); return; }
-    toast('Installing…');
+    if (!path.value.trim()) { toast(uiText('Give a path first'), true); return; }
+    toast(uiText('Installing…'));
     const body = { path: path.value.trim() };
     let r = await apiLong('mods/install', body);
     // already installed: ask, then install over it (as a dropped file does)
     if (r && r.need_confirm) {
-      if (!await overwritePrompt(r)) { toast('Install cancelled'); return; }
+      if (!await overwritePrompt(r)) { toast(uiText('Install cancelled')); return; }
       r = await apiLong('mods/install', { ...body, overwrite: true });
     }
     const ok = r && r.ok !== false && !r.error;
-    toast(ok ? 'Installed — check both sides below' : (r.error || 'Install failed'), !ok);
+    toast(ok ? uiText('Installed — check both sides below') : (r.error || uiText('Install failed')), !ok);
     carsPage();
   };
   add.append(path, go);
   c.append(add);
 
   if (!names.length) {
-    c.append(el('div', 'empty', 'No car mods installed'));
+    c.append(el('div', 'empty', uiText('No car mods installed')));
   } else {
     const t = el('table');
-    t.innerHTML = '<thead><tr><th>Mod</th><th>Client</th><th>Server</th>'
+    t.innerHTML = '<thead><tr><th>' + uiText('Mod') + '</th><th>' + uiText('Client') + '</th><th>' + uiText('Server') + '</th>'
       + '<th></th></tr></thead>';
     const tb = el('tbody');
     const has = (list, n) => (list || []).some(m => m.name === n);
@@ -90,15 +90,15 @@ async function modStrip(p) {
       const onC = has(cli.mods, n), onS = has(srv.mods, n);
       tr.innerHTML = `<td>${esc(n)}</td>`
         + `<td><span class="pill ${onC ? 'on' : 'off'}"><i class="dot"></i>`
-        + `${onC ? 'yes' : 'no'}</span></td>`
+        + `${onC ? uiText('yes') : uiText('no')}</span></td>`
         + `<td><span class="pill ${onS ? 'on' : 'off'}"><i class="dot"></i>`
-        + `${onS ? 'yes' : 'no'}</span></td>`;
+        + `${onS ? uiText('yes') : uiText('no')}</span></td>`;
       const td = el('td');
-      const rm = el('button', 'sm danger', 'Remove');
+      const rm = el('button', 'sm danger', uiText('Remove'));
       rm.onclick = async () => {
-        if (!await ask(`Remove "${n}" from both sides?`)) return;
+        if (!await ask(uiText('Remove "{0}" from both sides?', n))) return;
         const r = await api('mods/remove', { name: n });
-        toast(r && r.error ? r.error : 'Removed', !!(r && r.error));
+        toast(r && r.error ? r.error : uiText('Removed'), !!(r && r.error));
         carsPage();
       };
       td.append(rm);
@@ -144,15 +144,15 @@ async function buildMissingCarThumbs(models) {
   const missing = models.filter(m => m.model && !have.has(m.model));
   if (!missing.length || st.state === 'running') return;
   carThumbBuild = true;
-  toast(`Rendering ${missing.length} missing car picture`
-        + (missing.length === 1 ? '' : 's') + ' in the background…');
+  toast(missing.length === 1 ? uiText('Rendering {0} missing car picture in the background…', missing.length)
+    : uiText('Rendering {0} missing car pictures in the background…', missing.length));
   const r = await api('thumbs/build', {});
   if (!r || r.error) { carThumbBuild = false; return; }
   liveWatch(s => s.thumbs, j => j.state === 'running', j => {
     // repaint so the new pictures actually appear, but only if the user is
     // still looking at this page
     if (j.made) {
-      toast(`${j.made} car picture${j.made === 1 ? '' : 's'} rendered`);
+      toast(j.made === 1 ? uiText('{0} car picture rendered', j.made) : uiText('{0} car pictures rendered', j.made));
       if (_page === 'cars') carsPage();
     }
   });
@@ -202,12 +202,13 @@ async function carsPage() {
   // ---- filters ----------------------------------------------------------
   const bar = el('div', 'filterbar');
   const search = el('input');
-  search.placeholder = 'Filter cars…';
+  search.placeholder = uiText('Filter cars…');
   search.value = carFilter;
   search.oninput = () => { carFilter = search.value.toLowerCase(); drawList(); };
   const chips = el('div', 'chips');
-  [['all', 'All'], ['kunos', 'Kunos'], ['mods', 'Mods']].forEach(([k, lbl]) => {
+  [['all', uiText('All')], ['kunos', uiText('Kunos')], ['mods', uiText('Mods')]].forEach(([k, lbl]) => {
     const a = el('a', 'chip' + (carScope === k ? ' on' : ''), lbl);
+    a.dataset.scope = k;
     a.onclick = () => { carScope = k; drawList(); };
     chips.append(a);
   });
@@ -230,18 +231,17 @@ async function carsPage() {
   function drawList() {
     list.innerHTML = '';
     const rows = all.filter(match);
-    count.textContent = rows.length + ' of ' + all.length + ' cars'
-      + ' · ' + cat.kunos + ' Kunos · ' + cat.mods + ' modded';
-    if (!rows.length) { list.append(el('div', 'empty', 'No matches')); return; }
+    count.textContent = uiText('{0} of {1} cars · {2} Kunos · {3} modded', rows.length, all.length, cat.kunos, cat.mods);
+    if (!rows.length) { list.append(el('div', 'empty', uiText('No matches'))); return; }
     let brand = null;
     rows.forEach(m => {
       if (m.brand !== brand) {
         brand = m.brand;
-        list.append(el('div', 'rowhead', esc(brand || 'Other')));
+        list.append(el('div', 'rowhead', esc(brand || uiText('Other'))));
       }
       const r = el('a', 'rowitem' + (carSel === m.model ? ' on' : ''));
       r.innerHTML = '<span class="name">' + esc(m.label) + '</span>'
-        + (m.mod ? '<span class="tag">mod</span>' : '')
+        + (m.mod ? '<span class="tag">' + uiText('mod') + '</span>' : '')
         + (m.presets.length > 1
             ? '<span class="tag dim">' + m.presets.length + '</span>' : '');
       r.onclick = () => { carSel = m.model; drawList(); drawDetail(); };
@@ -249,8 +249,7 @@ async function carsPage() {
     });
     // keep the chip row honest after a scope change
     [...chips.children].forEach(c =>
-      c.classList.toggle('on', c.textContent.toLowerCase() ===
-        (carScope === 'all' ? 'all' : carScope === 'kunos' ? 'kunos' : 'mods')));
+      c.classList.toggle('on', c.dataset.scope === carScope));
   }
 
   // ---- detail -----------------------------------------------------------
@@ -266,7 +265,7 @@ async function carsPage() {
         drawDetail();
         return;
       }
-      rightCol.append(el('div', 'empty', 'Pick a car on the left'));
+      rightCol.append(el('div', 'empty', uiText('Pick a car on the left')));
       return;
     }
     const head = el('div', 'dhead');
@@ -291,29 +290,29 @@ async function carsPage() {
     img.onerror = () => {
       shot.innerHTML = '';
       shot.append(el('div', 'empty', renderable.has(m.model)
-        ? 'Render not built yet' : 'No 3D model available for this car'));
+        ? uiText('Render not built yet') : uiText('No 3D model available for this car')));
     };
     shot.append(img);
     rightCol.append(shot);
 
     const acts = el('div', 'row wrap');
-    const view = el('button', 'sm primary', 'View in 3D');
+    const view = el('button', 'sm primary', uiText('View in 3D'));
     view.disabled = !renderable.has(m.model);
-    if (view.disabled) view.title = 'The viewer has no folder for this car';
+    if (view.disabled) view.title = uiText('The viewer has no folder for this car');
     view.onclick = async () => {
       view.disabled = true;
       const r = await api('viewer/open', { id: m.model });
       view.disabled = false;
-      toast(r && r.ok ? 'Opening ' + m.label + ' in the viewer'
-                      : ((r && r.error) || 'could not open the viewer'),
+      toast(r && r.ok ? uiText('Opening {0} in the viewer', m.label)
+                      : ((r && r.error) || uiText('could not open the viewer')),
             !(r && r.ok));
     };
-    const shoot = el('button', 'sm', 'Re-render photo');
-    shoot.title = 'Draw this car again with evoview, replacing the cached image';
+    const shoot = el('button', 'sm', uiText('Re-render photo'));
+    shoot.title = uiText('Draw this car again with evoview, replacing the cached image');
     shoot.onclick = async () => {
       shoot.disabled = true;
       const was = shoot.textContent;
-      shoot.textContent = 'rendering…';
+      shoot.textContent = uiText('rendering…');
       // the browser will not re-fetch an identical URL, hence the timestamp
       await new Promise(done => {
         const probe = new Image();
@@ -323,7 +322,7 @@ async function carsPage() {
       img.src = shotUrl(true);
       shoot.disabled = false;
       shoot.textContent = was;
-      toast('Re-rendered ' + m.label);
+      toast(uiText('Re-rendered {0}', m.label));
     };
     acts.append(view, shoot);
     rightCol.append(acts);
@@ -331,9 +330,9 @@ async function carsPage() {
 
     // ---- allowed on a server -------------------------------------------
     const pol = el('div', 'card');
-    pol.innerHTML = '<h2>Allowed on a server</h2>';
+    pol.innerHTML = '<h2>' + uiText('Allowed on a server') + '</h2>';
     const psel = el('select');
-    const none = el('option', null, 'Pick a server profile…');
+    const none = el('option', null, uiText('Pick a server profile…'));
     none.value = '';
     psel.append(none);
     profs.forEach(x => {
@@ -354,13 +353,13 @@ async function carsPage() {
       state.style.margin = '8px 0';
       const extra = (prof.cars || []).length;
       state.textContent = prof.allow_kunos
-        ? (extra ? 'All Kunos cars are allowed, plus ' + extra + ' extra'
-                 : 'All Kunos cars are allowed')
-        : (extra ? extra + ' car(s) allowed explicitly'
-                 : 'No cars allowed explicitly yet');
+        ? (extra ? uiText('All Kunos cars are allowed, plus {0} extra', extra)
+                 : uiText('All Kunos cars are allowed'))
+        : (extra ? uiText('{0} car(s) allowed explicitly', extra)
+                 : uiText('No cars allowed explicitly yet'));
       pol.append(state);
       const t = el('button', 'sm ' + (on ? 'danger' : 'primary'),
-                   on ? 'Remove from this server' : 'Allow on this server');
+                   on ? uiText('Remove from this server') : uiText('Allow on this server'));
       t.onclick = async () => {
         const set = new Set(prof.cars || []);
         // every preset of the model moves together - a half-allowed car looks
@@ -369,7 +368,7 @@ async function carsPage() {
         prof.cars = [...set];
         const r = await api('profiles/save', prof);
         if (r && r.error) { toast(r.error, true); return; }
-        toast(on ? 'Removed ' + m.label : 'Allowed ' + m.label);
+        toast(on ? uiText('Removed {0}', m.label) : uiText('Allowed {0}', m.label));
         drawDetail();
       };
       pol.append(t);
@@ -378,7 +377,7 @@ async function carsPage() {
 
     if (m.presets.length) {
       const pc = el('div', 'card');
-      pc.innerHTML = '<h2>Presets &middot; ' + m.presets.length + '</h2>';
+      pc.innerHTML = '<h2>' + uiText('Presets · {0}', m.presets.length) + '</h2>';
       const rows = el('div', 'rows');
       m.presets.forEach(x => {
         const r = el('div', 'rowitem');

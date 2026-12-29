@@ -330,8 +330,8 @@ function go(name) {
   if (name !== 'servers') stopAllLogFollows();
   _wanted = PAGES[name] ? name : 'home';
   const [title, sub, fn] = PAGES[name] || PAGES.home;
-  $('#ttl').textContent = title;
-  $('#sub').textContent = sub;
+  $('#ttl').textContent = uiText(title);
+  $('#sub').textContent = uiText(sub);
   paintNav(name);
   // ⚠ Only blank when the page is actually changing. Blanking on a refresh is
   // what makes the content flick away and come back.
@@ -343,7 +343,7 @@ function go(name) {
     // lands in a detached node nobody can see.
     const old = $('#page');
     const fresh = old.cloneNode(false);
-    fresh.innerHTML = '<div class="empty">Loading…</div>';
+    fresh.innerHTML = '<div class="empty">' + esc(uiText('Loading…')) + '</div>';
     old.replaceWith(fresh);
   }
   fn().then(() => {
@@ -361,7 +361,7 @@ function buildSections() {
   main.innerHTML = ''; side.innerHTML = '';
   const add = (box, sec) => {
     const a = el('a', null, (SECTION_ICON[sec.id] || '') + '<span>'
-      + esc(sec.label) + '</span>');
+      + esc(uiText(sec.label)) + '</span>');
     a.dataset.section = sec.id;
     a.onclick = () => go(_lastInSection[sec.id] || sec.pages[0][0]);
     box.append(a);
@@ -379,7 +379,7 @@ function paintNav(page) {
   sub.innerHTML = '';
   sub.hidden = sec.pages.length < 2;
   for (const [n, label] of sec.pages) {
-    const a = el('a', n === page ? 'on' : null, esc(label));
+    const a = el('a', n === page ? 'on' : null, esc(uiText(label)));
     a.onclick = () => go(n);
     sub.append(a);
   }
@@ -445,7 +445,7 @@ function paintThemeMenu() {
   THEMES.forEach(([name, swatch]) => {
     const b = el('button', name === cur ? 'on' : null);
     b.style.background = swatch;
-    b.title = name;
+    b.title = uiText(name);
     b.onclick = (e) => {
       e.stopPropagation();
       setTheme(name);

@@ -35,16 +35,14 @@ async function serversPage() {
     if (be && be.client_patched && !be.listening) {
       const warn = el('div', 'card');
       warn.style.borderColor = '#b4632a';
-      warn.innerHTML = '<h2>Lobby backend is stopped</h2>'
-        + '<div class="tiny">The game is pointed at this app for its server '
-        + 'list, so until the backend is running <b>the in-game Multiplayer '
-        + 'list will be empty</b> - your own servers and every public one. '
-        + 'That is not a problem with the game.</div>';
-      const go = el('button', 'primary', 'Start backend');
+      warn.innerHTML = '<h2>' + uiText('Lobby backend is stopped') + '</h2>'
+        + '<div class="tiny">' + uiText('The game is pointed at this app for its server list, so until the backend is running') + ' <b>'
+        + uiText('the in-game Multiplayer list will be empty') + '</b> ' + uiText('- your own servers and every public one. That is not a problem with the game.') + '</div>';
+      const go = el('button', 'primary', uiText('Start backend'));
       go.onclick = async () => {
         go.disabled = true;
         const r = await api('backend/start', { mode: 'proxy' });
-        toast(r && r.ok ? 'Backend started' : ((r && r.error) || 'Failed'),
+        toast(r && r.ok ? uiText('Backend started') : ((r && r.error) || uiText('Failed')),
               !(r && r.ok));
         serversPage();
       };
@@ -54,8 +52,7 @@ async function serversPage() {
       /* quiet confirmation - the failure above is invisible otherwise, so
          its absence should be visible too */
       const okline = el('div', 'tiny dim',
-        'Lobby backend running on port ' + (be.port || 448)
-        + ' - the in-game server list is being served.');
+        uiText('Lobby backend running on port {0} - the in-game server list is being served.', be.port || 448));
       okline.style.margin = '0 0 8px 2px';
       p.append(okline);
     }
@@ -67,9 +64,9 @@ async function serversPage() {
   // because that is exactly what it is not scoped to.
   const pc = el('div', 'card pen-card');
   const pens = await api('penalties');
-  pc.innerHTML = '<h2>Penalties</h2>';
+  pc.innerHTML = '<h2>' + uiText('Penalties') + '</h2>';
   const pdim = el('div', 'tiny dim',
-    'A game update turns them on again.');
+    uiText('A game update turns them on again.'));
   const prow = el('div', 'row');
   // ⚠ server only. The client/single-player switch moved to Drive > Assists,
   // where it reads as the personal setting it is.
@@ -78,18 +75,18 @@ async function serversPage() {
     if (!info) continue;
     const isOff = info.state === 'off';
     const isOn = info.state === 'on';
-    const stateText = isOff ? 'Off' : isOn ? 'On' : info.state;
+    const stateText = isOff ? uiText('Off') : isOn ? uiText('On') : info.state;
     const box = el('div', 'grow');
-    box.innerHTML = `<div>Dedicated server: <b>${esc(stateText)}</b>
-      <span class="dim">- applies to everyone who joins</span></div>`;
+    box.innerHTML = `<div>${uiText('Dedicated server:')} <b>${esc(stateText)}</b>
+      <span class="dim">${uiText('- applies to everyone who joins')}</span></div>`;
     box.title = info.path;
     prow.append(box);
     if (isOff || isOn) {
-      const btn = el('button', 'sm', isOff ? 'Turn on' : 'Turn off');
+      const btn = el('button', 'sm', isOff ? uiText('Turn on') : uiText('Turn off'));
       btn.onclick = async () => {
         const r = await api('penalties/set', { side, off: isOn });
-        toast(r.ok ? `Penalties now ${r.state || ''} (${side})`
-                   : (r.error || 'Failed'), !r.ok);
+        toast(r.ok ? uiText('Penalties now {0} ({1})', r.state || '', side)
+                   : (r.error || uiText('Failed')), !r.ok);
         serversPage();
       };
       prow.append(btn);
@@ -99,10 +96,10 @@ async function serversPage() {
   p.append(pc);
 
   const head = el('div', 'row list-head');
-  head.append(el('h2', 'grow', 'Your servers'));
-  const stopAll = el('button', '', 'Stop all');
-  stopAll.onclick = async () => { await api('server/stop', {}); toast('Stopped'); };
-  const add = el('button', 'primary', 'New server');
+  head.append(el('h2', 'grow', uiText('Your servers')));
+  const stopAll = el('button', '', uiText('Stop all'));
+  stopAll.onclick = async () => { await api('server/stop', {}); toast(uiText('Stopped')); };
+  const add = el('button', 'primary', uiText('New server'));
   add.onclick = () => { editing = { ...template }; serversPage(); };
   head.append(stopAll, add);
   p.append(el('div', 'card').appendChild(head).parentElement);
@@ -127,7 +124,7 @@ async function serversPage() {
 
   if (!profiles.length && !editing) {
     p.append(el('div', 'card').appendChild(
-      el('div', 'empty', 'No server profiles yet. Create one to get going.')).parentElement);
+      el('div', 'empty', uiText('No server profiles yet. Create one to get going.'))).parentElement);
   }
 
   for (const prof of profiles) {
@@ -138,23 +135,23 @@ async function serversPage() {
     // event the index happened to hold - "Watkins Glen" on a Miami server.
     // That is the same lie that made a profile look configured when it was not.
     const shown = (prof.game_mode || '').toUpperCase() === 'FREEROAM'
-      ? (prof.fr_map || 'Eifel') + ' (free roam)'
+      ? uiText('{0} (free roam)', prof.fr_map || 'Eifel')
       : prof.custom_track
-      ? prof.custom_track + ' (deployed)'
-      : (t ? t.label : 'track ' + prof.track_index);
+      ? uiText('{0} (deployed)', prof.custom_track)
+      : (t ? t.label : uiText('track {0}', prof.track_index));
     card.innerHTML = `<div class="row"><div class="grow">
         <b>${esc(prof.name)}</b>
         <div class="tiny dim meta">${[esc(shown),
           esc(enumLabel(prof.game_mode || 'PRACTICE')),
-          esc((prof.car_policy && prof.car_policy.label) || 'all cars'),
-          prof.max_players + ' slots',
-          prof.driver_password ? 'password' : '',
-          'port ' + prof.tcp_port].filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div></div>
-        <span class="pill off" data-st="${prof.id}"><i class="dot"></i>checking</span>
+          esc((prof.car_policy && prof.car_policy.label) || uiText('all cars')),
+          esc(uiText('{0} slots', prof.max_players)),
+          prof.driver_password ? uiText('password') : '',
+          esc(uiText('port {0}', prof.tcp_port))].filter(Boolean).map(x => `<span>${x}</span>`).join('')}</div></div>
+        <span class="pill off" data-st="${prof.id}"><i class="dot"></i>${uiText('checking')}</span>
       </div>`;
     const row = el('div', 'row wrap');
     row.style.marginTop = '10px';
-    const start = el('button', 'primary sm', 'Start');
+    const start = el('button', 'primary sm', uiText('Start'));
     start.dataset.start = prof.id;
     // ⚠ A dedicated server takes ~30 s to bind its ports. Without visible
     // feedback people click Start again, and a second server on the same port
@@ -164,20 +161,20 @@ async function serversPage() {
       start.disabled = true;
       const was = start.textContent;
       let left = 30;
-      start.textContent = `starting… ${left}s`;
+      start.textContent = uiText('starting… {0}s', left);
       const tick = setInterval(() => {
         left -= 1;
-        start.textContent = left > 0 ? `starting… ${left}s` : 'starting…';
+        start.textContent = left > 0 ? uiText('starting… {0}s', left) : uiText('starting…');
       }, 1000);
       const r = await api('server/start', { id: prof.id });
       if (!r.ok) {
         clearInterval(tick);
         start.disabled = false; start.textContent = was;
-        toast(r.error || 'Could not start', true);
+        toast(r.error || uiText('Could not start'), true);
         return;
       }
       // a start that could not apply this profile's damage % says so
-      toast(r.warning ? 'Starting — but ' + r.warning : 'Starting — this takes about 30 seconds', !!r.warning);
+      toast(r.warning ? uiText('Starting — but {0}', r.warning) : uiText('Starting — this takes about 30 seconds'), !!r.warning);
       // the live feed hands the button back the moment the server is up
       // (paintServerPills); this is only the backstop if it never comes up
       start._tick = tick;
@@ -191,17 +188,17 @@ async function serversPage() {
     // ⚠ Stops THIS server, by its own pid or its own HTTP port. "Stop all" is
     // still there, but it should be a choice rather than the only option -
     // with several servers up, stopping one meant ending everyone's session.
-    const stop = el('button', 'sm danger', 'Stop');
-    stop.title = 'Stop only this server';
+    const stop = el('button', 'sm danger', uiText('Stop'));
+    stop.title = uiText('Stop only this server');
     stop.onclick = async () => {
       stop.disabled = true;
       const r = await api('server/stop', { id: prof.id });
       stop.disabled = false;
-      toast(r.ok ? `Stopped ${prof.name}` : (r.error || 'Could not stop'),
+      toast(r.ok ? uiText('Stopped {0}', prof.name) : (r.error || uiText('Could not stop')),
             !r.ok);
     };
 
-    const edit = el('button', 'sm', 'Edit');
+    const edit = el('button', 'sm', uiText('Edit'));
     edit.onclick = () => { editing = { ...prof }; serversPage(); };
     /* ---- live log ---------------------------------------------------------
        This used to fetch once and paste the tail, so watching a server start
@@ -211,7 +208,7 @@ async function serversPage() {
 
        ⚠ The timer is owned by the <pre>: a poller left running against a
        detached node would keep polling for the rest of the session. */
-    const logs = el('button', 'sm', 'Logs');
+    const logs = el('button', 'sm', uiText('Logs'));
     const pre = el('pre', 'log');
     pre.style.display = 'none';
     let logAt = 0, logTimerId = null;
@@ -228,7 +225,7 @@ async function serversPage() {
       // makes a live log unusable.
       const follow = atBottom();
       if (r.reset) {
-        pre.textContent = (r.lines || []).join('\n') || r.error || '(empty)';
+        pre.textContent = (r.lines || []).join('\n') || r.error || uiText('(empty)');
       } else if ((r.lines || []).length) {
         pre.textContent += (pre.textContent ? '\n' : '') + r.lines.join('\n');
       }
@@ -259,19 +256,19 @@ async function serversPage() {
        of whatever the live view above has polled so far: opening this after
        a crash and getting only the tail from when you happened to click
        Logs would cut off exactly the part that explains it. */
-    const capture = el('button', 'sm', 'Copy log');
-    capture.title = 'Copy the full server log, to paste into a bug report';
+    const capture = el('button', 'sm', uiText('Copy log'));
+    capture.title = uiText('Copy the full server log, to paste into a bug report');
     capture.onclick = async () => {
       const was = capture.textContent;
       capture.disabled = true;
-      capture.textContent = 'Copying…';
+      capture.textContent = uiText('Copying…');
       try {
         const r = await api(`server/log?id=${prof.id}&since=0`);
         const text = (r && r.lines || []).join('\n')
-          || (r && r.error) || '(log is empty)';
+          || (r && r.error) || uiText('(log is empty)');
         try {
           await navigator.clipboard.writeText(text);
-          capture.textContent = 'Copied!';
+          capture.textContent = uiText('Copied!');
         } catch (e) {
           const blob = new Blob([text], { type: 'text/plain' });
           const a = document.createElement('a');
@@ -280,10 +277,10 @@ async function serversPage() {
                      + `-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.log`;
           a.click();
           setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-          capture.textContent = 'Downloaded';
+          capture.textContent = uiText('Downloaded');
         }
       } catch (e) {
-        toast('Could not read the log', true);
+        toast(uiText('Could not read the log'), true);
         capture.textContent = was;
       } finally {
         setTimeout(() => { capture.disabled = false; capture.textContent = was; }, 1800);
@@ -292,34 +289,33 @@ async function serversPage() {
     /* Send this server's content to an ACECM running ON the server box.
        ACECM already knows what the profile needs - the modded cars and the
        custom track - so this is one button rather than a file-by-file copy. */
-    const send = el('button', 'sm', 'Send content to server');
-    send.title = 'Upload the mods and track this server needs to a remote '
-               + 'ACECM (started with --headless)';
+    const send = el('button', 'sm', uiText('Send content to server'));
+    send.title = uiText('Upload the mods and track this server needs to a remote ACECM (started with --headless)');
     send.onclick = async () => {
       const p = await api('push/plan', { id: prof.id });
-      if (!p || !p.ok) { toast((p && p.error) || 'could not work out what to send', true); return; }
+      if (!p || !p.ok) { toast((p && p.error) || uiText('could not work out what to send'), true); return; }
       const items = [...(p.mods || []), ...(p.tracks || [])];
       if (!items.length) {
-        toast('Nothing modded about this server - there is nothing to send');
+        toast(uiText('Nothing modded about this server - there is nothing to send'));
         return;
       }
       if ((p.missing || []).length) {
-        toast('not installed here: ' + p.missing.join(', '), true);
+        toast(uiText('not installed here: {0}', p.missing.join(', ')), true);
       }
       const last = localStorage.getItem('acecm_push_base') || '';
-      const base = prompt('Address of the ACECM on the server box:', last
+      const base = prompt(uiText('Address of the ACECM on the server box:'), last
                           || 'http://100.x.y.z:8092');
       if (!base) return;
       localStorage.setItem('acecm_push_base', base.trim());
-      const tok = prompt("That server's admin token (blank if it is this PC):",
+      const tok = prompt(uiText("That server's admin token (blank if it is this PC):"),
                          localStorage.getItem('acecm_push_token') || '');
       if (tok === null) return;
       localStorage.setItem('acecm_push_token', tok.trim());
       const list = items.map(x => '• ' + x).join('\n');
-      if (!await ask('Send to ' + base + ':\n\n' + list)) return;
+      if (!await ask(uiText('Send to {0}:\n\n{1}', base, list))) return;
       const r = await api('push/send', { id: prof.id, base: base.trim(), token: tok.trim() });
-      if (!r || !r.ok) { toast((r && r.error) || 'could not start', true); return; }
-      toast('Sending ' + items.length + ' item(s) - watch the bar');
+      if (!r || !r.ok) { toast((r && r.error) || uiText('could not start'), true); return; }
+      toast(uiText('Sending {0} item(s) - watch the bar', items.length));
       progKick();
     };
     /* ---- shareable package -------------------------------------------
@@ -327,47 +323,45 @@ async function serversPage() {
        with this server's track and mod cars, to hand over however they like.
        It holds exactly what ACECM would have sent them over the network - no
        stock content, nothing from your other servers. */
-    const packBtn = el('button', 'sm', 'Export package');
-    packBtn.title = 'Save this server’s track and car mods as one zip to '
-      + 'share - the other person drags it onto their ACECM';
+    const packBtn = el('button', 'sm', uiText('Export package'));
+    packBtn.title = uiText('Save this server’s track and car mods as one zip to share - the other person drags it onto their ACECM');
     packBtn.onclick = async () => {
       const pv = await api('pack/preview?id=' + encodeURIComponent(prof.id));
-      if (!pv || !pv.ok) { toast((pv && pv.error) || 'could not read', true); return; }
+      if (!pv || !pv.ok) { toast((pv && pv.error) || uiText('could not read'), true); return; }
       if (!pv.files) {
-        toast('Nothing to package - this server is all stock content', true);
+        toast(uiText('Nothing to package - this server is all stock content'), true);
         return;
       }
       const mb = (pv.bytes / 1e6).toFixed(0);
       const what = [
-        pv.tracks.length ? pv.tracks.length + ' track' : '',
-        pv.mods.length ? pv.mods.length + ' car mod' + (pv.mods.length > 1 ? 's' : '') : '',
+        pv.tracks.length ? uiText('{0} track', pv.tracks.length) : '',
+        pv.mods.length ? (pv.mods.length > 1 ? uiText('{0} car mods', pv.mods.length) : uiText('{0} car mod', pv.mods.length)) : '',
       ].filter(Boolean).join(' + ');
       const NL = String.fromCharCode(10);
       const msg = [
-        'Package "' + prof.name + '"?', '',
+        uiText('Package "{0}"?', prof.name), '',
         what,
-        pv.files + ' files, about ' + mb + ' MB', '',
-        'Saved to your Downloads folder. This can take a few minutes and',
-        'the progress bar will show it.',
+        uiText('{0} files, about {1} MB', pv.files, mb), '',
+        uiText('Saved to your Downloads folder. This can take a few minutes and'),
+        uiText('the progress bar will show it.'),
       ].join(NL);
-      if (!await ask(msg, 'Build it')) return;
+      if (!await ask(msg, uiText('Build it'))) return;
       packBtn.disabled = true;
       progKick();
       const r = await apiLong('pack/build', { id: prof.id });
       packBtn.disabled = false;
-      if (!r || !r.ok) { toast((r && r.error) || 'could not build', true); return; }
-      toast('Saved ' + r.path.split(/[\/]/).pop()
-            + ' (' + (r.bytes / 1e6).toFixed(0) + ' MB)');
+      if (!r || !r.ok) { toast((r && r.error) || uiText('could not build'), true); return; }
+      toast(uiText('Saved {0} ({1} MB)', r.path.split(/[\/]/).pop(), (r.bytes / 1e6).toFixed(0)));
     };
-    const del = el('button', 'sm danger', 'Delete');
+    const del = el('button', 'sm danger', uiText('Delete'));
     del.onclick = async () => {
-      if (!await ask('Delete "' + prof.name + '"?')) return;
+      if (!await ask(uiText('Delete "{0}"?', prof.name))) return;
       await api('profiles/delete', { id: prof.id }); editing = null; serversPage();
     };
     const more = el('details');
     more.style.marginTop = '8px';
     more.append(el('summary', 'tiny dim',
-                   'Logs, share package, delete'));
+                   uiText('Logs, share package, delete')));
     const extra = el('div', 'row wrap');
     extra.style.marginTop = '8px';
     extra.append(logs, capture, packBtn, del);
@@ -394,8 +388,8 @@ function paintServerPills(list) {
     if (pill) {
       const cls = 'pill ' + (sv.running ? 'on' : 'off');
       const html = '<i class="dot"></i>' + (sv.running
-        ? 'running' + (sv.clients != null ? ' · ' + sv.clients + ' clients' : '')
-        : 'stopped');
+        ? uiText('running') + (sv.clients != null ? uiText(' · {0} clients', sv.clients) : '')
+        : uiText('stopped'));
       if (pill.className !== cls) pill.className = cls;
       if (pill.innerHTML !== html) pill.innerHTML = html;
     }
@@ -405,14 +399,14 @@ function paintServerPills(list) {
     if (start && sv.running && start._tick) {
       clearInterval(start._tick); start._tick = null;
       start.disabled = false;
-      start.textContent = start._was || 'Start';
+      start.textContent = start._was || uiText('Start');
     }
   }
 }
 
 function editor(prof, trk, opts, extra) {
   const c = el('div', 'card');
-  c.innerHTML = `<h2>${prof.id ? 'Edit server' : 'New server'}</h2>`;
+  c.innerHTML = `<h2>${prof.id ? uiText('Edit server') : uiText('New server')}</h2>`;
 
   // One field builder for every input type, so adding an option is one line.
   const mk = (parent, key, label, kind, extra) => {
@@ -507,7 +501,7 @@ function editor(prof, trk, opts, extra) {
     });
     // a value saved before this dropdown existed must not vanish silently
     if (prof[key] && !choices.some(([n]) => n === prof[key])) {
-      const o = el('option', null, `${prof[key]}  (not installed here)`);
+      const o = el('option', null, uiText('{0}  (not installed here)', prof[key]));
       o.value = prof[key];
       o.selected = true;
       s.append(o);
@@ -517,8 +511,8 @@ function editor(prof, trk, opts, extra) {
     parent.append(l);
   };
 
-  let g = section('Identity');
-  mk(g, 'name', 'Server name', 'text');
+  let g = section(uiText('Identity'));
+  mk(g, 'name', uiText('Server name'), 'text');
 
   /* ⚠ ONE track chooser, listing stock events and deployed tracks together.
      They are selected by different mechanisms - an index into events_*.json
@@ -526,10 +520,10 @@ function editor(prof, trk, opts, extra) {
      as two controls let a profile hold both, with nothing saying which wins.
      That is exactly how "Highland drift" came to host Nurburgring. */
   {
-    const l = el('label', 'f', '<span>Track / layout</span>');
+    const l = el('label', 'f', '<span>' + uiText('Track / layout') + '</span>');
     const s = el('select');
     const stock = el('optgroup');
-    stock.label = 'Stock tracks';
+    stock.label = uiText('Stock tracks');
     // ⚠ NOT trk.forEach - trk is content.tracks(), which also carries a
     // synthetic entry per imported track (index 10000+n, so Drive's picker
     // can offer them too) alongside the real ones. Those same tracks are
@@ -550,7 +544,7 @@ function editor(prof, trk, opts, extra) {
     const mods = (extra && extra.modTracks) || [];
     if (mods.length) {
       const og = el('optgroup');
-      og.label = 'Deployed tracks';
+      og.label = uiText('Deployed tracks');
       mods.forEach(([name, folder]) => {
         const o = el('option', null, `${name}  (${folder})`);
         o.value = 'custom:' + name;
@@ -562,7 +556,7 @@ function editor(prof, trk, opts, extra) {
     // a track saved before this existed, or since uninstalled, must not vanish
     if (prof.custom_track && !mods.some(([n]) => n === prof.custom_track)) {
       const o = el('option', null,
-                   `${prof.custom_track}  (not installed here)`);
+                   uiText('{0}  (not installed here)', prof.custom_track));
       o.value = 'custom:' + prof.custom_track;
       o.selected = true;
       s.append(o);
@@ -580,30 +574,30 @@ function editor(prof, trk, opts, extra) {
     g.append(l);
   }
 
-  g = section('Session', 'what the server actually runs');
-  mk(g, 'game_mode', 'Game mode', 'select', opts.game_mode);
+  g = section(uiText('Session'), uiText('what the server actually runs'));
+  mk(g, 'game_mode', uiText('Game mode'), 'select', opts.game_mode);
   // choosing free roam opens its settings
   g.lastChild.querySelector('select').addEventListener('change', e => {
     const f = c.querySelector('details.fr-fold');
     if (f && e.target.value === 'FREEROAM') f.open = true;
   });
-  mk(g, 'session_type', 'Listing type', 'select', opts.session_type);
-  mk(g, 'practice_duration', 'Session duration (min)', 'number');
-  mk(g, 'max_players', 'Player slots', 'number');
-  mk(g, 'cycle', 'Cycle sessions', 'bool');
+  mk(g, 'session_type', uiText('Listing type'), 'select', opts.session_type);
+  mk(g, 'practice_duration', uiText('Session duration (min)'), 'number');
+  mk(g, 'max_players', uiText('Player slots'), 'number');
+  mk(g, 'cycle', uiText('Cycle sessions'), 'bool');
 
   // Free roam hosts the Eifel map from events_freeroam.json; the track
   // picker above does not apply to it.
   // what the server does with nothing set, so that the form says the same
   const frDefaults = { fr_collisions: true, fr_traffic: 'Medium', fr_traffic_mode: 'Standard', fr_experience: 'Realistic', fr_spawn: 0 };
   for (const k in frDefaults) if (prof[k] == null) prof[k] = frDefaults[k];
-  g = section('Free roam', 'used when Game mode is Free roam, instead of the track above',
+  g = section(uiText('Free roam'), uiText('used when Game mode is Free roam, instead of the track above'),
               (prof.game_mode || '').toUpperCase() !== 'FREEROAM');
   if (g.closest('details')) g.closest('details').classList.add('fr-fold');
   /* The map: Eifel, or any map installed here. Each has its own places to
      start from, and only some have roads for the traffic. */
   {
-    const l = el('label', 'f', '<span>Map</span>');
+    const l = el('label', 'f', '<span>' + uiText('Map') + '</span>');
     const s = el('select');
     const add = (v, lab) => {
       const o = el('option', null, esc(lab));
@@ -611,13 +605,13 @@ function editor(prof, trk, opts, extra) {
       if (v === (prof.fr_map || '')) o.selected = true;
       s.append(o);
     };
-    add('', 'Eifel (the game\'s own)');
+    add('', uiText('Eifel (the game\'s own)'));
     const mods = (extra && extra.modTracks) || [];
     mods.forEach(([name]) => add(name, name));
     if (prof.fr_map && !mods.some(([n]) => n === prof.fr_map))
-      add(prof.fr_map, `${prof.fr_map}  (not installed here)`);
+      add(prof.fr_map, uiText('{0}  (not installed here)', prof.fr_map));
     l.append(s);
-    const pl = el('label', 'f', '<span>Start place</span>');
+    const pl = el('label', 'f', '<span>' + uiText('Start place') + '</span>');
     const ps = el('select');
     ps.onchange = () => { prof.fr_spawn = Number(ps.value); };
     pl.append(ps);
@@ -633,35 +627,35 @@ function editor(prof, trk, opts, extra) {
         if (i === Number(prof.fr_spawn || 0)) o.selected = true;
         ps.append(o);
       });
-      note.textContent = !m.ok ? (m.error || 'This map cannot host free roam')
-        : prof.fr_map ? 'Everyone who joins needs this map installed.'
-          + (m.traffic ? '' : ' It has no roads for traffic, so there is none.') : '';
+      note.textContent = !m.ok ? (m.error || uiText('This map cannot host free roam'))
+        : prof.fr_map ? uiText('Everyone who joins needs this map installed.')
+          + (m.traffic ? '' : uiText(' It has no roads for traffic, so there is none.')) : '';
       note.style.display = note.textContent ? '' : 'none';
     };
     s.onchange = () => { prof.fr_map = s.value; prof.fr_spawn = 0; paint(); };
     g.append(l, pl, note);
     paint();
   }
-  mk(g, 'fr_traffic', 'Traffic', 'select',
-     (opts.fr_traffic || []).map(v => ({ value: v, label: v })));
-  mk(g, 'fr_traffic_mode', 'Traffic mix', 'select',
-     (opts.fr_traffic_mode || []).map(v => ({ value: v, label: v === 'Realistic' ? 'Realistic (time of day and weekday)' : 'Standard (fixed)' })));
-  mk(g, 'fr_experience', 'Experience', 'select',
-     (opts.fr_experience || []).map(v => ({ value: v, label: v })));
-  mk(g, 'fr_collisions', 'Collisions with traffic', 'bool');
+  mk(g, 'fr_traffic', uiText('Traffic'), 'select',
+     (opts.fr_traffic || []).map(v => ({ value: v, label: uiText(v) })));
+  mk(g, 'fr_traffic_mode', uiText('Traffic mix'), 'select',
+     (opts.fr_traffic_mode || []).map(v => ({ value: v, label: v === 'Realistic' ? uiText('Realistic (time of day and weekday)') : uiText('Standard (fixed)') })));
+  mk(g, 'fr_experience', uiText('Experience'), 'select',
+     (opts.fr_experience || []).map(v => ({ value: v, label: uiText(v) })));
+  mk(g, 'fr_collisions', uiText('Collisions with traffic'), 'bool');
 
-  g = section('AI', 'leave at 0 for a player-only server. Skill spread stops them clumping');
-  mk(g, 'ai', 'AI cars', 'number');
-  mk(g, 'skill_min', 'Skill min', 'number');
-  mk(g, 'skill_max', 'Skill max', 'number');
+  g = section(uiText('AI'), uiText('leave at 0 for a player-only server. Skill spread stops them clumping'));
+  mk(g, 'ai', uiText('AI cars'), 'number');
+  mk(g, 'skill_min', uiText('Skill min'), 'number');
+  mk(g, 'skill_max', uiText('Skill max'), 'number');
 
-  g = section('Time & weather', 'time multiplier 0 freezes the clock');
-  mk(g, 'tod_hour', 'Time of day (hour)', 'number');
-  mk(g, 'tod_minute', 'Minute', 'number');
-  mk(g, 'time_mult', 'Time multiplier', 'number');
-  mk(g, 'weather', 'Weather', 'select', opts.weather);
-  mk(g, 'weather_behaviour', 'Weather behaviour', 'select', opts.weather_behaviour);
-  mk(g, 'grip', 'Initial grip', 'select', opts.grip);
+  g = section(uiText('Time & weather'), uiText('time multiplier 0 freezes the clock'));
+  mk(g, 'tod_hour', uiText('Time of day (hour)'), 'number');
+  mk(g, 'tod_minute', uiText('Minute'), 'number');
+  mk(g, 'time_mult', uiText('Time multiplier'), 'number');
+  mk(g, 'weather', uiText('Weather'), 'select', opts.weather);
+  mk(g, 'weather_behaviour', uiText('Weather behaviour'), 'select', opts.weather_behaviour);
+  mk(g, 'grip', uiText('Initial grip'), 'select', opts.grip);
   /* Damage: a switch first, the amount beside it. */
   {
     if (prof.damage_pct == null) prof.damage_pct = 100;
@@ -669,9 +663,9 @@ function editor(prof, trk, opts, extra) {
     const box = el('input');
     box.type = 'checkbox';
     box.checked = Number(prof.damage_pct) > 0;
-    l.append(box, el('span', null, 'Car damage'));
+    l.append(box, el('span', null, uiText('Car damage')));
     g.append(l);
-    mk(g, 'damage_pct', 'Damage amount (%)', 'number', { min: 1, max: 100 });
+    mk(g, 'damage_pct', uiText('Damage amount (%)'), 'number', { min: 1, max: 100 });
     const amount = g.lastChild;
     const inp = amount.querySelector('input');
     const show = () => { amount.style.visibility = box.checked ? '' : 'hidden'; };
@@ -683,43 +677,42 @@ function editor(prof, trk, opts, extra) {
     show();
   }
 
-  g = section('Rules');
-  mk(g, 'tuning', 'Tuning', 'select', opts.tuning);
-  mk(g, 'pi_min', 'PI min (0 = no limit)', 'number', { step: 0.1 });
-  mk(g, 'pi_max', 'PI max (0 = no limit)', 'number', { step: 0.1 });
+  g = section(uiText('Rules'));
+  mk(g, 'tuning', uiText('Tuning'), 'select', opts.tuning);
+  mk(g, 'pi_min', uiText('PI min (0 = no limit)'), 'number', { step: 0.1 });
+  mk(g, 'pi_max', uiText('PI max (0 = no limit)'), 'number', { step: 0.1 });
 
-  g = section('Access', 'leave blank for an open server');
-  mk(g, 'driver_password', 'Driver password', 'password');
-  mk(g, 'spectator_password', 'Spectator password', 'password');
-  mk(g, 'admin_password', 'Admin password', 'password');
+  g = section(uiText('Access'), uiText('leave blank for an open server'));
+  mk(g, 'driver_password', uiText('Driver password'), 'password');
+  mk(g, 'spectator_password', uiText('Spectator password'), 'password');
+  mk(g, 'admin_password', uiText('Admin password'), 'password');
 
-  g = section('Session pacing', 'both were hardcoded to 10 before', true);
-  mk(g, 'overtime_wait', 'Overtime wait, next session (s)', 'number');
-  mk(g, 'max_wait_to_box', 'Max wait to box (s)', 'number');
+  g = section(uiText('Session pacing'), uiText('both were hardcoded to 10 before'), true);
+  mk(g, 'overtime_wait', uiText('Overtime wait, next session (s)'), 'number');
+  mk(g, 'max_wait_to_box', uiText('Max wait to box (s)'), 'number');
 
-  g = section('In-game date', 'the clock starts here; multiplier 0 freezes it', true);
-  mk(g, 'tod_year', 'Year', 'number', { min: 2020, max: 2035 });
-  mk(g, 'tod_month', 'Month', 'number');
-  mk(g, 'tod_day', 'Day', 'number');
-  mk(g, 'tod_second', 'Second', 'number');
+  g = section(uiText('In-game date'), uiText('the clock starts here; multiplier 0 freezes it'), true);
+  mk(g, 'tod_year', uiText('Year'), 'number', { min: 2020, max: 2035 });
+  mk(g, 'tod_month', uiText('Month'), 'number');
+  mk(g, 'tod_day', uiText('Day'), 'number');
+  mk(g, 'tod_second', uiText('Second'), 'number');
 
-  g = section('Visibility & output', 'private servers skip the public browser', true);
-  mk(g, 'no_lobby', 'Private — do NOT list in the server browser', 'bool');
-  mk(g, 'write_results', 'Write server results', 'bool');
-  mk(g, 'export_json', 'Export season JSON', 'bool');
+  g = section(uiText('Visibility & output'), uiText('private servers skip the public browser'), true);
+  mk(g, 'no_lobby', uiText('Private — do NOT list in the server browser'), 'bool');
+  mk(g, 'write_results', uiText('Write server results'), 'bool');
+  mk(g, 'export_json', uiText('Export season JSON'), 'bool');
 
-  g = section('Handicaps', 'per car: name:ballast:restrictor, comma separated', true);
-  mk(g, 'car_handicaps', 'Car handicaps', 'text');
+  g = section(uiText('Handicaps'), uiText('per car: name:ballast:restrictor, comma separated'), true);
+  mk(g, 'car_handicaps', uiText('Car handicaps'), 'text');
 
   // ⚠ Display only. Which track the server HOSTS is chosen once, above; this
   // just corrects the NAME when a track is sitting in a borrowed stock slot,
   // so maps and labels do not report the host's name.
-  g = section('Slot label',
-    'Only for a borrowed-slot install: what is really in that stock slot. ' +
-    'A native install already reports its own name.', true);
-  trackPicker(g, 'track_label', 'Really running',
+  g = section(uiText('Slot label'),
+    uiText('Only for a borrowed-slot install: what is really in that stock slot. A native install already reports its own name.'), true);
+  trackPicker(g, 'track_label', uiText('Really running'),
               (extra && extra.modTracks) || [],
-              'Nothing borrowed — report the track as-is');
+              uiText('Nothing borrowed — report the track as-is'));
 
   // Picking a mod used to start a whitelist of THAT car only, which banned
   // every Kunos car. Default is: all stock cars stay allowed; tiles add mods.
@@ -730,8 +723,8 @@ function editor(prof, trk, opts, extra) {
           .find(x => x.id === id);
         return !m || m.mod;
       });
-  g = section('Cars allowed',
-    'Stock and modded are separate switches — one click each.');
+  g = section(uiText('Cars allowed'),
+    uiText('Stock and modded are separate switches — one click each.'));
   const cars = ((extra && extra.cat && extra.cat.cars) || []);
   const chosen = new Set(prof.cars || []);
   const box = el('div');
@@ -774,9 +767,9 @@ function editor(prof, trk, opts, extra) {
   const redraw = () => {
     policy.innerHTML = '';
     const stockRow = el('div', 'row wrap');
-    stockRow.append(el('span', 'tiny dim', 'Stock cars'));
+    stockRow.append(el('span', 'tiny dim', uiText('Stock cars')));
     const stockSeg = el('div', 'seg');
-    [[true, 'All Kunos'], [false, 'Only the ones I pick']].forEach(([v, lab]) => {
+    [[true, uiText('All Kunos')], [false, uiText('Only the ones I pick')]].forEach(([v, lab]) => {
       const b = el('button',
         'sm' + ((!!prof.allow_kunos === v) ? ' primary' : ''), lab);
       b.onclick = () => setStock(v);
@@ -785,10 +778,10 @@ function editor(prof, trk, opts, extra) {
     stockRow.append(stockSeg);
     const modRow = el('div', 'row wrap');
     modRow.style.marginTop = '6px';
-    modRow.append(el('span', 'tiny dim', 'Modded cars'));
+    modRow.append(el('span', 'tiny dim', uiText('Modded cars')));
     const modSeg = el('div', 'seg');
-    [['all', 'All mods'], ['none', 'No mods'],
-     ['pick', 'Only the ones I pick']].forEach(([k, lab]) => {
+    [['all', uiText('All mods')], ['none', uiText('No mods')],
+     ['pick', uiText('Only the ones I pick')]].forEach(([k, lab]) => {
       const b = el('button', 'sm' + (prof.mods === k ? ' primary' : ''), lab);
       b.onclick = () => setMods(k);
       modSeg.append(b);
@@ -798,13 +791,13 @@ function editor(prof, trk, opts, extra) {
     chips.innerHTML = '';
     const note =
       prof.mods === 'all'
-        ? (prof.allow_kunos ? 'Every stock car and every installed mod is allowed.'
-                            : 'Every installed mod is allowed. No stock cars.')
+        ? (prof.allow_kunos ? uiText('Every stock car and every installed mod is allowed.')
+                            : uiText('Every installed mod is allowed. No stock cars.'))
       : prof.mods === 'none'
-        ? (prof.allow_kunos ? 'Stock cars only. Mods cannot join.'
-                            : 'Only the stock cars you highlight below can join.')
-        : 'Click mods below to allow them'
-          + (prof.allow_kunos ? '. Stock cars stay allowed.' : ' (stock cars off).');
+        ? (prof.allow_kunos ? uiText('Stock cars only. Mods cannot join.')
+                            : uiText('Only the stock cars you highlight below can join.'))
+        : uiText('Click mods below to allow them')
+          + (prof.allow_kunos ? uiText('. Stock cars stay allowed.') : uiText(' (stock cars off).'));
     chips.append(el('span', 'tiny dim', note));
     if (prof.mods === 'pick' || !prof.allow_kunos) {
       [...chosen].forEach(id => {
@@ -866,11 +859,11 @@ function editor(prof, trk, opts, extra) {
       // render. Say so, or the blank tile reads as a broken thumbnail.
       if (!x.model) {
         const w = el('div', 'tiny dim');
-        w.textContent = 'not installed here';
+        w.textContent = uiText('not installed here');
         cap.append(w);
       }
       t.append(img, cap);
-      t.title = x.model ? x.id : x.id + ' — no content installed for this car';
+      t.title = x.model ? x.id : x.id + uiText(' — no content installed for this car');
       t.onclick = () => {
         // Clicking a tile is a PICK, so flip that axis into pick mode rather
         // than silently wiping the other one.
@@ -887,8 +880,8 @@ function editor(prof, trk, opts, extra) {
     d.append(wrap);
     panels.append(d);
   };
-  panel('Modded cars', cars.filter(x => x.mod), true);
-  panel('Kunos cars', cars.filter(x => !x.mod), false);
+  panel(uiText('Modded cars'), cars.filter(x => x.mod), true);
+  panel(uiText('Kunos cars'), cars.filter(x => !x.mod), false);
 
   // ⚠ `policy` was BUILT and repainted but never put in the DOM, so the
   // whole car-policy control has been invisible: the only way to change
@@ -897,25 +890,23 @@ function editor(prof, trk, opts, extra) {
   g.append(box);
   redraw();
 
-  g = section('Penalties',
-    'Per server — carried in this server’s season blob, so no game files ' +
-    'are modified. Accepted by the server, but enforcement is unverified: ' +
-    'test it by cutting a corner on track.');
-  mk(g, 'penalties', 'Enable custom penalties', 'bool');
-  mk(g, 'car_cut_tyres_out', 'Wheels off track to count as a cut (1-4)', 'number');
-  mk(g, 'warning_trigger_countdown', 'Warnings before the penalty', 'number');
-  mk(g, 'time_penalty_ms', 'Time penalty (ms)', 'number');
+  g = section(uiText('Penalties'),
+    uiText('Per server — carried in this server’s season blob, so no game files are modified. Accepted by the server, but enforcement is unverified: test it by cutting a corner on track.'));
+  mk(g, 'penalties', uiText('Enable custom penalties'), 'bool');
+  mk(g, 'car_cut_tyres_out', uiText('Wheels off track to count as a cut (1-4)'), 'number');
+  mk(g, 'warning_trigger_countdown', uiText('Warnings before the penalty'), 'number');
+  mk(g, 'time_penalty_ms', uiText('Time penalty (ms)'), 'number');
 
-  g = section('Ports & files', 'internal ports default to the listener port');
-  mk(g, 'tcp_port', 'TCP/UDP port', 'number');
-  mk(g, 'http_port', 'HTTP status port', 'number');
-  mk(g, 'tcp_internal_port', 'TCP internal (0 = same)', 'number');
-  mk(g, 'udp_internal_port', 'UDP internal (0 = same)', 'number');
-  mk(g, 'entry_list_path', 'Entry list path', 'text');
-  mk(g, 'results_path', 'Results path', 'text');
-  mk(g, 'entry_list_url', 'Entry list URL', 'text');
-  mk(g, 'results_post_url', 'Results POST URL', 'text');
-  mk(g, 'log', 'Log file', 'text');
+  g = section(uiText('Ports & files'), uiText('internal ports default to the listener port'));
+  mk(g, 'tcp_port', uiText('TCP/UDP port'), 'number');
+  mk(g, 'http_port', uiText('HTTP status port'), 'number');
+  mk(g, 'tcp_internal_port', uiText('TCP internal (0 = same)'), 'number');
+  mk(g, 'udp_internal_port', uiText('UDP internal (0 = same)'), 'number');
+  mk(g, 'entry_list_path', uiText('Entry list path'), 'text');
+  mk(g, 'results_path', uiText('Results path'), 'text');
+  mk(g, 'entry_list_url', uiText('Entry list URL'), 'text');
+  mk(g, 'results_post_url', uiText('Results POST URL'), 'text');
+  mk(g, 'log', uiText('Log file'), 'text');
 
   /* ---- what this server pulls in ---------------------------------------
      Shown where the track and cars are chosen, because that is where the
@@ -924,11 +915,9 @@ function editor(prof, trk, opts, extra) {
      one job that is slow and deliberate - putting a track into the server's
      own package. */
   const need = el('div', 'card');
-  need.innerHTML = '<h2>Content this server needs</h2>';
+  need.innerHTML = '<h2>' + uiText('Content this server needs') + '</h2>';
   need.append(el('div', 'tiny dim',
-    'Modded track and cars are shared for joiners automatically, and car mods '
-    + 'are copied to the server when it starts. Stock content is never shared '
-    + '— everyone already has it.'));
+    uiText('Modded track and cars are shared for joiners automatically, and car mods are copied to the server when it starts. Stock content is never shared — everyone already has it.')));
   const needBody = el('div');
   needBody.style.marginTop = '8px';
   need.append(needBody);
@@ -938,18 +927,18 @@ function editor(prof, trk, opts, extra) {
     needBody.innerHTML = '';
     if (!me) {
       needBody.append(el('div', 'tiny dim',
-        'Save the server once and this will fill in.'));
+        uiText('Save the server once and this will fill in.')));
       return;
     }
     const n = me.needs || {}, gaps = me.gaps || {};
     const bits = [...(n.tracks || []), ...(n.mods || [])];
     needBody.append(el('div', 'tiny dim', bits.length
-      ? 'Modded content: ' + bits.map(esc).join(', ')
-      : 'Nothing modded — this server needs no downloads.'));
+      ? uiText('Modded content: {0}', bits.map(esc).join(', '))
+      : uiText('Nothing modded — this server needs no downloads.')));
     if ((gaps.mods || []).length) {
       needBody.append(el('div', 'warn',
-        '<b>Not on the server yet:</b> ' + (gaps.mods || []).map(esc).join(', ')
-        + '<br>These are copied over automatically when you start it.'));
+        '<b>' + uiText('Not on the server yet:') + '</b> ' + (gaps.mods || []).map(esc).join(', ')
+        + '<br>' + uiText('These are copied over automatically when you start it.')));
     }
     if (gaps.track) {
       // ⚠ No button. The user asked for this to be automatic, and a button
@@ -957,10 +946,8 @@ function editor(prof, trk, opts, extra) {
       // a server ends up advertising a track it cannot host. Starting the
       // server puts it into the package.
       const box = el('div', 'warn');
-      box.innerHTML = '<b>' + esc(gaps.track) + ' is not in the server '
-        + 'content package yet.</b><br>It is added automatically when you '
-        + 'start this server. That rewrites the package index, so the first '
-        + 'start after adding a track takes longer than usual.';
+      box.innerHTML = '<b>' + uiText('{0} is not in the server content package yet.', esc(gaps.track))
+        + '</b><br>' + uiText('It is added automatically when you start this server. That rewrites the package index, so the first start after adding a track takes longer than usual.');
       needBody.append(box);
     }
   })();
@@ -970,13 +957,13 @@ function editor(prof, trk, opts, extra) {
   c.append(need);
 
   const row = el('div', 'row');
-  const save = el('button', 'primary', 'Save');
+  const save = el('button', 'primary', uiText('Save'));
   save.onclick = async () => {
     const r = await api('profiles/save', prof);
     if (!r || r.ok === false || r.error) return; // not saved: api() showed why
-    editing = null; toast('Saved'); serversPage();
+    editing = null; toast(uiText('Saved')); serversPage();
   };
-  const cancel = el('button', null, 'Cancel');
+  const cancel = el('button', null, uiText('Cancel'));
   cancel.onclick = () => { editing = null; serversPage(); };
   row.append(save, cancel);
   c.append(row);

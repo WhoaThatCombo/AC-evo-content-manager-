@@ -17,18 +17,13 @@ async function tracksPage() {
     if (miss && miss.ok && miss.count > 0) {
       const warn = el('div', 'card');
       warn.style.borderLeft = '3px solid var(--accent)';
-      warn.innerHTML = '<h2>' + miss.count + ' imported track'
-        + (miss.count === 1 ? '' : 's') + ' missing</h2>'
-        + '<div class="tiny dim" style="margin-bottom:9px">These are on disk '
-        + 'but the game forgot them &mdash; usually because Assetto Corsa EVO '
-        + 'updated and replaced its track list. Restoring re-registers them '
-        + '(about 15s each). Close the game first.</div>';
-      const b = el('button', 'sm primary', 'Restore ' + miss.count + ' track'
-                   + (miss.count === 1 ? '' : 's'));
+      warn.innerHTML = '<h2>' + (miss.count === 1 ? uiText('{0} imported track missing', miss.count) : uiText('{0} imported tracks missing', miss.count)) + '</h2>'
+        + '<div class="tiny dim" style="margin-bottom:9px">' + uiText('These are on disk but the game forgot them — usually because Assetto Corsa EVO updated and replaced its track list. Restoring re-registers them (about 15s each). Close the game first.') + '</div>';
+      const b = el('button', 'sm primary', miss.count === 1 ? uiText('Restore {0} track', miss.count) : uiText('Restore {0} tracks', miss.count));
       b.onclick = async () => {
         const r = await api('tracks/restore', {});
-        if (!r || !r.ok) { toast((r && r.error) || 'could not start', true); return; }
-        toast('Restoring ' + (r.count || '') + ' track(s) - watch the bar');
+        if (!r || !r.ok) { toast((r && r.error) || uiText('could not start'), true); return; }
+        toast(uiText('Restoring {0} track(s) - watch the bar', r.count || ''));
         progKick();
       };
       warn.append(b);
@@ -43,32 +38,29 @@ async function tracksPage() {
   const gal = el('div', 'card');
   const shipped = (st.covers || []).length;
   const done = (st.covers_have || []).length;
-  gal.innerHTML = `<h2>Tracks &middot; ${Object.keys(map).length}</h2>`
-    + '<div class="tiny dim" style="margin-bottom:9px">From your own '
-    + 'tracks.table — imported tracks included. Cover art is whatever the game '
-    + 'ships: most of it is a compressed texture rather than an image file, so '
-    + 'it has to be decoded once. Imported tracks usually have none.</div>';
+  gal.innerHTML = `<h2>${uiText('Tracks · {0}', Object.keys(map).length)}</h2>`
+    + '<div class="tiny dim" style="margin-bottom:9px">' + uiText('From your own tracks.table — imported tracks included. Cover art is whatever the game ships: most of it is a compressed texture rather than an image file, so it has to be decoded once. Imported tracks usually have none.') + '</div>';
 
   // ⚠ Decoding is ~2s per track and the tiles do it one at a time as they
   // scroll into view, so the first visit trickles. One button up front turns
   // that into a single wait.
   const drow = el('div', 'row wrap');
   const dec = el('button', 'sm primary',
-    done >= shipped ? 'Re-decode covers' : `Decode all covers (${shipped - done} left)`);
+    done >= shipped ? uiText('Re-decode covers') : uiText('Decode all covers ({0} left)', shipped - done));
   dec.onclick = async () => {
     const r = await api('thumbs/covers', { force: done >= shipped });
-    if (!r.ok) { toast(r.error || 'busy', true); return; }
+    if (!r.ok) { toast(r.error || uiText('busy'), true); return; }
     dec.disabled = true;
     liveWatch(s => s.covers, j => j.state === 'running', j => {
-      dec.textContent = 'Decode all covers';
-      toast(`${j.made} cover(s) ready in ${j.seconds}s`);
+      dec.textContent = uiText('Decode all covers');
+      toast(uiText('{0} cover(s) ready in {1}s', j.made, j.seconds));
       if (_page === 'tracks') tracksPage();
     }, j => {
-      dec.textContent = `Decoding ${j.done}/${j.total} — ${j.current}`;
+      dec.textContent = uiText('Decoding {0}/{1} — {2}', j.done, j.total, j.current);
     });
   };
   drow.append(dec, el('span', 'tiny dim',
-    `${done}/${shipped} decoded`));
+    uiText('{0}/{1} decoded', done, shipped)));
   gal.append(drow);
 
   const grid = el('div', 'grid g3');
@@ -93,15 +85,15 @@ async function tracksPage() {
       cap.style.cssText = 'padding:8px 10px';
       cap.innerHTML = `<b style="font-size:13px">${esc(name)}</b>`
         + `<div class="tiny dim">${esc(folder)}</div>`;
-      const view = el('button', 'sm', 'View 3D');
+      const view = el('button', 'sm', uiText('View 3D'));
       view.style.marginTop = '6px';
       view.onclick = async (ev) => {
         ev.stopPropagation();
         view.disabled = true;
         const r = await api('viewer/open_track', { folder });
         view.disabled = false;
-        toast(r && r.ok ? ('Opening ' + name + ' in the viewer')
-                        : (r && r.error || 'could not open the viewer'),
+        toast(r && r.ok ? uiText('Opening {0} in the viewer', name)
+                        : (r && r.error || uiText('could not open the viewer')),
               !(r && r.ok));
       };
       cap.append(view);
@@ -112,10 +104,10 @@ async function tracksPage() {
   p.append(gal);
 
   const c = el('div', 'card');
-  c.innerHTML = `<h2>Hostable layouts &middot; ${d.total ?? 0}</h2>`;
+  c.innerHTML = `<h2>${uiText('Hostable layouts · {0}', d.total ?? 0)}</h2>`;
   const tb = el('table');
-  tb.innerHTML = '<thead><tr><th>#</th><th>Track</th><th>Layout</th>'
-    + '<th>Length</th></tr></thead>';
+  tb.innerHTML = '<thead><tr><th>#</th><th>' + uiText('Track') + '</th><th>' + uiText('Layout') + '</th>'
+    + '<th>' + uiText('Length') + '</th></tr></thead>';
   const body = el('tbody');
   (d.tracks || []).forEach(t => {
     const tr = el('tr');

@@ -11,8 +11,6 @@ use axum::http::{header, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 
-use crate::paths;
-
 fn web_dir() -> PathBuf {
     if let Ok(w) = std::env::var("ACECM_WEB") {
         return PathBuf::from(w);
@@ -69,13 +67,49 @@ fn cache_tag(web: &Path) -> String {
     h.digest().to_string()[..16].to_string()
 }
 
-fn theme() -> String {
+const UI_LANGUAGES: &[&str] = &[
+    "de", "es-ES", "es-419", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-CN", "zh-TW",
+];
+
+fn apply_preferences(html: String, c: &serde_json::Map<String, serde_json::Value>) -> String {
     // ⚠ kept in config, not only localStorage: an update wipes the webview
     // profile. Injected before first paint so there is no flash of default.
-    let c = paths::config();
     let t = c.get("ui_theme").and_then(|v| v.as_str()).unwrap_or("").trim();
-    t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(24).collect()
+    let theme: String = t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(24).collect();
+    // Only a known language may supply a script URL. English is built in.
+    let lang = c.get("ui_language").and_then(|v| v.as_str())
+        .filter(|s| UI_LANGUAGES.contains(s)).unwrap_or("en");
+    let script = if lang == "en" { String::new() } else {
+        format!(r#"<script src="/locales/{lang}.js"></script>"#)
+    };
+    html.replace("__ACECM_THEME__", &theme)
+        .replace("<!-- locale -->", &script)
+        .replace(r#"<html lang="en">"#, &format!(r#"<html lang="{lang}">"#))
+}
+
+#[test]
+fn ui_language_is_allowlisted_and_keeps_the_theme() {
+    let mut cfg = crate::config::defaults();
+    cfg.insert("ui_theme".into(), serde_json::json!("blue"));
+    let html = include_str!("../../acecm/web/index.html");
+    for asset in ["web/fonts/PretendardVariable.woff2", "web/fonts/OFL.txt"] {
+        assert!(crate::bundle::FILES.iter().any(|f| f.0 == asset && f.2 > 0));
+    }
+    for value in UI_LANGUAGES.iter().copied().chain(["en", "unknown", "../escape"]) {
+        let expected = if UI_LANGUAGES.contains(&value) { value } else { "en" };
+        cfg.insert("ui_language".into(), serde_json::json!(value));
+        let page = apply_preferences(html.to_owned(), &cfg);
+        assert!(page.contains(&format!(r#"<html lang="{expected}">"#)));
+        assert!(page.contains("var t = 'blue'"));
+        if expected == "en" {
+            assert!(!page.contains("/locales/"));
+        } else {
+            let src = format!("/locales/{expected}.js");
+            assert!(page.contains(&src));
+            assert!(crate::bundle::FILES.iter().any(|f| f.0 == format!("web{src}")));
+        }
+    }
 }
 
 fn index_html(raw: String, tag: &str) -> String {
@@ -98,7 +132,7 @@ fn index_html(raw: String, tag: &str) -> String {
         s = s[end..].to_string();
     }
     out.push_str(&s);
-    out.replace("__ACECM_THEME__", &theme())
+    apply_preferences(out, &crate::config::load())
 }
 
 pub fn serve(path: &str, query: &str) -> Response {

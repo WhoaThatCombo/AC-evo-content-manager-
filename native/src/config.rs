@@ -8,6 +8,7 @@ use crate::paths;
 pub fn defaults() -> Map<String, Value> {
     let v = json!({
         "ui_theme": "",
+        "ui_language": "en",
         "direct_launch_refused": false,
         "remote_admin": false,
         "hud_mph": false,
@@ -250,6 +251,18 @@ mod tests {
         println!("overview: {} letters, convert used {}", crate::overview::overview().to_string().len(), crate::convert::used());
         println!("the game: {}", crate::startpatch::state());
         println!("repair: {}", crate::trackrepair::state());
+    }
+
+    #[test]
+    fn ui_language_survives_other_settings() {
+        let dir = crate::safefs::test_dir().join(format!("language_{}", std::process::id()));
+        let p = dir.join("config.json");
+        assert_eq!(load_at(&p)["ui_language"], "en");
+        save_at(&p, &json!({"ui_language": "ko"})).unwrap();
+        save_at(&p, &json!({"ui_theme": "blue"})).unwrap();
+        assert_eq!(load_at(&p)["ui_language"], "ko");
+        std::fs::remove_file(p).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

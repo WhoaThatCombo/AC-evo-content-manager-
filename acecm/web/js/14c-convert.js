@@ -20,16 +20,16 @@ async function cvDropImport(files) {
   const prog = dropProgress();
   const total = files.reduce((n, f) => n + (f.size || 0), 0);
   let done = 0;
-  prog.show('Copying ' + files.map(f => f.name).join(', ') + '…');
+  prog.show(uiText('Copying {0}…', files.map(f => f.name).join(', ')));
   progClaim('local');
   try {
     for (const f of files) {
       const r = await putFile('/api/drop/part?id=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(f.name), f,
-        loaded => prog.set(total ? (done + loaded) / total : 0, `${f.name} - ${mb(done + loaded)} of ${mb(total)}`));
-      if (!r.ok) { api('drop', { id, cancel: true }); toast(r.error || 'Upload failed', true); return; }
+        loaded => prog.set(total ? (done + loaded) / total : 0, uiText('{0} - {1} of {2}', f.name, mb(done + loaded), mb(total))));
+      if (!r.ok) { api('drop', { id, cancel: true }); toast(r.error || uiText('Upload failed'), true); return; }
       done += f.size || 0;
     }
-    prog.busy('Unpacking…', 'looking for Assetto Corsa cars and tracks');
+    prog.busy(uiText('Unpacking…'), uiText('looking for Assetto Corsa cars and tracks'));
     const r = await apiLong('convert/import', { id });
     if (r.error) toast(r.error, !r.ok);
     if (!r.ok) return;
@@ -41,7 +41,7 @@ async function cvDropImport(files) {
     cvShow = 'all';
     cvFilter = n === 1 ? (car || trk) : '';
     // what went wrong with part of the drop is not hidden by the good news
-    toast(r.error || (n === 1 ? 'Ready to convert: ' + (car || trk) : n + ' mods added - ' + (car || trk) + ' is picked'), !!r.error);
+    toast(r.error || (n === 1 ? uiText('Ready to convert: {0}', car || trk) : uiText('{0} mods added - {1} is picked', n, car || trk)), !!r.error);
     convertPage();
   } finally {
     prog.hide();
@@ -53,13 +53,13 @@ async function cvAddFolder(st) {
   // ⚠ apiLong: this waits for the person in front of the folder window,
   // and api() gives up after 12 s and threw their choice away
   const r = await apiLong('pick_folder', { start: (st.extra_dirs || '').split(';').pop() || '' });
-  if (!r.ok) { toast(r.error || 'Could not open the folder picker', true); return; }
+  if (!r.ok) { toast(r.error || uiText('Could not open the folder picker'), true); return; }
   if (!r.path) return;
   const have = (st.extra_dirs || '').split(';').map(x => x.trim()).filter(Boolean);
   if (!have.some(x => x.toLowerCase() === r.path.toLowerCase())) have.push(r.path);
   const s = await api('convert/settings', { extra_dirs: have.join(';') });
-  if (!s.ok) { toast(s.error || 'Could not save', true); return; }
-  toast('Added ' + r.path);
+  if (!s.ok) { toast(s.error || uiText('Could not save'), true); return; }
+  toast(uiText('Added {0}', r.path));
   convertPage();
 }
 
@@ -135,10 +135,10 @@ function cvCss() {
 function cvAgo(t) {
   if (!t) return '';
   const s = Date.now() / 1000 - t;
-  if (s < 90) return 'just now';
-  if (s < 5400) return Math.round(s / 60) + ' min ago';
-  if (s < 129600) return Math.round(s / 3600) + ' h ago';
-  return Math.round(s / 86400) + ' days ago';
+  if (s < 90) return uiText('just now');
+  if (s < 5400) return uiText('{0} min ago', Math.round(s / 60));
+  if (s < 129600) return uiText('{0} h ago', Math.round(s / 3600));
+  return uiText('{0} days ago', Math.round(s / 86400));
 }
 
 /* The converter's check (check-car / check-track), in words. */
@@ -148,8 +148,9 @@ function cvCheckBox(c) {
   const lines = c.lines || [];
   const errs = lines.filter(l => /^\s+ERROR /.test(l)).map(l => l.replace(/^\s+ERROR /, ''));
   const warns = lines.filter(l => /^\s+warn /.test(l)).map(l => l.replace(/^\s+warn\s+/, ''));
-  box.innerHTML = 'Check: <b class="' + (c.errors ? 'bad' : 'ok') + '">' + c.errors + ' error' + (c.errors === 1 ? '' : 's') + '</b>, '
-    + c.warnings + ' warning' + (c.warnings === 1 ? '' : 's');
+  box.innerHTML = uiText('Check:') + ' <b class="' + (c.errors ? 'bad' : 'ok') + '">'
+    + (c.errors === 1 ? uiText('{0} error', c.errors) : uiText('{0} errors', c.errors)) + '</b>, '
+    + (c.warnings === 1 ? uiText('{0} warning', c.warnings) : uiText('{0} warnings', c.warnings));
   const items = errs.map(e => '<li class="bad">' + esc(e) + '</li>').concat(warns.map(w => '<li>' + esc(w) + '</li>'));
   if (items.length) box.append(el('ul', '', items.join('')));
   return box;
@@ -168,7 +169,7 @@ async function convertPage() {
   const KIND = T ? 'tracks' : 'cars';
   cvPick = cvPicks[cvMode];
   // the first list of a big library checks every model file: not in 12 s on a slow disk
-  const wait = el('div', 'tiny dim', 'Looking through your Assetto Corsa folder. The very first time this can take a minute.');
+  const wait = el('div', 'tiny dim', uiText('Looking through your Assetto Corsa folder. The very first time this can take a minute.'));
   const say = setTimeout(() => root.append(wait), 500);
   const [info, raw] = await Promise.all([api('convert'), apiLong(T ? 'convert/tracks' : 'convert/cars')]);
   clearTimeout(say);
@@ -176,24 +177,23 @@ async function convertPage() {
   const cars = { ok: raw.ok, error: raw.error, cars: T ? (raw.tracks || []) : (raw.cars || []) };
   const noun = T ? 'track' : 'car';
   const st = info.settings || {}, have = info.present || {};
-  const missing = Object.entries({ ac1_root: 'Assetto Corsa (the first game)', aceconv: 'the converter',
-    game_content: 'Assetto Corsa EVO' }).filter(([k]) => !have[k]).map(([, v]) => v);
+  const missing = Object.entries({ ac1_root: uiText('Assetto Corsa (the first game)'), aceconv: uiText('the converter'),
+    game_content: uiText('Assetto Corsa EVO') }).filter(([k]) => !have[k]).map(([, v]) => v);
   if (cvSetupOpen === null) cvSetupOpen = missing.length > 0;
 
   // ---- problems first, in words
   if (missing.length) {
-    root.append(el('div', 'cv-banner', '<b>Not ready yet.</b> Can\'t find ' + esc(missing.join(', '))
-      + '. Fix the paths under <b>Setup</b> below' + (have.game_content ? '' : ' (the EVO game folder is in Settings)') + '.'));
+    root.append(el('div', 'cv-banner', '<b>' + uiText('Not ready yet.') + '</b> ' + uiText('Could not find {0}. Check the paths under {1} below.',
+        esc(missing.join(', ')), '<b>' + uiText('Setup') + '</b>') + (have.game_content ? '' : ' ' + uiText('(the EVO game folder is in Settings)'))));
   }
   if (info.game_running && info.game_takes) {
     root.append(el('div', 'cv-banner info', T
-      ? 'The game is running. A new track goes into it when you are in the garage; one it has already is read anew the next time you load it.'
-      : 'The game is running. A new car goes into it when you are in the garage. One it has already changes with the next start of the game.'));
+      ? uiText('The game is running. A new track goes into it when you are in the garage; one it has already is read anew the next time you load it.')
+      : uiText('The game is running. A new car goes into it when you are in the garage. One it has already changes with the next start of the game.')));
   } else if (info.game_running) {
     root.append(el('div', 'cv-banner', T
-      ? 'The game is running. Close it before installing a track - installing changes content.kspkg, which the game keeps open. (Or switch on "Add new cars and tracks while the game runs" in Settings.)'
-      : 'The game is running. You can convert, but the car only shows up after a game restart, '
-        + 'a car the game has open can\'t be replaced, and its saved cameras are only reset with the game closed.'));
+      ? uiText('The game is running. Close it before installing a track - installing changes content.kspkg, which the game keeps open. (Or switch on "Add new cars and tracks while the game runs" in Settings.)')
+      : uiText('The game is running. You can convert, but the car only shows up after a game restart, a car the game has open can\'t be replaced, and its saved cameras are only reset with the game closed.')));
   }
 
   // ---- tracks of an older ACECM that can be mended where they are
@@ -206,13 +206,13 @@ async function convertPage() {
     const l = (r && r.tracks) || [];
     mend.innerHTML = '';
     if (!l.length) return;
-    const b = el('div', 'cv-banner', `<b>${l.length === 1 ? 'One track' : l.length + ' tracks'} can be repaired</b> `
-      + 'without converting again: ' + l.map(t => `${esc(t.name)} (${esc(t.faults.join(', '))})`).join('; ') + '. ');
-    const go = el('button', 'sm', 'Repair');
+    const b = el('div', 'cv-banner', '<b>' + (l.length === 1 ? uiText('One track can be repaired') : uiText('{0} tracks can be repaired', l.length)) + '</b> '
+      + uiText('without converting again: {0}.', l.map(t => `${esc(t.name)} (${esc(t.faults.join(', '))})`).join('; ')) + ' ');
+    const go = el('button', 'sm', uiText('Repair'));
     go.onclick = async () => {
       go.disabled = true;
       const x = await apiLong('convert/repair', {}, 120000);
-      toast(x && x.ok ? (x.mended === 1 ? 'Repaired' : x.mended + ' tracks repaired') : ((x && x.error) || 'could not repair'), !(x && x.ok));
+      toast(x && x.ok ? (x.mended === 1 ? uiText('Repaired') : uiText('{0} tracks repaired', x.mended)) : ((x && x.error) || uiText('could not repair')), !(x && x.ok));
       paintMend();
     };
     b.append(go);
@@ -223,31 +223,31 @@ async function convertPage() {
   // ---- 1. pick a car
   const modes = el('div', 'seg');
   modes.style.marginBottom = '12px';
-  for (const [k, label] of [['car', 'Cars'], ['track', 'Tracks']]) {
+  for (const [k, label] of [['car', uiText('Cars')], ['track', uiText('Tracks')]]) {
     const b = el('button', 'cv-chip' + (cvMode === k ? ' on' : ''), label);
     b.onclick = () => { if (cvMode !== k) { cvPicks[cvMode] = cvPick; cvMode = k; cvFilter = ''; cvShow = 'all'; convertPage(); } };
     modes.append(b);
   }
   root.append(modes);
   const pc = el('div', 'card');
-  pc.innerHTML = '<h2>1 · Pick a ' + noun + '</h2>';
+  pc.innerHTML = '<h2>' + (T ? uiText('1 · Pick a track') : uiText('1 · Pick a car')) + '</h2>';
   const bar = el('div', 'row wrap');
   const filt = el('input');
-  filt.placeholder = 'Search by name, brand or folder…';
+  filt.placeholder = uiText('Search by name, brand or folder…');
   filt.value = cvFilter;
   filt.style.width = '300px';
   const chips = el('div', 'seg');
   const chip = (k, label) => { const b = el('button', 'cv-chip' + (cvShow === k ? ' on' : ''), label);
     b.onclick = () => { cvShow = k; chips.querySelectorAll('.cv-chip').forEach(x => x.classList.remove('on')); b.classList.add('on'); paint(); }; return b; };
-  chips.append(chip('all', 'All'), chip('new', 'Not converted'), chip('done', 'Converted'));
+  chips.append(chip('all', uiText('All')), chip('new', uiText('Not converted')), chip('done', uiText('Converted')));
   const addAll = el('button', 'sm', 'Queue all shown');
   addAll.title = 'Convert every ' + noun + ' in the list below, one after another';
   const count = el('span', 'tiny dim grow');
   count.style.textAlign = 'right';
   count.style.whiteSpace = 'nowrap';
-  const addDir = el('button', 'sm', 'Add folder…');
-  addDir.title = 'Convert ' + noun + 's that are not installed in Assetto Corsa: pick a folder of downloaded mods. '
-    + 'You can also drop a mod .zip anywhere on this page.';
+  const addDir = el('button', 'sm', uiText('Add folder…'));
+  addDir.title = T ? uiText('Convert tracks that are not installed in Assetto Corsa: pick a folder of downloaded mods. You can also drop a mod .zip anywhere on this page.')
+    : uiText('Convert cars that are not installed in Assetto Corsa: pick a folder of downloaded mods. You can also drop a mod .zip anywhere on this page.');
   addDir.onclick = () => cvAddFolder(st);
   bar.append(filt, chips, addDir, addAll, count);
   const grid = el('div', 'cv-grid' + (T ? ' tracks' : ''));
@@ -257,23 +257,21 @@ async function convertPage() {
 
   // ---- 2. convert
   const cc = el('div', 'card');
-  cc.innerHTML = '<h2>2 · Convert</h2>';
+  cc.innerHTML = '<h2>' + uiText('2 · Convert') + '</h2>';
   const hero = el('div', 'cv-hero');
   const himg = el('div', 'cv-img');
   const hside = el('div', 'grow');
-  const htitle = el('div', '', '<span class="dim">Pick a ' + noun + ' above.</span>');
+  const htitle = el('div', '', '<span class="dim">' + (T ? uiText('Pick a track above.') : uiText('Pick a car above.')) + '</span>');
   htitle.style.fontSize = '15px';
   const hsub = el('div', 'tiny dim');
   const opts = el('div', 'row wrap cv-opts');
   opts.style.margin = '10px 0';
-  const cbC = el('label', 'tiny', '<input type="checkbox" checked> Put it in the game');
-  const cbS = el('label', 'tiny', '<input type="checkbox"> Also in my dedicated server');
+  const cbC = el('label', 'tiny', '<input type="checkbox" checked> ' + uiText('Put it in the game'));
+  const cbS = el('label', 'tiny', '<input type="checkbox"> ' + uiText('Also in my dedicated server'));
   if (T) cbS.hidden = true;
   // cars only: the converter's --upscale (its own upscaler); remembered
-  const cbU = el('label', 'tiny', '<input type="checkbox" checked> Upscale low-resolution textures');
-  cbU.title = 'Sharpens textures that are below the stock cars\' detail level (small liveries, decals, lamps, '
-    + 'cockpit atlases, and their normal and roughness maps) with the converter\'s own upscaler, trained on car textures. '
-    + 'The first conversion of a car takes a few seconds longer (about 10 without a usable graphics card) and the package is larger; later ones reuse the cache.';
+  const cbU = el('label', 'tiny', '<input type="checkbox" checked> ' + uiText('Upscale low-resolution textures'));
+  cbU.title = uiText('Sharpens textures that are below the stock cars\' detail level (small liveries, decals, lamps, cockpit atlases, and their normal and roughness maps) with the converter\'s own upscaler, trained on car textures. The first conversion of a car takes a few seconds longer (about 10 without a usable graphics card) and the package is larger; later ones reuse the cache.');
   cbU.querySelector('input').checked = st.upscale !== false;
   cbU.querySelector('input').onchange = e => api('convert/settings', { upscale: e.target.checked });
   if (T) cbU.hidden = true;
@@ -281,27 +279,27 @@ async function convertPage() {
   // earlier conversions of the same source (the converter's legacy-id)
   const prevBox = el('div');
   const actions = el('div', 'row wrap');
-  const go_ = el('button', 'primary cv-big', 'Convert');
+  const go_ = el('button', 'primary cv-big', uiText('Convert'));
   const later = el('button', 'cv-big', 'Add to queue');
   later.title = 'Convert it after the ones before it. The queue goes on while you do something else in ACECM.';
-  const stop = el('button', 'sm', 'Stop');
+  const stop = el('button', 'sm', uiText('Stop'));
   stop.hidden = true;
-  const uninst = el('button', 'sm', 'Remove from the game');
+  const uninst = el('button', 'sm', uiText('Remove from the game'));
   uninst.hidden = true;
   // a track converted without installing: install that build, no reconvert
-  const instNow = el('button', 'sm', 'Put this build in the game');
+  const instNow = el('button', 'sm', uiText('Put this build in the game'));
   instNow.hidden = true;
   actions.append(go_, later, stop, uninst, instNow);
   const adv = el('details', 'cv-adv');
-  adv.innerHTML = '<summary>Advanced</summary>';
+  adv.innerHTML = '<summary>' + uiText('Advanced') + '</summary>';
   const idRow = el('div', 'row wrap');
   idRow.style.marginTop = '6px';
   const idIn = el('input');
   idIn.spellcheck = false;
   idIn.style.width = '260px';
-  idRow.append(el('span', 'tiny dim', 'EVO ' + noun + ' id'), idIn,
-    el('span', 'tiny dim', T ? '3-16 lower-case letters, digits and _. Converting again with the same id replaces the old one.'
-      : 'ks_ + lower-case letters, digits and _, 13-37 characters. Converting again with the same id replaces the old one.'));
+  idRow.append(el('span', 'tiny dim', T ? uiText('EVO track id') : uiText('EVO car id')), idIn,
+    el('span', 'tiny dim', T ? uiText('3-16 lower-case letters, digits and _. Converting again with the same id replaces the old one.')
+      : uiText('ks_ + lower-case letters, digits and _, 13-37 characters. Converting again with the same id replaces the old one.')));
   adv.append(idRow);
   hside.append(htitle, hsub, opts, prevBox, actions, adv);
   hero.append(himg, hside);
@@ -315,7 +313,7 @@ async function convertPage() {
   pline.append(pword, ptime);
   const pcheck = el('div');
   const det = el('details', 'cv-adv');
-  det.innerHTML = '<summary>Details</summary>';
+  det.innerHTML = '<summary>' + uiText('Details') + '</summary>';
   const pre = el('pre', 'log');
   pre.style.maxHeight = '30vh';
   det.append(pre);
@@ -420,14 +418,14 @@ async function convertPage() {
   const sc = el('details', 'card');
   sc.open = cvSetupOpen;
   sc.ontoggle = () => { cvSetupOpen = sc.open; };
-  sc.innerHTML = '<summary style="cursor:pointer"><b style="font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim)">Setup</b>'
-    + ' <span class="tiny dim">' + (missing.length ? 'needs attention' : 'everything found') + '</span></summary>';
+  sc.innerHTML = '<summary style="cursor:pointer"><b style="font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim)">' + uiText('Setup') + '</b>'
+    + ' <span class="tiny dim">' + (missing.length ? uiText('needs attention') : uiText('everything found')) + '</span></summary>';
   const fields = [
-    ['ac1_root', 'Assetto Corsa folder', 'Where Assetto Corsa (the first game) is installed', have.ac1_root],
-    ['extra_dirs', 'Extra mod folders', 'Folders with AC1 mods that are not installed in Assetto Corsa (downloads, unzipped packs). Separate several with ;', true],
-    ['out_dir', 'Work folder', 'Where converted cars and tracks are built (several hundred MB each). The converter also keeps what it builds once from your EVO install here, and its cache of upscaled textures, up to 8 GB (_aceconv); replaced conversions are kept in _replaced (see Old files below).', have.out_dir],
-    ['threads', 'Threads', '0 = automatic: half of your cores, fewer when memory is short', true],
-    ['memory_gb', 'Memory limit (GB)', '0 = automatic: what is free, less 2 GB for everything else', true],
+    ['ac1_root', uiText('Assetto Corsa folder'), uiText('Where Assetto Corsa (the first game) is installed'), have.ac1_root],
+    ['extra_dirs', uiText('Extra mod folders'), uiText('Folders with AC1 mods that are not installed in Assetto Corsa (downloads, unzipped packs). Separate several with ;'), true],
+    ['out_dir', uiText('Work folder'), uiText('Where converted cars and tracks are built (several hundred MB each). The converter also keeps what it builds once from your EVO install here, and its cache of upscaled textures, up to 8 GB (_aceconv); replaced conversions are kept in _replaced (see Old files below).'), have.out_dir],
+    ['threads', uiText('Threads'), uiText('0 = automatic: half of your cores, fewer when memory is short'), true],
+    ['memory_gb', uiText('Memory limit (GB)'), uiText('0 = automatic: what is free, less 2 GB for everything else'), true],
   ];
   const inputs = {};
   const sg = el('div');
@@ -450,45 +448,44 @@ async function convertPage() {
   {
     const i = el('input');
     i.value = info.game_dir || '';
-    i.placeholder = 'not found - e.g. C:\\Program Files (x86)\\Steam\\steamapps\\common\\Assetto Corsa EVO';
+    i.placeholder = uiText('not found - e.g. C:\\Program Files (x86)\\Steam\\steamapps\\common\\Assetto Corsa EVO');
     i.spellcheck = false;
-    i.title = 'The Assetto Corsa EVO install folder (the one holding content.kspkg). Same setting as in Settings.';
+    i.title = uiText('The Assetto Corsa EVO install folder (the one holding content.kspkg). Same setting as in Settings.');
     inputs.game_dir = i;
     const mark = el('div', '', have.game_content ? '✓' : '✗');
     mark.style.color = have.game_content ? 'var(--accent)' : 'var(--red)';
-    sg.append(el('div', 'tiny', 'EVO game folder'), i, mark);
+    sg.append(el('div', 'tiny', uiText('EVO game folder')), i, mark);
   }
-  row3('Converter', esc(have.aceconv ? ('aceconv' + (info.converter_rev ? ' ' + info.converter_rev : '') + ' · ' + (info.threads_why || '')) : 'missing from this build'), have.aceconv);
-  row3('From your game', have.donor ? 'the donor car and templates are built'
-    : 'built on the first conversion from your EVO install (a minute or two, once)', true);
+  row3(uiText('Converter'), esc(have.aceconv ? ('aceconv' + (info.converter_rev ? ' ' + info.converter_rev : '') + ' · ' + (info.threads_why || '')) : uiText('missing from this build')), have.aceconv);
+  row3(uiText('From your game'), have.donor ? uiText('the donor car and templates are built')
+    : uiText('built on the first conversion from your EVO install (a minute or two, once)'), true);
   const srow = el('div', 'row wrap');
-  const save = el('button', 'sm', 'Save');
+  const save = el('button', 'sm', uiText('Save'));
   save.onclick = async () => {
     const body = {};
     for (const k in inputs) body[k] = inputs[k].value;
     const r = await api('convert/settings', body);
-    if (r.ok) { toast('Saved'); convertPage(); } else toast(r.error || 'could not save', true);
+    if (r.ok) { toast(uiText('Saved')); convertPage(); } else toast(r.error || uiText('could not save'), true);
   };
-  srow.append(save, el('span', 'tiny dim', 'Cars go to ' + esc(info.client_mods || '?')
-    + ' · server: ' + esc(info.server_mods || '?')));
+  srow.append(save, el('span', 'tiny dim', uiText('Cars go to {0} · server: {1}', esc(info.client_mods || '?'), esc(info.server_mods || '?'))));
   sc.append(sg, srow);
   root.append(sc);
 
   // ---- old files: sizes first, deleted only when asked
   const oc = el('details', 'card');
-  oc.innerHTML = '<summary style="cursor:pointer"><b style="font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim)">Old files</b>'
-    + ' <span class="tiny dim">what conversions leave on your disk</span></summary>';
+  oc.innerHTML = '<summary style="cursor:pointer"><b style="font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim)">' + uiText('Old files') + '</b>'
+    + ' <span class="tiny dim">' + uiText('what conversions leave on your disk') + '</span></summary>';
   const obody = el('div');
   obody.style.marginTop = '10px';
   oc.append(obody);
   const osize = b => b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 1048576 ? Math.round(b / 1048576) + ' MB' : Math.ceil(b / 1024) + ' KB';
   async function oldFiles() {
-    obody.innerHTML = '<span class="tiny dim">Measuring…</span>';
+    obody.innerHTML = '<span class="tiny dim">' + uiText('Measuring…') + '</span>';
     const r = await apiLong('convert/leftovers');
     obody.innerHTML = '';
-    if (!r.ok) { obody.append(el('div', 'tiny', esc(r.error || 'could not measure'))); return; }
+    if (!r.ok) { obody.append(el('div', 'tiny', esc(r.error || uiText('could not measure')))); return; }
     const gs = r.groups.filter(g => g.count);
-    if (!gs.length) { obody.append(el('div', 'tiny dim', 'Nothing to clean up.')); return; }
+    if (!gs.length) { obody.append(el('div', 'tiny dim', uiText('Nothing to clean up.'))); return; }
     const del = el('button', 'sm');
     const boxes = gs.map(g => {
       const l = el('label', 'tiny', '<input type="checkbox"' + (g.safe ? ' checked' : '') + '> ' + esc(g.label) + ' <b>' + osize(g.bytes) + '</b> ('
@@ -504,16 +501,15 @@ async function convertPage() {
     function paintDel() {
       const p = picked();
       del.disabled = !p.length;
-      del.textContent = p.length ? 'Delete ' + osize(p.reduce((a, g) => a + g.bytes, 0)) : 'Delete';
+      del.textContent = p.length ? uiText('Delete {0}', osize(p.reduce((a, g) => a + g.bytes, 0))) : uiText('Delete');
     }
     paintDel();
     del.onclick = async () => {
       const p = picked();
-      if (!await ask('Delete these for good?\n\n' + p.map(g => '• ' + g.label + ' (' + osize(g.bytes) + '). ' + g.note).join('\n')
-        + '\n\nThis can\'t be undone. Mods in the game are not touched.', 'Delete')) return;
+      if (!await ask(uiText('Delete these for good?\n\n{0}\n\nThis can\'t be undone. Mods in the game are not touched.', p.map(g => '• ' + g.label + ' (' + osize(g.bytes) + '). ' + g.note).join('\n')), uiText('Delete'))) return;
       del.disabled = true;
       const d = await apiLong('convert/cleanup', { what: p.map(g => g.key) });
-      toast(d.ok ? 'Freed ' + osize(d.freed) : (d.freed ? 'Freed ' + osize(d.freed) + ', but: ' : '') + (d.error || 'could not delete'), !d.ok);
+      toast(d.ok ? uiText('Freed {0}', osize(d.freed)) : (d.freed ? uiText('Freed {0}, but: ', osize(d.freed)) : '') + (d.error || uiText('could not delete')), !d.ok);
       if (p.some(g => g.key === 'sources' || g.key === 'uninstalled') && document.getElementById('cv-root')) convertPage(); else oldFiles();
     };
     del.style.marginTop = '8px';
@@ -527,16 +523,16 @@ async function convertPage() {
   const srcOf = (c, small) => '/api/convert/' + (T ? 'track_preview' : 'preview') + '?car=' + encodeURIComponent(c.folder) + (small ? '&thumb=1' : '');
   const imgOf = c => 'url("' + srcOf(c, false) + '")';
   function tagOf(c) {
-    if (c.protected) return '<span class="cv-tag bad">Protected</span>';
+    if (c.protected) return '<span class="cv-tag bad">' + uiText('Protected') + '</span>';
     const l = c.last;
     if (!l) return '';
-    if (!l.ok) return '<span class="cv-tag bad">Failed ' + esc(cvAgo(l.at)) + '</span>';
-    return '<span class="cv-tag ok">' + ((l.installed || []).length ? 'In the game' : 'Converted') + '</span>';
+    if (!l.ok) return '<span class="cv-tag bad">' + uiText('Failed {0}', esc(cvAgo(l.at))) + '</span>';
+    return '<span class="cv-tag ok">' + ((l.installed || []).length ? uiText('In the game') : uiText('Converted')) + '</span>';
   }
   function line2(c) {
     if (T) {
-      const lay = (c.layouts || []).length > 1 ? (c.layouts.length + ' layouts') : '';
-      return [c.country, c.length, c.pitboxes ? c.pitboxes + ' boxes' : '', lay].filter(Boolean).map(esc).join(' · ') || esc(c.folder);
+      const lay = (c.layouts || []).length > 1 ? (uiText('{0} layouts', c.layouts.length)) : '';
+      return [c.country, c.length, c.pitboxes ? uiText('{0} boxes', c.pitboxes) : '', lay].filter(Boolean).map(esc).join(' · ') || esc(c.folder);
     }
     return [c.year, c.power, c.class].filter(Boolean).map(esc).join(' · ') || esc(c.folder);
   }
@@ -550,11 +546,11 @@ async function convertPage() {
       if (cvShow === 'done' && !(c.last && c.last.ok)) return false;
       return !q || [c.folder, c.name, c.brand, c.year, c.class].join(' ').toLowerCase().includes(q);
     });
-    count.textContent = cars.ok ? (shown.length === all.length ? all.length + ' ' + noun + 's' : shown.length + ' of ' + all.length + ' ' + noun + 's') : (cars.error || '');
+    count.textContent = cars.ok ? (shown.length === all.length ? (T ? uiText('{0} tracks', all.length) : uiText('{0} cars', all.length)) : (T ? uiText('{0} of {1} tracks', shown.length, all.length) : uiText('{0} of {1} cars', shown.length, all.length))) : (cars.error || '');
     for (const c of shown.slice(0, 300)) {
       const card = el('div', 'cv-card' + (c.folder === cvPick ? ' on' : '') + (c.protected ? ' locked' : ''));
-      card.title = c.protected ? (T ? 'Protected by its author - click to see its files' : 'Protected by its author - it can\'t be converted')
-        : c.folder + (c.from ? '\nfrom ' + c.from : '');
+      card.title = c.protected ? (T ? uiText('Protected by its author - click to see its files') : uiText('Protected by its author - it can\'t be converted'))
+        : c.folder + (c.from ? uiText('\nfrom {0}', c.from) : '');
       card.dataset.folder = c.folder;
       // small cached thumbnails, loaded only when scrolled into view
       const im = el('div', 'cv-img', tagOf(c));
@@ -579,8 +575,8 @@ async function convertPage() {
       card.ondblclick = () => { if (!c.protected) { pick(c); go_.click(); } };
       grid.append(card);
     }
-    if (shown.length > 300) grid.append(el('div', 'tiny dim', 'Showing 300 - search to narrow it down.'));
-    if (!shown.length) grid.append(el('div', 'tiny dim', 'No ' + noun + 's match.'));
+    if (shown.length > 300) grid.append(el('div', 'tiny dim', uiText('Showing 300 - search to narrow it down.')));
+    if (!shown.length) grid.append(el('div', 'tiny dim', T ? uiText('No tracks match.') : uiText('No cars match.')));
   }
   /* Earlier conversions of this source under another id: offer to replace
      them (a name-only match is offered unticked - it may be someone else's
@@ -590,8 +586,7 @@ async function convertPage() {
     replaceIds = [];
     const other = (list || []).filter(e => e.id !== newId);
     if (!other.length) return;
-    const box = el('div', 'cv-note', '<b>Converted before</b> under another id. Replacing takes the old one out of the game'
-      + (T ? ' (its rows and folder)' : ' (kept in the work folder\'s _replaced) and resets its saved cameras') + '.');
+    const box = el('div', 'cv-note', '<b>' + uiText('Converted before') + '</b> ' + (T ? uiText('under another id. Replacing takes the old one out of the game (its rows and folder).') : uiText('under another id. Replacing takes the old one out of the game (kept in the work folder\'s _replaced) and resets its saved cameras.')));
     for (const e of other) {
       const lab = el('label', 'tiny');
       const cb = document.createElement('input');
@@ -600,7 +595,7 @@ async function convertPage() {
       const sync = () => { replaceIds = [...prevBox.querySelectorAll('input:checked')].map(x => x.dataset.id); };
       cb.dataset.id = e.id;
       cb.onchange = sync;
-      lab.append(cb, document.createTextNode(' Replace ' + e.id + ' - ' + (e.strength >= 2 ? 'same source folder' : 'same name only') + ' (' + e.why + ')'));
+      lab.append(cb, document.createTextNode(uiText(' Replace {0} - {1} ({2})', e.id, e.strength >= 2 ? uiText('same source folder') : uiText('same name only'), e.why)));
       box.append(lab);
     }
     prevBox.append(box);
@@ -614,9 +609,9 @@ async function convertPage() {
     htitle.innerHTML = '<b>' + esc(c.name || c.folder) + '</b>';
     const l = c.last;
     hsub.innerHTML = esc((T ? [c.country, c.length] : [c.brand, c.year, c.power]).filter(Boolean).join(' · '))
-      + (l && l.ok ? '<br>Last converted ' + esc(cvAgo(l.at)) + ' in ' + l.secs + ' s'
-        + (l.check ? ' · check: ' + l.check.errors + ' errors, ' + l.check.warnings + ' warnings' : '') : '');
-    go_.textContent = l && l.ok ? 'Convert again' : 'Convert';
+      + (l && l.ok ? '<br>' + uiText('Last converted {0} in {1} s', esc(cvAgo(l.at)), l.secs)
+        + (l.check ? uiText(' · check: {0} errors, {1} warnings', l.check.errors, l.check.warnings) : '') : '');
+    go_.textContent = l && l.ok ? uiText('Convert again') : uiText('Convert');
     grid.querySelectorAll('.cv-card').forEach(x => x.classList.toggle('on', x.dataset.folder === c.folder));
     const inGame = !!(l && (l.installed || []).length);
     lastId = (inGame && l.id) || c.id || '';
@@ -646,9 +641,9 @@ async function convertPage() {
     tdet.innerHTML = '';
     const left = el('div'), right = el('div');
     if (!d.ok) {
-      left.append(el('div', 'cv-banner', esc(d.error || 'Could not read the track')));
+      left.append(el('div', 'cv-banner', esc(d.error || uiText('Could not read the track'))));
       if (tSource) {
-        const back = el('button', 'sm', 'Use the installed track instead');
+        const back = el('button', 'sm', uiText('Use the installed track instead'));
         back.onclick = () => { tSource = ''; trackDetails(c); };
         left.append(back);
       }
@@ -667,13 +662,13 @@ async function convertPage() {
     if (!tSel) tSel = new Set(tAll);
     if (lays.length > 1) {
       const row = el('div', 'cv-lays');
-      row.append(el('span', 'tiny dim', 'Layouts to convert (click a name to preview it)'));
+      row.append(el('span', 'tiny dim', uiText('Layouts to convert (click a name to preview it)')));
       for (const x of lays) {
         const item = el('span', 'cv-lay' + (tSel.has(x.layout) ? '' : ' off'));
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.checked = tSel.has(x.layout);
-        cb.title = 'Convert this layout';
+        cb.title = uiText('Convert this layout');
         cb.onchange = () => {
           if (cb.checked) tSel.add(x.layout);
           else if (tSel.size > 1) tSel.delete(x.layout);
@@ -693,37 +688,36 @@ async function convertPage() {
     if (u.name) htitle.innerHTML = '<b>' + esc(u.name) + '</b>';
     const facts = el('div', 'cv-facts');
     const fact = (k, v) => { if (v) facts.append(el('div', '', esc(k)), el('div', '', esc(v))); };
-    fact('Author', u.author);
-    fact('Where', [u.city, u.country].filter(Boolean).join(', '));
-    fact('Length', u.length);
-    fact('Width', u.width);
-    fact('Pit boxes', u.pitboxes);
-    fact('Direction', u.run);
-    fact('Version', u.version);
-    fact('Tags', u.tags);
-    fact('Layouts', lays.length > 1 ? lays.length + '' : '');
-    fact('Model files', (d.files || []).length + ' · ' + mb(d.kn5_bytes || 0));
-    fact('CSP config', d.csp_config ? 'yes (lights, materials)' : '');
-    fact('Skin', d.skin_used ? d.skin_used + ' (fills in placeholder textures)' : '');
-    fact('Source', d.dir);
+    fact(uiText('Author'), u.author);
+    fact(uiText('Where'), [u.city, u.country].filter(Boolean).join(', '));
+    fact(uiText('Length'), u.length);
+    fact(uiText('Width'), u.width);
+    fact(uiText('Pit boxes'), u.pitboxes);
+    fact(uiText('Direction'), u.run);
+    fact(uiText('Version'), u.version);
+    fact(uiText('Tags'), u.tags);
+    fact(uiText('Layouts'), lays.length > 1 ? lays.length + '' : '');
+    fact(uiText('Model files'), (d.files || []).length + ' · ' + mb(d.kn5_bytes || 0));
+    fact(uiText('CSP config'), d.csp_config ? uiText('yes (lights, materials)') : '');
+    fact(uiText('Skin'), d.skin_used ? uiText('{0} (fills in placeholder textures)', d.skin_used) : '');
+    fact(uiText('Source'), d.dir);
     left.append(facts);
     if (u.description) left.append(el('div', 'cv-desc', esc(String(u.description).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))));
     // protection, in words
     const locked = d.protected_files || 0;
     tBlocked = locked > 0;
     if (locked) {
-      left.append(el('div', 'cv-banner', '<b>Protected by its author.</b> ' + locked + ' of ' + d.files.length
-        + ' model files are encrypted (CSP), so this copy can\'t be converted. If the author gives you an unencrypted copy, '
-        + 'paste its folder under <b>Convert from</b> - or swap the files in the track folder and pick the track again.'));
+      left.append(el('div', 'cv-banner', '<b>' + uiText('Protected by its author.') + '</b> ' + uiText('{0} of {1} model files are encrypted (CSP), so this copy can\'t be converted. If the author gives you an unencrypted copy, paste its folder under', locked, d.files.length)
+        + ' <b>' + uiText('Convert from') + '</b> ' + uiText('- or swap the files in the track folder and pick the track again.')));
     }
     // the model files, each one click from Explorer
     const fl = el('div', 'cv-files');
     for (const f of d.files || []) {
       const r = el('div');
       r.append(el('span', 'n', esc(f.name)), el('span', 'tiny dim', mb(f.size)),
-        el('span', f.protected ? 'lock' : 'tiny dim', f.protected ? 'encrypted' : 'ok'));
-      const o = el('button', 'sm open', 'Show');
-      o.title = 'Show this file in Explorer';
+        el('span', f.protected ? 'lock' : 'tiny dim', f.protected ? uiText('encrypted') : uiText('ok')));
+      const o = el('button', 'sm open', uiText('Show'));
+      o.title = uiText('Show this file in Explorer');
       o.onclick = () => api('convert/track_open', { track: c.folder, file: f.name, source: tSource });
       r.append(o);
       fl.append(r);
@@ -732,28 +726,28 @@ async function convertPage() {
     // where to convert from
     const src = el('div', 'cv-src');
     const sIn = el('input');
-    sIn.placeholder = 'Convert from another copy: paste its folder (empty = the installed track)';
+    sIn.placeholder = uiText('Convert from another copy: paste its folder (empty = the installed track)');
     sIn.value = tSource;
     sIn.spellcheck = false;
-    const sUse = el('button', 'sm', 'Use');
+    const sUse = el('button', 'sm', uiText('Use'));
     sUse.onclick = () => { tSource = sIn.value.trim().replace(/^"|"$/g, ''); trackDetails(c); };
     sIn.onkeydown = e => { if (e.key === 'Enter') sUse.click(); };
-    const sOpen = el('button', 'sm', 'Open folder');
-    sOpen.title = 'Open the track folder in Explorer';
+    const sOpen = el('button', 'sm', uiText('Open folder'));
+    sOpen.title = uiText('Open the track folder in Explorer');
     sOpen.onclick = () => api('convert/track_open', { track: c.folder, source: tSource });
-    const sRe = el('button', 'sm', 'Re-check');
-    sRe.title = 'Read the files again (after you changed them)';
+    const sRe = el('button', 'sm', uiText('Re-check'));
+    sRe.title = uiText('Read the files again (after you changed them)');
     sRe.onclick = () => trackDetails(c);
-    src.append(el('span', 'tiny dim', 'Convert from'), sIn, sUse, sOpen, sRe);
+    src.append(el('span', 'tiny dim', uiText('Convert from')), sIn, sUse, sOpen, sRe);
     left.append(src);
     // the track map
     const map = el('div', 'cv-map');
     if (cur.outline) map.style.backgroundImage = 'url("/api/convert/track_preview' + imgQ + '&outline=1")';
-    else map.innerHTML = '<div class="tiny dim" style="padding:10px">No track map</div>';
+    else map.innerHTML = '<div class="tiny dim" style="padding:10px">' + uiText('No track map') + '</div>';
     right.append(map);
     tdet.append(left, right);
     go_.disabled = tBlocked;
-    go_.title = tBlocked ? 'This copy is encrypted by its author' : '';
+    go_.title = tBlocked ? uiText('This copy is encrypted by its author') : '';
   }
   let filtT = null;
   filt.oninput = () => { clearTimeout(filtT); filtT = setTimeout(paint, 150); };
@@ -778,27 +772,27 @@ async function convertPage() {
     enqueue(l.map(asItem));
   };
   go_.onclick = async () => {
-    if (!cvPick) { toast('Pick a ' + noun + ' first', true); return; }
+    if (!cvPick) { toast(T ? uiText('Pick a track first') : uiText('Pick a car first'), true); return; }
     const send = overwrite => api(T ? 'convert/track_start' : 'convert/start', { overwrite, ...picked() });
     let r = await send(false);
     if (r.confirm === 'overwrite') {
-      if (!await ask(r.error + '.\n\nConverting replaces it. To keep both, cancel and type another id under Advanced.', 'Replace it')) return;
+      if (!await ask(uiText('{0}.\n\nConverting replaces it. To keep both, cancel and type another id under Advanced.', r.error), uiText('Replace it'))) return;
       r = await send(true);
     }
-    if (r.ok) { wasRunning = true; poll(); } else toast(r.error || 'could not start', true);
+    if (r.ok) { wasRunning = true; poll(); } else toast(r.error || uiText('could not start'), true);
   };
   stop.onclick = () => api('convert/cancel', {});
   instNow.onclick = async () => {
-    if (!lastId || !await ask('Put ' + lastId + ' in the game?\n\nThis adds it to the game\'s track list (content.kspkg, backed up first). Assetto Corsa EVO must be closed.', 'Install')) return;
+    if (!lastId || !await ask(uiText('Put {0} in the game?\n\nThis adds it to the game\'s track list (content.kspkg, backed up first). Assetto Corsa EVO must be closed.', lastId), uiText('Install'))) return;
     instNow.disabled = true;
     const r = await apiLong('convert/track_install', { id: lastId, replace: replaceIds });
     instNow.disabled = false;
-    if (r.ok) { toast('Installed ' + lastId); convertPage(); } else toast(r.error || 'could not install', true);
+    if (r.ok) { toast(uiText('Installed {0}', lastId)); convertPage(); } else toast(r.error || uiText('could not install'), true);
   };
   uninst.onclick = async () => {
-    if (!lastId || !await ask('Take ' + lastId + ' out of the game' + (T ? '' : ' (and your server)') + '?\n\nThe converted files in the work folder are kept.', 'Remove')) return;
+    if (!lastId || !await ask((T ? uiText('Take {0} out of the game?\n\nThe converted files in the work folder are kept.', lastId) : uiText('Take {0} out of the game (and your server)?\n\nThe converted files in the work folder are kept.', lastId)), uiText('Remove'))) return;
     const r = await apiLong(T ? 'convert/track_uninstall' : 'convert/uninstall', { id: lastId });
-    if (r.ok) { toast('Removed'); convertPage(); } else toast(r.error || 'could not remove', true);
+    if (r.ok) { toast(uiText('Removed')); convertPage(); } else toast(r.error || uiText('could not remove'), true);
   };
 
   // no stage output from the converter: progress is by time, against the
@@ -842,9 +836,9 @@ async function convertPage() {
       const what = String(s.car).startsWith('track:') ? 'track' : 'car';
       fill.style.width = (checking ? 98 : Math.min(95, s.secs / est(String(s.car).replace(/^track:/, '')) * 100)).toFixed(0) + '%';
       fill.style.background = 'var(--accent)';
-      pword.innerHTML = esc(checking ? 'Checking the result' : snd ? 'Preparing the sound template from your game (first time only)'
-        : prep ? 'Preparing the donor car from your game (first time only)' : 'Converting the ' + what + (mine && s.car.replace(/^track:/, '') === cvPick ? '' : ' ' + s.car.replace(/^track:/, ''))) + '…';
-      ptime.textContent = s.secs.toFixed(0) + ' s';
+      pword.innerHTML = esc(checking ? uiText('Checking the result') : snd ? uiText('Preparing the sound template from your game (first time only)')
+        : prep ? uiText('Preparing the donor car from your game (first time only)') : (what === 'track' ? uiText('Converting the track{0}', mine && s.car.replace(/^track:/, '') === cvPick ? '' : ' ' + s.car.replace(/^track:/, '')) : uiText('Converting the car{0}', mine && s.car.replace(/^track:/, '') === cvPick ? '' : ' ' + s.car.replace(/^track:/, '')))) + '…';
+      ptime.textContent = uiText('{0} s', s.secs.toFixed(0));
       uninst.hidden = true;
     } else if (s.state === 'done') {
       fill.style.width = '100%';
@@ -852,12 +846,13 @@ async function convertPage() {
       const inst = T ? ((res.installed || []).length ? ['game'] : []) : [...new Set((res.installed || []).map(x => x.to || 'game'))];
       const nm = (all.find(x => x.folder === String(s.car).replace(/^track:/, '')) || {}).name || s.car;
       const warn = (res.warnings || []).slice();
-      const sizeTxt = T ? (((res.installed || [])[0] || {}).files || 0) + ' files' : ((res.size || 0) / 1048576).toFixed(0) + ' MB';
-      const rep = (res.replaced || []).length ? ' Replaced ' + res.replaced.length + ' earlier file' + (res.replaced.length === 1 ? '' : 's') + '.' : '';
-      const cams = res.settings_reset && (res.settings_reset.removed || []).length ? ' Saved cameras / mirrors of the old version reset.' : '';
-      pword.innerHTML = '<b style="color:var(--accent)">Ready.</b> ' + esc(nm) + ' took ' + res.secs + ' s (' + sizeTxt + '). '
-        + (inst.length ? 'It\'s in the ' + inst.join(' and ') + ' - start (or restart) the game and look for it in the ' + noun + ' list.'
-                       : warn.length ? 'It could not be put in the game:' : 'Not put in the game - tick "Put it in the game" next time.')
+      const sizeTxt = T ? uiText('{0} files', ((res.installed || [])[0] || {}).files || 0) : ((res.size || 0) / 1048576).toFixed(0) + ' MB';
+      const rep = (res.replaced || []).length ? (res.replaced.length === 1 ? uiText(' Replaced {0} earlier file.', res.replaced.length) : uiText(' Replaced {0} earlier files.', res.replaced.length)) : '';
+      const cams = res.settings_reset && (res.settings_reset.removed || []).length ? uiText(' Saved cameras / mirrors of the old version reset.') : '';
+      const destinations = inst.map(x => x === 'game' ? uiText('game') : x === 'server' ? uiText('server') : x).join(uiText(' and '));
+      pword.innerHTML = '<b style="color:var(--accent)">' + uiText('Ready.') + '</b> ' + uiText('{0} took {1} s ({2}). ', esc(nm), res.secs, sizeTxt)
+        + (inst.length ? (T ? uiText("It's in the {0} - start (or restart) the game and look for it in the track list.", destinations) : uiText("It's in the {0} - start (or restart) the game and look for it in the car list.", destinations))
+                       : warn.length ? uiText('It could not be put in the game:') : uiText('Not put in the game - tick "Put it in the game" next time.'))
         + esc(rep + cams)
         + (warn.length ? '<br><span style="color:var(--red)">' + esc(warn.join(' · ')) + '</span>' : '');
       pcheck.append(cvCheckBox(res.check));
@@ -866,8 +861,8 @@ async function convertPage() {
       fill.style.width = '100%';
       fill.style.background = 'var(--red)';
       const why = lines.filter(l => l.startsWith('! ')).slice(-2).map(l => l.slice(2)).join(' ');
-      pword.innerHTML = s.state === 'cancelled' ? 'Stopped.' : '<b style="color:var(--red)">That didn\'t work.</b> '
-        + esc(res.error || why || '') + ' <span class="tiny dim">Open Details for the full output.</span>';
+      pword.innerHTML = s.state === 'cancelled' ? uiText('Stopped.') : '<b style="color:var(--red)">' + uiText('That didn\'t work.') + '</b> '
+        + esc(res.error || why || '') + ' <span class="tiny dim">' + uiText('Open Details for the full output.') + '</span>';
       if (res.check) pcheck.append(cvCheckBox(res.check));
       ptime.textContent = '';
     }

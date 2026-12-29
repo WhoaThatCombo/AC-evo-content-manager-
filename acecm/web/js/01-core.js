@@ -48,7 +48,7 @@ function adminToken() {
   } catch (e) { return ''; }
 }
 function askForToken() {
-  const t = prompt('This ACECM is managed remotely. Paste its admin token:');
+  const t = prompt(uiText('This ACECM is managed remotely. Paste its admin token:'));
   if (!t) return false;
   try { localStorage.setItem(TOKEN_KEY, t.trim()); } catch (e) {}
   return true;
@@ -62,7 +62,7 @@ async function api(path, body) {
   try {
     const r = await fetch('/api/' + path,
                           { ...opt, headers, signal: ctrl.signal });
-    const j = await r.json().catch(() => ({ error: 'bad response' }));
+    const j = await r.json().catch(() => ({ error: uiText('bad response') }));
     /* 401 means the token is missing or stale. Ask once and retry, rather
        than showing the same error on every panel of the page. */
     if (r.status === 401 && j && j.need_token) {
@@ -74,7 +74,7 @@ async function api(path, body) {
     return j;
   } catch (e) {
     const msg = (e && e.name === 'AbortError')
-      ? (path + ' timed out') : String(e && e.message || e);
+      ? uiText('{0} timed out', path) : String(e && e.message || e);
     return { error: msg };
   } finally {
     clearTimeout(t);
@@ -274,11 +274,11 @@ function updatePopup(ver) {
   _updShown = ver;
   const card = el('div', 'upd-pop');
   card.setAttribute('role', 'status');
-  card.innerHTML = `<button class="upd-x" title="Dismiss" aria-label="Dismiss">×</button>
-    <b>ACECM ${esc(ver)} is available</b>
-    <div class="tiny dim">You have ${esc(live.version || '')}. Updating restarts ACECM.</div>
-    <div class="row"><button class="sm primary upd-go">Update</button>
-      <button class="sm upd-later">Later</button></div>`;
+  card.innerHTML = `<button class="upd-x" title="${esc(uiText('Dismiss'))}" aria-label="${esc(uiText('Dismiss'))}">×</button>
+    <b>${esc(uiText('ACECM {0} is available', ver))}</b>
+    <div class="tiny dim">${esc(uiText('You have {0}. Updating restarts ACECM.', live.version || ''))}</div>
+    <div class="row"><button class="sm primary upd-go">${esc(uiText('Update'))}</button>
+      <button class="sm upd-later">${esc(uiText('Later'))}</button></div>`;
   const close = (dismiss) => {
     if (dismiss) { try { localStorage.setItem('acecm.upd.dismissed', ver); } catch (e) { /* no storage */ } }
     clearTimeout(t);
@@ -294,35 +294,35 @@ function updatePopup(ver) {
 let _updBusy = false;
 async function installUpdate(ver) {
   if (_updBusy) return;
-  if (!await ask(`Download and install ACECM ${ver}? It is checked against the release signature first, then ACECM restarts.`, 'Update')) return;
+  if (!await ask(uiText('Download and install ACECM {0}? It is checked against the release signature first, then ACECM restarts.', ver), uiText('Update'))) return;
   _updBusy = true;
-  toast('Downloading ACECM ' + ver + '…');
+  toast(uiText('Downloading ACECM {0}…', ver));
   const r = await apiLong('update/apply', {});
   _updBusy = false;
-  if (!r.ok) { toast(r.error || 'Update failed', true); return; }
-  toast('Installed - restarting');
+  if (!r.ok) { toast(r.error || uiText('Update failed'), true); return; }
+  toast(uiText('Installed - restarting'));
   await api('app/restart', {});
 }
 
 /* ---- the Join / Start job, described once for every page ------------- */
 const JOB_TERMINAL = ['idle', 'launched', 'failed', 'cancelled'];
 const JOB_STEP = {
-  writing: 'Write the session',
-  entering: 'Check the running game',
-  launching_game: 'Launch the game',
-  starting_backend: 'Start the lobby proxy',
-  starting_server: 'Start your server',
-  waiting_for_menu: 'Wait for the main menu',
-  waiting_for_session: 'Wait for the session',
-  selecting_car: 'Set your car',
-  selecting_track: 'Set the track',
-  setting_conditions: 'Set weather, time and mode',
-  opening_sp: 'Open Single Player',
-  starting_session: 'Start the session',
-  joining: 'Join the server',
-  capturing_list: 'Fetch the public server list',
-  quitting_game: 'Close the game',
-  leaving_session: 'Back to the garage',
+  writing: uiText('Write the session'),
+  entering: uiText('Check the running game'),
+  launching_game: uiText('Launch the game'),
+  starting_backend: uiText('Start the lobby proxy'),
+  starting_server: uiText('Start your server'),
+  waiting_for_menu: uiText('Wait for the main menu'),
+  waiting_for_session: uiText('Wait for the session'),
+  selecting_car: uiText('Set your car'),
+  selecting_track: uiText('Set the track'),
+  setting_conditions: uiText('Set weather, time and mode'),
+  opening_sp: uiText('Open Single Player'),
+  starting_session: uiText('Start the session'),
+  joining: uiText('Join the server'),
+  capturing_list: uiText('Fetch the public server list'),
+  quitting_game: uiText('Close the game'),
+  leaving_session: uiText('Back to the garage'),
 };
 // what usually comes next, so the list can show the road ahead dimmed
 const JOB_PLAN = {
@@ -332,8 +332,8 @@ const JOB_PLAN = {
   server: ['launching_game', 'waiting_for_menu', 'selecting_car', 'joining'],
   capture: ['capturing_list'],
 };
-const JOB_KIND = { sp: 'Single player', local: 'Joining your server',
-                   server: 'Joining', capture: 'Refreshing the server list' };
+const JOB_KIND = { sp: uiText('Single player'), local: uiText('Joining your server'),
+                   server: uiText('Joining'), capture: uiText('Refreshing the server list') };
 function jobBusy(d) { return !!d && !JOB_TERMINAL.includes(d.phase || 'idle'); }
 function fmtSecs(s) {
   s = Math.max(0, Math.round(s));
@@ -350,13 +350,13 @@ function paintSideStat(s) {
   const up = (s.servers || []).filter(v => v.running);
   const lines = [
     [px.up ? (px.ours === false ? 'bad' : 'ok') : 'bad',
-     px.up ? (px.ours === false ? 'Lobby proxy · not ours' : 'Lobby proxy · ready')
-           : 'Lobby proxy · down'],
+     px.up ? (px.ours === false ? uiText('Lobby proxy · not ours') : uiText('Lobby proxy · ready'))
+           : uiText('Lobby proxy · down')],
     [jobBusy(d) ? 'busy' : (d.game_running ? 'ok' : ''),
-     jobBusy(d) ? 'Game · ' + (JOB_STEP[d.phase] || 'working').toLowerCase()
-                : (d.game_running ? 'Game · running' : 'Game · closed')],
-    [up.length ? 'ok' : '', up.length === 1 ? (up[0].name || 'Server') + ' · live'
-                         : (up.length ? up.length + ' servers live' : 'No server running')],
+     jobBusy(d) ? uiText('Game · {0}', (JOB_STEP[d.phase] || uiText('working')).toLowerCase())
+                : (d.game_running ? uiText('Game · running') : uiText('Game · closed'))],
+    [up.length ? 'ok' : '', up.length === 1 ? uiText('{0} · live', up[0].name || uiText('Server'))
+                         : (up.length ? uiText('{0} servers live', up.length) : uiText('No server running'))],
   ];
   const key = JSON.stringify([lines, live.version, live.update]);
   if (box.dataset.key === key) return;
@@ -364,7 +364,7 @@ function paintSideStat(s) {
   box.innerHTML = lines.map(([c, t]) =>
     `<div class="ln"><i class="${c}"></i><span>${esc(t)}</span></div>`).join('')
     + (live.version ? `<div class="ver">v${esc(live.version)}</div>` : '')
-    + (live.update ? `<button class="sm upd-btn" data-v="${esc(live.update)}">Update to ${esc(live.update)}</button>` : '');
+    + (live.update ? `<button class="sm upd-btn" data-v="${esc(live.update)}">${esc(uiText('Update to {0}', live.update))}</button>` : '');
   const ub = box.querySelector('.upd-btn');
   if (ub) ub.onclick = () => installUpdate(ub.dataset.v);
 }
@@ -382,16 +382,16 @@ function paintActivity(s) {
   if (jobBusy(d) && _page !== 'drive') {
     const t = cur ? liveNow() - cur.at : 0;
     chips.push({ cls: t > JOB_SLOW ? 'warn' : 'busy', go: 'drive',
-      text: `${JOB_KIND[d.kind] || 'Working'} · `
-        + `${JOB_STEP[d.phase] || d.hint || d.phase} · ${fmtSecs(t)}` });
+      text: `${(JOB_KIND[d.kind] || uiText('Working'))} · `
+        + `${JOB_STEP[d.phase] ? JOB_STEP[d.phase] : (d.hint || d.phase)} · ${fmtSecs(t)}` });
   } else if (d.phase === 'failed' && d.started > _actFailSeen
              && _page !== 'drive') {
     chips.push({ cls: 'bad', go: 'drive', dismiss: () => { _actFailSeen = d.started; },
-      text: `${JOB_KIND[d.kind] || 'Drive'} failed: ${d.fault || 'see Drive'}` });
+      text: uiText('{0} failed: {1}', (JOB_KIND[d.kind] || uiText('Drive')), d.fault || uiText('see Drive')) });
   }
   const c = s.compress || {};
   if (c.active) chips.push({ cls: 'busy', go: 'settings',
-    text: (c.undo ? 'Uncompressing' : 'Compressing') + ' the mods folder…' });
+    text: c.undo ? uiText('Uncompressing the mods folder…') : uiText('Compressing the mods folder…') });
   // cars on their way into the running game (liveadd.rs)
   for (const c of s.live_cars || []) {
     const end = c.state !== 'run' && c.state !== 'wait';
@@ -399,26 +399,24 @@ function paintActivity(s) {
     else if (_liveCars[c.name] === false) toast(`${c.name} ${c.text}`, c.state === 'failed');
     _liveCars[c.name] = end;
   }
-  for (const [k, what, page] of [['thumbs', 'Rendering car pictures', 'cars'],
-                                 ['covers', 'Decoding track covers', 'tracks']]) {
+  for (const [k, what, page] of [['thumbs', uiText('Rendering car pictures'), 'cars'],
+                                 ['covers', uiText('Decoding track covers'), 'tracks']]) {
     const j = s[k] || {};
     if (j.state === 'running') chips.push({ cls: 'busy', go: page,
-      text: `${what} ${j.done || 0}/${j.total || '?'}` });
+      text: uiText('{0} {1}/{2}', what, j.done || 0, j.total || '?') });
   }
   const px = s.proxy || {};
   if (d.game_running && px.up === false) {
-    chips.push({ cls: 'bad', text: 'Lobby proxy is down — the in-game server '
-      + 'list will be empty', action: ['Start it', 'backend/ensure'] });
+    chips.push({ cls: 'bad', text: uiText('Lobby proxy is down — the in-game server list will be empty'), action: [uiText('Start it'), 'backend/ensure'] });
   } else if (d.game_running && px.up && px.ours === false) {
-    chips.push({ cls: 'warn', text: 'The lobby proxy is serving another '
-      + 'ACECM\'s servers', action: ['Use mine', 'backend/ensure'] });
+    chips.push({ cls: 'warn', text: uiText("The lobby proxy is serving another ACECM's servers"), action: [uiText('Use mine'), 'backend/ensure'] });
   }
   // (running servers are shown in the sidebar status card, not here)
   for (const v of s.servers || []) {
     if (v.starting) chips.push({ cls: 'busy', go: 'servers',
-      text: `Starting ${v.name || 'server'}…` });
+      text: uiText('Starting {0}…', v.name || uiText('server')) });
     else if (v.start_error) chips.push({ cls: 'bad', go: 'servers',
-      text: `${v.name || 'Server'} did not start: ${v.start_error}` });
+      text: uiText('{0} did not start: {1}', v.name || uiText('Server'), v.start_error) });
   }
   // ⚠ rebuilt only when the text changes - this runs every second
   const key = JSON.stringify(chips.map(c => [c.cls, c.text]));
@@ -436,14 +434,14 @@ function paintActivity(s) {
         ev.stopPropagation();
         a.disabled = true;
         const r = await api(c.action[1], {});
-        toast(r.ok ? 'Lobby proxy started' : (r.error || 'failed'), !r.ok);
+        toast(r.ok ? uiText('Lobby proxy started') : (r.error || uiText('failed')), !r.ok);
         liveKick();
       };
       b.append(a);
     }
     if (c.dismiss) {
       const x = el('button', 'mini ghost', '×');
-      x.title = 'Dismiss';
+      x.title = uiText('Dismiss');
       x.onclick = ev => { ev.stopPropagation(); c.dismiss(); paintActivity(live.snap); };
       b.append(x);
     }
@@ -481,7 +479,7 @@ function paintJobSteps(box, d, opts) {
     if (isLast && busy) state = 'now';
     else if (isLast && d.phase === 'failed') state = 'bad';
     else if (isLast && d.phase === 'cancelled') state = 'stop';
-    return { state, label: JOB_STEP[x.phase] || x.phase, hint: x.hint || '',
+    return { state, label: JOB_STEP[x.phase] ? JOB_STEP[x.phase] : x.phase, hint: x.hint || '',
              secs: until - x.at };
   });
   // the road ahead, dimmed - only while it is still moving
@@ -492,7 +490,7 @@ function paintJobSteps(box, d, opts) {
     const lastSeen = Math.max(-1, ...work.map(x => plan.indexOf(x.phase)));
     plan.slice(Math.max(at, lastSeen) + 1)
       .filter(p => !seen.has(p))
-      .forEach(p => rows.push({ state: 'todo', label: JOB_STEP[p] || p,
+      .forEach(p => rows.push({ state: 'todo', label: JOB_STEP[p] ? JOB_STEP[p] : p,
                                 hint: '', secs: null }));
   }
   const key = JSON.stringify([rows.map(r => [r.state, r.label, r.hint,
@@ -502,7 +500,7 @@ function paintJobSteps(box, d, opts) {
   box.dataset.key = key;
   box.innerHTML = '';
   const head = el('div', 'jobhead');
-  head.append(el('b', null, esc(JOB_KIND[d.kind] || 'Drive')));
+  head.append(el('b', null, esc((JOB_KIND[d.kind] || uiText('Drive')))));
   const tot = work.length ? endAt - work[0].at : 0;
   head.append(el('span', 'tiny dim', fmtSecs(tot)));
   box.append(head);
@@ -521,30 +519,29 @@ function paintJobSteps(box, d, opts) {
   const cur = rows.find(r => r.state === 'now');
   if (cur && cur.secs > JOB_SLOW) {
     box.append(el('div', 'jobnote warn',
-      'This step is taking longer than usual. If the game is sitting on a '
-      + 'menu, Stop and try again.'));
+      uiText('This step is taking longer than usual. If the game is sitting on a menu, Stop and try again.')));
   }
   if (d.phase === 'failed') {
-    box.append(el('div', 'jobnote bad', esc(d.fault || 'It stopped without saying why.')));
+    box.append(el('div', 'jobnote bad', esc(d.fault || uiText('It stopped without saying why.'))));
   } else if (d.phase === 'launched') {
-    box.append(el('div', 'jobnote ok', esc(d.hint || 'Done')));
+    box.append(el('div', 'jobnote ok', esc(d.hint || uiText('Done'))));
   } else if (d.phase === 'cancelled') {
-    box.append(el('div', 'jobnote', 'Stopped.'));
+    box.append(el('div', 'jobnote', uiText('Stopped.')));
   }
   const btns = el('div', 'row jobbtns');
   if (busy && opts.onStop) {
-    const b = el('button', 'mini', d.stopping ? 'Stopping…' : 'Stop');
+    const b = el('button', 'mini', d.stopping ? uiText('Stopping…') : uiText('Stop'));
     b.disabled = !!d.stopping;
     b.onclick = () => { b.disabled = true; opts.onStop(); };
     btns.append(b);
   }
   if ((d.phase === 'failed' || d.phase === 'cancelled') && opts.onRetry) {
-    const b = el('button', 'mini primary', 'Try again');
+    const b = el('button', 'mini primary', uiText('Try again'));
     b.onclick = () => opts.onRetry();
     btns.append(b);
   }
   if (d.phase === 'failed') {
-    const b = el('button', 'mini ghost', 'Open logs');
+    const b = el('button', 'mini ghost', uiText('Open logs'));
     b.onclick = () => go('logs');
     btns.append(b);
   }

@@ -5,6 +5,12 @@ later (LICENSE.txt). It is not affiliated with Kunos Simulazioni or 505 Games.
 Assetto Corsa and Assetto Corsa EVO are their trademarks. No game content is
 included: everything is read from the user's own installation.
 
+## Korean typeface
+
+[Pretendard Variable v1.3.9](https://github.com/orioncactus/pretendard/tree/v1.3.9)
+by Kil Hyung-jin is bundled unmodified under the SIL Open Font License 1.1.
+The font and its [licence](acecm/web/fonts/OFL.txt) ship together.
+
 ## Bundled programs
 
 - **aceconv** (`converter/`): the Assetto Corsa -> Assetto Corsa EVO car and
