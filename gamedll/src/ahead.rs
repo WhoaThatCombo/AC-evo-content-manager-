@@ -55,6 +55,8 @@ pub struct Ahead {
     before: usize,
     saved: usize,
     when: Option<Instant>,
+    /// the list has been looked through after ALL_SEEN
+    seen: bool,
 }
 
 static ALL: Mutex<Option<Ahead>> = Mutex::new(None);
@@ -91,7 +93,7 @@ pub unsafe fn let_go(h: &Held) {
 
 impl Ahead {
     fn new(list: Vec<File>) -> Ahead {
-        Ahead { began: None, list, next: 0, held: HashMap::new(), noted: Vec::new(), known: HashSet::new(), before: 0, saved: 0, when: None }
+        Ahead { began: None, list, next: 0, held: HashMap::new(), noted: Vec::new(), known: HashSet::new(), before: 0, saved: 0, when: None, seen: false }
     }
 
     /// The game asks for this one (and waits). True: it is the thread that all
@@ -131,15 +133,19 @@ impl Ahead {
         keys.iter().filter_map(|k| self.held.remove(k)).collect()
     }
 
-    /// When no more came since the last look, or more are coming for long.
+    /// When no more came since the last look, or more are coming for long. And
+    /// once after ALL_SEEN, new ones or not: a start is over long before that,
+    /// and the files of cars that were taken away stayed on the list for good
+    /// (each start asked for them, and the game wrote an error for each).
     fn list_to_write(&mut self, now: Instant) -> Option<String> {
         let (n, began) = (self.noted.len(), self.began?.0);
         let still = std::mem::replace(&mut self.before, n) == n;
-        if self.saved == n || !(still || now - *self.when.get_or_insert(began) > OFTEN) {
+        let early = now - began < ALL_SEEN;
+        let last = !early && !std::mem::replace(&mut self.seen, !early);
+        if !last && (self.saved == n || !(still || now - *self.when.get_or_insert(began) > OFTEN)) {
             return None;
         }
         (self.saved, self.when) = (n, Some(now));
-        let early = now - began < ALL_SEEN;
         let all: Vec<&File> = self.noted.iter().chain(self.list.iter().filter(|f| early && !self.known.contains(*f))).take(MOST).collect();
         (!all.iter().copied().eq(self.list.iter())).then(|| all.iter().filter_map(|(k, p)| Some(format!("{k} {}\n", String::from_utf16(p).ok()?))).collect())
     }
@@ -252,6 +258,18 @@ mod tests {
             b.asked(&x, true, now);
         }
         assert_eq!((b.list_to_write(now), b.list_to_write(now)), (None, None));
+    }
+
+    #[test]
+    fn what_is_gone_leaves_the_list() {
+        let mut a = Ahead::new((0..3).map(|i| f(1, &i.to_string())).collect());
+        let now = Instant::now();
+        assert!(a.asked(&f(1, "0"), true, now) && a.asked(&f(1, "1"), true, now));
+        // early, 2 may still be asked for
+        assert_eq!((a.list_to_write(now), a.list_to_write(now), a.list_to_write(now + OFTEN * 2)), (None, None, None));
+        // nothing new came, and 2 never: off the list, written once
+        assert_eq!(a.list_to_write(now + ALL_SEEN).as_deref(), Some("1 0\n1 1\n"));
+        assert_eq!(a.list_to_write(now + ALL_SEEN * 2), None);
     }
 
     #[test]
