@@ -19,8 +19,8 @@ const GS_WORDS = {
   Quality: 'Quality', Balanced: 'Balanced', Performance: 'Performance', UltraQuality: 'Ultra quality', NativeAA: 'Native resolution', DLAA: 'Native resolution (DLAA)',
   HalfRes: 'Half resolution', FullRes: 'Full resolution', Pretty: 'Best looking', Default: 'Standard', Enhanced: 'Enhanced',
   Soft: 'Soft', Natural: 'Natural', Cinematic: 'Cinematic', Single: 'One mirror', Multi: 'Several mirrors', MaxOne: 'One at most', MaxTwo: 'Two at most', All: 'All',
-  Light: 'Light', Dark: 'Dark', Aggressive: 'Aggressive', Direct: 'Direct', Assisted: 'Assisted', Smart: 'Smart', Standard: 'Standard', Realistic: 'Realistic', Easy: 'Easy', Fixed: 'Flat', VR: 'With depth', MaxQuality: 'Best quality',
-  GREEN: 'Green (little grip)', FAST: 'Fast', OPTIMUM: 'Optimum', CLEAR: 'Clear', SCATTERED_CLOUDS: 'Scattered clouds', BROKEN_CLOUDS: 'Broken clouds', OVERCAST: 'Overcast', DRIZZLE: 'Drizzle', RAIN: 'Rain',
+  Light: 'Light', Dark: 'Dark', Aggressive: 'Aggressive', SSAO: 'SSAO', GTAO: 'GTAO', Direct: 'Direct', Assisted: 'Assisted', Smart: 'Smart', Standard: 'Standard', Realistic: 'Realistic', Easy: 'Easy', Fixed: 'Flat', VR: 'With depth', MaxQuality: 'Best quality',
+  GREEN: 'Green (little grip)', FAST: 'Fast', OPTIMUM: 'Optimum', CLEAR: 'Clear sky', SCATTERED_CLOUDS: 'Scattered clouds', BROKEN_CLOUDS: 'Broken clouds', OVERCAST: 'Overcast', DRIZZLE: 'Drizzle', RAIN: 'Rain',
   HEAVY_RAIN: 'Heavy rain', DAMP: 'Damp', CUSTOM: 'Custom', STATIC: 'Does not change', DYNAMIC: 'Changes', AllVisible: 'Everything', HideDriver: 'No driver', LockSteeringWheel: 'The wheel does not turn', HideSteeringWheel: 'No steering wheel',
   Visible: 'Shown', Hidden: 'Hidden', Left: 'Left', Right: 'Right', Center: 'Centre',
 };

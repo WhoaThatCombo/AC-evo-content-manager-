@@ -1,9 +1,11 @@
 // Texts of the pages that a language does not have yet (they show in English).
 //   node tools/check_locales.mjs            lists them
 //   node tools/check_locales.mjs --strict   and fails: before a release
-// Only texts written out in uiText('...') are seen, not uiText(variable).
+// Only texts written out in uiText('...') are seen, not uiText(variable); those
+// of the game's settings are taken from their tables in 11b-gamecatalog.js.
 import fs from 'fs';
 import path from 'path';
+import vm from 'vm';
 
 const web = path.join(import.meta.dirname, '..', 'acecm', 'web');
 const texts = new Map();
@@ -13,6 +15,16 @@ for (const f of fs.readdirSync(path.join(web, 'js')).filter(f => f.endsWith('.js
     texts.set(Function('return ' + m[1])(), f);
   }
 }
+const CAT = '11b-gamecatalog.js';
+const tables = vm.runInNewContext(fs.readFileSync(path.join(web, 'js', CAT), 'utf8')
+  + ';[GS_WORDS, GS_CATALOG, GS_CAR_SEAT, GS_CAR_SIDE, GS_CAR_MIRROR, GS_CAR_EYE, GS_CAR_TILT, GS_AIDS, GS_NAMES, GS_ACTIONS, GS_KEYS, GS_PAD, GS_PAD_AXES]');
+const SHOWN = new Set(['label', 'head', 'note', 'n', 'd']);   // the rest of an entry is no text (ids, paths, search words)
+(function walk(x, key, entry) {
+  if (typeof x === 'string') { if (x && (!entry || SHOWN.has(key))) texts.set(x, CAT); return; }
+  if (x === null || typeof x !== 'object') return;
+  const isEntry = !Array.isArray(x) && ('n' in x || 'label' in x || 'head' in x);
+  for (const [k, v] of Object.entries(x)) if (k !== 'has') walk(v, k, isEntry);
+})(tables, '', false);
 let missing = 0;
 for (const f of fs.readdirSync(path.join(web, 'locales')).filter(f => f.endsWith('.js'))) {
   const lang = f.slice(0, -3);
