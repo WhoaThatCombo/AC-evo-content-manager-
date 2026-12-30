@@ -312,8 +312,9 @@ pub fn plan(tex: &Tex, k: &crate::ac1::kn5::Kn5, uses: &[Use], skins: &[(String,
     let variants: Vec<Option<&(String, PathBuf)>> = if skins.is_empty() { vec![None] } else { skins.iter().map(Some).collect() };
     for u in uses {
         for sk in &variants {
-            let Some((b, from_skin)) = tex.source(&u.tex, sk.map(|s| s.1.as_path())) else { continue };
-            let h = crate::car::materials::h64(&b);
+            let dir = sk.map(|s| s.1.as_path());
+            let Some((b, from_skin)) = tex.source(crate::car::materials::picture_name(&u.tex), dir) else { continue };
+            let Some((h, _, _)) = tex.hash(&u.tex, dir) else { continue };
             if !seen.insert((h, u.slot)) {
                 continue;
             }

@@ -6,11 +6,14 @@
 //!
 //! - A lamp material (VehicleLight for reflectors / housings, VehicleGlass
 //!   for lenses) carries two RGBA8 function masks. `FunctionMask1`: at the
-//!   front R high beam, G low beam, B daylight; at the rear R rain-fog, G
-//!   brake, B tail. `FunctionMask2`: B indicator, G reverse, R special
-//!   (measured on ks_mazda_mx5_na: its F_1 R channel is lit only on the
-//!   right rear lamp, where its only rain-fog lamp is; F_2 G only on the left
-//!   rear, its reverse lamp; F_2 B on all four indicators).
+//!   front R daylight, G low beam, B high beam; at the rear R tail, G brake,
+//!   B rain-fog. `FunctionMask2`: R indicator, G reverse, B special (the
+//!   game's lamp shader: mask 1's red times RearLightIntensity; measured on
+//!   ks_mazda_mx5_na: its F_1 B is lit at the rear only on the right, where
+//!   its only rain-fog lamp is, F_2 G only on the left rear, its reverse
+//!   lamp, F_2 R on all four indicators; ks_bmw_m4_csl has them uncompressed
+//!   as ours are). With R and B the other way round the tail lamps and the
+//!   indicators of every converted car stayed dark.
 //! - Front / rear and left / right come from the lamp vertices' colour
 //!   stream (mesh f13) in 1/255 steps: R left, G right, B rear, A 1.
 //!   Measured on mx5_na, ae86_sprinter_trueno and 992_gt3_rs: front-left
@@ -50,7 +53,8 @@
 //!   per colour; past the 26 LEDs they keep an emissive interior material
 //!   of their own per colour (lit with the ignition). A backlit part whose
 //!   material glows by itself (ksEmissive >= 1/4 of the LIGHT COLOR) keeps
-//!   that glow and is no backlight.
+//!   that glow and is no backlight. Dials, screens and tell-tales beside
+//!   COCKPIT_HR, at the kn5's root, are the cockpit's too (`cabin_parts`).
 //!
 //! # Ours
 //!
@@ -59,9 +63,11 @@
 //!   over the lamp's UV area (mask painting resolution: one 128 x 128 page).
 //!   A CSP indicator on a mesh that is also another lamp (CSP lights a UV
 //!   part of it) is dropped: the whole lamp would blink.
-//! - Intensities and colours: the stock ks_mazda_mx5_na values (the stock
-//!   twin of the AC1 Miata) per function; the AC1 colour only says whether a
-//!   lamp is lit at all.
+//! - Colours: the stock ks_mazda_mx5_na values (the stock twin of the AC1
+//!   Miata). Intensities: AC1's lamps are lit through their pictures, dark
+//!   or light, small or a whole pane, on a reflector or on the glass, so
+//!   each function gets the intensity that makes it as bright as stock ones
+//!   (`strength`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use crate::det::{HashMap, HashSet};
@@ -120,6 +126,9 @@ pub struct LampPlan {
     /// halving of AC1's COLOR / OFF_COLOR from the car's brightest brake /
     /// tail lamp (see `levels`)
     pub levels: BTreeMap<String, (u8, u8)>,
+    /// lower-case lamp node -> level steps of a sheet AC1 hardly draws, whose
+    /// light it draws as faintly (`sheet_levels`)
+    pub sheets: BTreeMap<String, u8>,
     /// lower-case front lamp node (low / high / DRL only) -> the hue of a
     /// clearly coloured AC1 COLOR (see `tint_of`)
     pub tints: BTreeMap<String, [f32; 3]>,
@@ -162,6 +171,27 @@ fn levels(raw: &BTreeMap<String, (f32, f32)>) -> BTreeMap<String, (u8, u8)> {
     };
     raw.iter().map(|(n, &(b, t))| (n.clone(), (step(b, bmax), step(t, tmax)))).filter(|(_, l)| *l != (0, 0)).collect()
 }
+
+/// AC1 blends a lamp's light by its alpha as it does the picture. The halos
+/// on ksPerPixelAlpha, which show a fiftieth to a tenth of themselves, are
+/// lit in proportion (COLOR 255 at 0.02 on
+/// nohesi_mercedes_c63_amg_w204_blackseries' EXT_HL_GLASS_BAKE, 0.05 of that
+/// drawn, over a low beam of hundreds): `light` is each lamp's colour,
+/// `alpha` those sheets'. Steps as in `levels`, from the brightest lamp that
+/// has a function with it.
+fn sheet_levels(light: &BTreeMap<String, f32>, alpha: &BTreeMap<String, f32>, funcs: &BTreeMap<String, BTreeSet<Func>>) -> BTreeMap<String, u8> {
+    let shown = |n: &str| light.get(n).map(|l| l * alpha.get(n).copied().unwrap_or(1.0).min(1.0));
+    alpha.keys().filter_map(|n| {
+        let fs = funcs.get(n)?;
+        let top = funcs.iter().filter(|(_, s)| !s.is_disjoint(fs)).filter_map(|(o, _)| shown(o)).fold(0.0, f32::max);
+        let own = shown(n)?;
+        let step = if top > 0.0 { (-(own / top).max(1e-6).log2()).round().clamp(0.0, SHEET_STEPS as f32) as u8 } else { 0 };
+        (step > 0).then(|| (n.clone(), step))
+    }).collect()
+}
+
+/// The deepest step of a sheet: 2^-8, not seen.
+const SHEET_STEPS: u8 = 8;
 
 /// A mask channel (sRGB-encoded, so the shader reads it linear) for a
 /// level step: 2^-step of full.
@@ -290,16 +320,41 @@ pub fn csp_kind(t: &str) -> Option<Option<Func>> {
     }))
 }
 
+/// The meshes of an `[EMISSIVE_*]` section: NAME / MESHES (`?` stands for
+/// any run of characters), and the row a running light counts through
+/// (RANGE_PREFIX with RANGE_START_INDEX .. RANGE_END_INDEX).
+fn emissive_names(s: &fx::CspSection) -> Vec<String> {
+    let mut names = s.get("NAME").or(s.get("MESHES")).map(fx::name_list).unwrap_or_default();
+    if let Some(p) = s.get("RANGE_PREFIX") {
+        let at = |k: &str| s.get(k).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+        let (a, b) = (at("RANGE_START_INDEX"), at("RANGE_END_INDEX"));
+        names.extend((a..=b.min(a + 63)).map(|i| format!("{}{i}", p.trim().to_lowercase())));
+    }
+    names
+}
+
 /// Every lamp a CSP config declares: (mesh names, kind) per `[EMISSIVE_*]`
 /// section and per `@` line of the other sections (`[CustomEmissive]`,
-/// with the section's or the line's own `Meshes`).
-pub fn csp_lamps(secs: &[fx::CspSection]) -> Vec<(Vec<String>, Option<Func>)> {
+/// with the section's or the line's own `Meshes`). A section's
+/// FALLBACK_HEADLIGHTS_COLOR / FALLBACK_BRAKES_COLOR is what it shows with
+/// the lamps on / while braking: nohesi_ford_mustang_gtd's running
+/// indicators are its tail and brake lamps (the last: such a section).
+pub fn csp_lamps(secs: &[fx::CspSection]) -> Vec<(Vec<String>, Option<Func>, bool)> {
     let mut hits = Vec::new();
     for s in secs {
+        if s.get("ACTIVE").is_some_and(|v| v.trim().starts_with('0')) {
+            continue;
+        }
         if let Some(t) = s.name.strip_prefix("EMISSIVE_") {
+            let names = emissive_names(s);
             if let Some(k) = csp_kind(t) {
-                let names = s.get("NAME").or(s.get("MESHES")).map(fx::name_list).unwrap_or_default();
-                hits.push((names, k));
+                hits.push((names.clone(), k, false));
+            }
+            // (at the front a running lamp, at the rear a tail lamp)
+            for (key, f) in [("FALLBACK_HEADLIGHTS_COLOR", Func::Drl), ("FALLBACK_BRAKES_COLOR", Func::Brake)] {
+                if fx::rgb(s.get(key).map(String::from).as_ref()).iter().any(|v| *v > 0.05) {
+                    hits.push((names.clone(), Some(f), true));
+                }
             }
         } else {
             let own = s.get("MESHES").or(s.get("NAME")).map(fx::name_list).unwrap_or_default();
@@ -310,7 +365,7 @@ pub fn csp_lamps(secs: &[fx::CspSection]) -> Vec<(Vec<String>, Option<Func>)> {
                 let first = v.split(',').next().unwrap_or("").trim();
                 let Some(kk) = csp_kind(first) else { continue };
                 let inline = v.split(',').filter_map(|x| x.split_once('=')).find(|(a, _)| a.trim().eq_ignore_ascii_case("meshes")).map(|(_, b)| fx::name_list(b)).unwrap_or_default();
-                hits.push((if inline.is_empty() { own.clone() } else { inline }, kk));
+                hits.push((if inline.is_empty() { own.clone() } else { inline }, kk, false));
             }
         }
     }
@@ -370,6 +425,115 @@ fn reaches_both(zs: &[f64]) -> bool {
     a * 10 > zs.len() && b * 10 > zs.len()
 }
 
+/// The parts of the cabin that do not hang under COCKPIT_HR, lower case (a
+/// third of the library's cars keep dials, screens and tell-tales at the
+/// root: 780 of their meshes on 89 cars were lamps of the body, tell-tales
+/// blinked as its indicators and nohesi_c63_23's screens, 0.15 m2, took the
+/// light of its headlamps). Round the dash, by the steering wheel (STEER_HR):
+/// wholly within 0.72 m of the car's middle, 0.45 m below to 0.3 m above and
+/// 0.6 m behind to 0.6 m ahead of it; or where a CSP config says
+/// LOCATION = INTERIOR and the part is not at one of the car's ends (some
+/// say it of headlamps): lit headliners, door cards.
+fn cabin_parts(insts: &[Inst], f: &Frame, secs: &[fx::CspSection]) -> BTreeMap<String, ([f64; 3], [f64; 3])> {
+    let Some(wheel) = f.node_world.iter().find(|(n, _)| n.eq_ignore_ascii_case("STEER_HR")).map(|(_, m)| f.evo([m[12], m[13], m[14]])) else { return BTreeMap::new() };
+    let inside: HashSet<String> = secs.iter().filter(|s| s.name.starts_with("EMISSIVE_") && s.get("LOCATION").is_some_and(|v| v.trim().eq_ignore_ascii_case("INTERIOR"))).flat_map(emissive_names).collect();
+    let mut b: BTreeMap<String, ([f64; 3], [f64; 3])> = BTreeMap::new();
+    for i in insts {
+        let e = b.entry(i.node.to_lowercase()).or_insert(([f64::MAX; 3], [f64::MIN; 3]));
+        if i.cockpit || i.under != crate::car::geometry::Under::Body {
+            // (one of that name is not a loose part)
+            e.1 = [f64::INFINITY; 3];
+            continue;
+        }
+        for v in 0..i.mesh.vertex_count {
+            let p = i.mesh.position(v);
+            let q = f.evo(frame::xform(&i.world, [p[0] as f64, p[1] as f64, p[2] as f64]));
+            e.0 = [0, 1, 2].map(|c| e.0[c].min(q[c]));
+            e.1 = [0, 1, 2].map(|c| e.1[c].max(q[c]));
+        }
+    }
+    b.retain(|n, b| in_cabin(*b, wheel, inside.contains(n)));
+    b
+}
+
+/// `cabin_parts` for one part's bounds; `said`: the config says so.
+fn in_cabin((lo, hi): ([f64; 3], [f64; 3]), wheel: [f64; 3], said: bool) -> bool {
+    if hi.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let (dy, dz) = ([lo[1] - wheel[1], hi[1] - wheel[1]], [lo[2] - wheel[2], hi[2] - wheel[2]]);
+    lo[0].abs().max(hi[0].abs()) < 0.72 && dy[0] > -0.45 && dy[1] < 0.3 && dz[0] > -0.6 && dz[1] < 0.6
+        || said && dz[0] > -1.8 && dz[1] < 0.8
+}
+
+/// Whether a blended part has no picture: one colour at one alpha, or
+/// nothing to see at all. In the cabin that is a pane over the instruments
+/// when the car's data lights it (nohesi_volkswagen_golf_r_mk8's cluster) or
+/// something in it (`over`; nohesi_mitsubishi_evo8's dials, in the car's
+/// window glass); lotus_98t's windscreen is glass as near to the wheel.
+fn pane(k: &Kn5, tex: &crate::car::materials::Tex, material: usize) -> bool {
+    k.materials.get(material).is_some_and(crate::car::materials::blended) && blank(k, tex, material)
+}
+
+/// Whether a material's picture is one colour at one alpha, or nothing to
+/// see at all, on all of its surface.
+fn blank(k: &Kn5, tex: &crate::car::materials::Tex, material: usize) -> bool {
+    let Some(m) = k.materials.get(material) else { return false };
+    let Some((img, _, _)) = m.texture("txDiffuse").and_then(|t| tex.image(t, None)) else { return false };
+    let (mut lo, mut hi) = ([255u8; 4], [0u8; 4]);
+    let samples = crate::car::skins::surface_samples(k, material);
+    if samples.is_empty() {
+        return false;
+    }
+    for ([u, v], _) in samples {
+        let at = |t: f32, n: u32| ((t.rem_euclid(1.0) * n as f32) as u32).min(n - 1);
+        let p = ((at(v, img.h) * img.w + at(u, img.w)) * 4) as usize;
+        for c in 0..4 {
+            lo[c] = lo[c].min(img.px[p + c]);
+            hi[c] = hi[c].max(img.px[p + c]);
+        }
+    }
+    hi[3] < 13 || (0..4).all(|c| hi[c].saturating_sub(lo[c]) < 13)
+}
+
+/// A CSP colour of a section: one number is a grey, the fourth multiplies.
+fn csp_colour(s: &fx::CspSection, key: &str) -> [f32; 3] {
+    let v = fx::nums(s.get(key).unwrap_or(""));
+    let a = v.get(3).copied().unwrap_or(1.0);
+    [0, 1, 2].map(|c| if v.len() < 3 { v.first() } else { v.get(c) }.copied().unwrap_or(0.0).max(0.0) * a)
+}
+
+/// Whether the pane `a` has the middle of `b` in its bounds (3 cm slack).
+fn over(a: ([f64; 3], [f64; 3]), b: ([f64; 3], [f64; 3])) -> bool {
+    (0..3).all(|c| { let m = (b.0[c] + b.1[c]) / 2.0; m > a.0[c] - 0.03 && m < a.1[c] + 0.03 })
+}
+
+/// The meshes a script of a CSP config draws on (its `SCRIPTABLE_DISPLAY`s).
+fn scripted(secs: &[fx::CspSection]) -> Vec<String> {
+    secs.iter().filter(|s| s.name.starts_with("SCRIPTABLE_DISPLAY") && !s.get("ACTIVE").is_some_and(|v| v.trim().starts_with('0')))
+        .flat_map(|s| s.get("MESHES").or(s.get("NAME")).map(fx::name_list).unwrap_or_default()).collect()
+}
+
+/// The cabin's parts a CSP config lights with the lamps: (names, colour with
+/// them on, whether it is lit without them too). `INPUT = HEADLIGHTS` says it
+/// of a section without a kind (nohesi_nissan_gtr_r35_vlct's rev counter).
+fn csp_backlights(secs: &[fx::CspSection]) -> Vec<(Vec<String>, [f32; 3], bool)> {
+    let top = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
+    secs.iter().filter(|s| s.name.strip_prefix("EMISSIVE_").is_some_and(|t| csp_kind(t) == Some(None) || s.get("INPUT").is_some_and(|v| v.trim().eq_ignore_ascii_case("HEADLIGHTS"))) && !s.get("ACTIVE").is_some_and(|v| v.trim().starts_with('0')))
+        .filter_map(|s| {
+            let (on, off) = (csp_colour(s, "COLOR"), csp_colour(s, "OFF_COLOR"));
+            let always = top(off) > 0.05 && top(off) >= OWN_GLOW_SHARE * top(on);
+            (top(on).max(top(off)) > 0.05).then(|| (emissive_names(s), if always { off } else { on }, always))
+        }).collect()
+}
+
+/// The parts whose lit picture (`leds::LIT_PICTURE`) is a mask per channel, each
+/// with a light of its own: sections with a CHANNEL.
+fn csp_channels(secs: &[fx::CspSection]) -> HashSet<String> {
+    secs.iter().filter(|s| s.name.starts_with("EMISSIVE_") && s.get("CHANNEL").is_some() && !s.get("ACTIVE").is_some_and(|v| v.trim().starts_with('0')))
+        .flat_map(emissive_names).collect()
+}
+
 /// Read lights.ini + the CSP config; fill `hints` (lamp meshes, one section
 /// tag per function set, cockpit backlights).
 pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints) -> LampPlan {
@@ -396,10 +560,18 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
         }
         p.funcs.entry(n.to_string()).or_default().extend(fs.iter().copied());
     };
+    let csp = fx::csp_config(car);
+    let cabin = cabin_parts(insts, f, csp.as_ref().map_or(&[], |c| &c.1));
+    let tex = crate::car::materials::Tex::new(k, "");
+    let mut plain: HashMap<usize, bool> = HashMap::default();
+    let panes: HashSet<String> = insts.iter().map(|i| (i.node.to_lowercase(), i.material))
+        .filter(|(n, m)| cabin.contains_key(n) && *plain.entry(*m).or_insert_with(|| pane(k, &tex, *m))).map(|x| x.0).collect();
+    let mut dash: BTreeSet<String> = BTreeSet::new();
     let li = car.ini("lights.ini");
     let mut declared_high = false;
     let mut raw_levels: BTreeMap<String, (f32, f32)> = BTreeMap::new();
     let mut raw_colour: BTreeMap<String, [f32; 3]> = BTreeMap::new();
+    let mut light: BTreeMap<String, f32> = BTreeMap::new();
     for (sec, kv) in li.sections.iter() {
         let brake = sec.starts_with("BRAKE_");
         if !(brake || sec.starts_with("LIGHT_")) {
@@ -417,7 +589,13 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
             // whatever its name (ks_nissan_370z BRAKE_LEDS, its third brake
             // light GEO_midlight_int_SUB0/1, BRAKE_INT_2 read as dash parts
             // and stayed dark)
-            if cockpit(&n) || (!brake && dashy(&n) && !exterior_lamp_part(&n)) {
+            if cabin.contains_key(&n) {
+                dash.insert(n.clone());
+                if brake || panes.contains(&n) {
+                    continue;
+                }
+            }
+            if cockpit(&n) || cabin.contains_key(&n) || (!brake && dashy(&n) && !exterior_lamp_part(&n)) {
                 if !cen.contains_key(&n) {
                     continue;
                 }
@@ -452,6 +630,8 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
                 hints.drop.insert(n);
                 continue;
             }
+            let l = light.entry(n.clone()).or_default();
+            *l = l.max(col[0].max(col[1]).max(col[2]));
             let fr = front(&n);
             let mut fs = Vec::new();
             if brake {
@@ -480,11 +660,70 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
             add(&mut p, &n, &fs, sec);
         }
     }
-    // CSP config: indicators and the functions vanilla AC1 lacks
-    if let Some((path, secs)) = fx::csp_config(car) {
+    // CSP config: indicators and the functions vanilla AC1 lacks; the
+    // meshes one section lights as an indicator and as another lamp
+    let mut whole: HashSet<String> = HashSet::default();
+    if let Some((path, secs)) = csp {
         let before = p.funcs.len();
-        for (names, k) in csp_lamps(&secs) {
+        for s in secs.iter().filter(|s| s.name.starts_with("EMISSIVE_")) {
+            let c = csp_colour(s, "COLOR");
+            for n in emissive_names(s) {
+                let l = light.entry(n).or_default();
+                *l = l.max(c[0].max(c[1]).max(c[2]));
+            }
+        }
+        // a screen a script draws, no picture of its own: dark here, where
+        // no script runs (nohesi_ford_mustang_gtd's cluster, lit at all
+        // times on a white stand-in, was two glaring panels at night)
+        let drawn: HashSet<String> = scripted(&secs).into_iter().collect();
+        hints.dark_screens = insts.iter().filter(|i| drawn.contains(&i.node.to_lowercase()) && blank(k, &tex, i.material)).map(|i| i.node.to_lowercase()).collect();
+        if !hints.dark_screens.is_empty() {
+            let mut v: Vec<&str> = hints.dark_screens.iter().map(|s| s.as_str()).collect();
+            v.sort();
+            p.notes.push(format!("lights: screens only a script draws stay dark: {}", v.join(", ")));
+        }
+        hints.channels = csp_channels(&secs);
+        for (names, colour, always) in csp_backlights(&secs) {
+            // (`material:` names a material)
+            let nodes = names.into_iter().flat_map(|n| match n.strip_prefix("material:") {
+                Some(m) => {
+                    let mut v: Vec<String> = insts.iter().filter(|i| k.materials.get(i.material).is_some_and(|x| x.name.eq_ignore_ascii_case(m.trim()))).map(|i| i.node.to_lowercase()).collect();
+                    v.sort();
+                    v.dedup();
+                    v
+                }
+                None => vec![n],
+            });
+            for n in nodes.filter(|n| !hints.dark_screens.contains(n)) {
+                // (under COCKPIT_HR what goes with the lamps: lights.ini has
+                // its say there, and a part lit at all times is a screen)
+                if cockpit(&n) {
+                    let glass = || insts.iter().any(|i| i.node.eq_ignore_ascii_case(&n) && pane(k, &tex, i.material));
+                    if !always && !p.backlights.contains_key(&n) && !glass() {
+                        p.backlights.insert(n, colour);
+                    }
+                    continue;
+                }
+                if !cabin.contains_key(&n) || panes.contains(&n) {
+                    continue;
+                }
+                if always {
+                    p.glowing.insert(n.clone());
+                }
+                p.backlights.insert(n, colour);
+            }
+        }
+        for (names, k, fallback) in csp_lamps(&secs) {
+            let names = names.into_iter().flat_map(|n| if n.contains('?') {
+                let mut v: Vec<String> = cen.keys().filter(|c| crate::car::csp::glob(&n, c)).cloned().collect();
+                v.sort();
+                v
+            } else { vec![n] });
             for n in names {
+                if cabin.contains_key(&n) {
+                    dash.insert(n);
+                    continue;
+                }
                 if !cen.contains_key(&n) || cockpit(&n) || dashy(&n) {
                     continue;
                 }
@@ -494,10 +733,18 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
                     declared_high = true;
                 }
                 add(&mut p, &n, &fun, "csp");
+                if fallback {
+                    whole.insert(n);
+                }
             }
         }
         p.notes.push(format!("lights: CSP config {} ({} lamp mesh(es) more)", path.display(), p.funcs.len().saturating_sub(before)));
     }
+    hints.panes = panes.into_iter().filter(|n| dash.contains(n) || dash.iter().any(|d| over(cabin[n], cabin[d]))).collect();
+    if !dash.is_empty() {
+        p.notes.push(format!("lights: {} light(s) on the dash beside COCKPIT_HR are no lamps of the body ({} pane(s) over the instruments)", dash.len(), hints.panes.len()));
+    }
+    hints.cabin = cabin.into_keys().collect();
     // a front Fog / Tail / Reverse has no channel at the front: drop it
     // (a lamp reaching both ends keeps its low beam and tail lamp)
     let mut spanning = 0;
@@ -529,9 +776,9 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
     // of that mesh in CSP (UV channels); a whole-mesh mask would blink the
     // whole lamp amber: such meshes keep their other functions only (ours).
     let mut shared = 0;
-    for s in p.funcs.values_mut() {
+    for (n, s) in p.funcs.iter_mut() {
         let main = [Func::Low, Func::High, Func::Tail, Func::Brake, Func::Drl].iter().any(|f| s.contains(f));
-        if s.contains(&Func::Indicator) && main {
+        if s.contains(&Func::Indicator) && main && !whole.contains(n) {
             s.remove(&Func::Indicator);
             shared += 1;
         }
@@ -575,6 +822,15 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
     }
     hints.lamps = p.funcs.keys().cloned().collect();
     p.levels = levels(&raw_levels);
+    let alpha: BTreeMap<String, f32> = insts.iter().filter_map(|i| {
+        let m = k.materials.get(i.material).filter(|m| crate::car::materials::blended(m))?;
+        let a = crate::car::materials::own_alpha(m);
+        (a < 1.0).then(|| (i.node.to_lowercase(), a))
+    }).collect();
+    p.sheets = sheet_levels(&light, &alpha, &p.funcs);
+    if !p.sheets.is_empty() {
+        p.notes.push(format!("lights: faint sheets lit as faintly: {}", p.sheets.iter().map(|(n, s)| format!("{n} (1/{})", 1u32 << s)).collect::<Vec<_>>().join(", ")));
+    }
     for (n, s) in &p.funcs {
         let white = s.iter().all(|f| matches!(f, Func::Low | Func::High | Func::Drl));
         if let Some(t) = raw_colour.get(n).and_then(|c| tint_of(*c)).filter(|_| white && front(n)) {
@@ -590,6 +846,9 @@ pub fn prepare(car: &Car, k: &Kn5, insts: &[Inst], f: &Frame, hints: &mut Hints)
             Some((b, t)) => format!("{}_l{b}{t}", group_tag(s)),
             None => group_tag(s),
         };
+        if let Some(s) = p.sheets.get(n) {
+            tag.push_str(&format!("_s{s}"));
+        }
         // a coloured lamp is a section (material) of its own
         if let Some(t) = p.tints.get(n) {
             tag.push_str(&format!("_c{:02x}{:02x}{:02x}", (t[0] * 255.0) as u8, (t[1] * 255.0) as u8, (t[2] * 255.0) as u8));
@@ -664,32 +923,175 @@ fn indicator_lenses(k: &Kn5, insts: &[Inst], f: &Frame, cen: &HashMap<String, ([
 
 /// (FunctionMask1, FunctionMask2) of a function set (see the module header).
 fn masks(s: &BTreeSet<Func>) -> ([u8; 4], [u8; 4]) {
-    let (mut a, mut b) = ([0u8, 0, 0, 255], [0u8, 0, 0, 255]);
+    let mut m = [[0u8, 0, 0, 255]; 2];
     for f in s {
-        match f {
-            Func::High | Func::Fog => a[0] = 255,
-            Func::Low | Func::Brake => a[1] = 255,
-            Func::Drl | Func::Tail => a[2] = 255,
-            Func::Reverse => b[1] = 255,
-            Func::Indicator => b[2] = 255,
-        }
+        let (i, c) = channel(*f);
+        m[i][c] = 255;
     }
-    (a, b)
+    (m[0], m[1])
 }
 
-/// Where an AC1 lamp texture glows, 0..1 per texel (grey image, at most
-/// 512 px): its brightest channel (sRGB) over the 95th percentile of the
-/// texels that are not black, capped at 1. None when the texture is flat
+/// The mask (0, 1) and its channel (r, g, b) a function has.
+fn channel(f: Func) -> (usize, usize) {
+    match f {
+        Func::Drl | Func::Tail => (0, 0),
+        Func::Low | Func::Brake => (0, 1),
+        Func::High | Func::Fog => (0, 2),
+        Func::Indicator => (1, 0),
+        Func::Reverse => (1, 1),
+    }
+}
+
+/// How much of a function's lamps the masks light.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Lit {
+    /// its brightest lamp (the mask, linear: what a tenth of its lit part is over)
+    peak: f32,
+    /// all of them: area times mask (cm2)
+    area: f32,
+}
+
+/// The intensity of a function, reflectors and glass alike (AC1 lights both
+/// the same): its brightest lamp as bright as on stock cars, but no more
+/// light in all than theirs (medians of 21 stock cars: intensity x mask of
+/// the main lamps, and that times their area). At the values of
+/// ks_mazda_mx5_na (tail 3, on glass 0.1) ks_corvette_c7_stingray's tail
+/// lamps, a dark picture on glass, were at 0.02 and
+/// nohesi_ford_mustang_gtd's brake lamps, six full panes, at three times the
+/// light of the brightest stock ones.
+fn strength(f: Func, lit: Lit) -> f32 {
+    // (and the most any of the 73 stock cars has)
+    let (peak, area, most) = match f {
+        Func::Drl => (1.0, 200.0, 10.0),
+        Func::Low => (2.2, 450.0, 10.0),
+        Func::High => (6.7, 2200.0, 30.0),
+        Func::Tail => (0.8, 250.0, 20.0),
+        Func::Brake => (10.0, 1800.0, 60.0),
+        Func::Fog => (5.0, 230.0, 60.0),
+        Func::Reverse => (3.7, 150.0, 10.0),
+        Func::Indicator => (3.2, 550.0, 20.0),
+    };
+    if lit.area <= 0.0 {
+        return peak;
+    }
+    let v = (peak / lit.peak.max(0.1)).min(area / lit.area).clamp(0.1 * peak, most);
+    // (two digits: the light does not hang on the last bits of an area)
+    (v * 100.0).round() / 100.0
+}
+
+/// What the lamp sections light of each function: `mask` per section, the
+/// two masks and the glow map they are times of.
+fn lit_area(plan: &Plan, insts: &[Inst], f: &Frame, mask: &BTreeMap<String, ([[u8; 4]; 2], Option<Image>)>, sec_funcs: &BTreeMap<String, BTreeSet<Func>>) -> BTreeMap<Func, Lit> {
+    let mut out: BTreeMap<Func, Lit> = BTreeMap::new();
+    for s in plan.sections.iter() {
+        let (Some((m, glow)), Some(fs)) = (mask.get(&s.name), sec_funcs.get(&s.name)) else { continue };
+        // (glow, area, at the front) of its surface
+        let tris: Vec<(f32, f32, bool)> = lamp_surface(s, insts, f).into_iter().map(|(uv, a, front)| (glow.as_ref().map_or(1.0, |g| g.px[texel(g, uv)] as f32 / 255.0), a, front)).collect();
+        for &fun in fs {
+            let (k, c) = channel(fun);
+            let level = m[k][c] as f32 / 255.0;
+            let front = |at: bool| match fun {
+                Func::Drl | Func::Low | Func::High => at,
+                Func::Indicator => true,
+                _ => !at,
+            };
+            // (the masks are sRGB)
+            let mut lit: Vec<(f32, f32)> = tris.iter().filter(|t| front(t.2)).map(|t| (crate::car::materials::srgb_lin(level * t.0), t.1)).filter(|t| t.0 > 0.01).collect();
+            lit.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let all: f32 = lit.iter().map(|t| t.1).sum();
+            let mut over = 0.0;
+            let peak = lit.iter().find(|t| { over += t.1; over >= 0.1 * all }).map_or(0.0, |t| t.0);
+            let e = out.entry(fun).or_default();
+            e.peak = e.peak.max(peak);
+            e.area += lit.iter().map(|t| t.0 * t.1).sum::<f32>();
+        }
+    }
+    out
+}
+
+/// Points all over a lamp section: UV, the area each stands for (cm2) and
+/// whether it is at the front.
+fn lamp_surface(s: &crate::car::body::Sec, insts: &[Inst], f: &Frame) -> Vec<([f32; 2], f32, bool)> {
+    let mut out = Vec::new();
+    for (ii, _) in &s.parts {
+        let i = &insts[*ii];
+        for t in 0..i.mesh.index_count() / 3 {
+            let ix = [0, 1, 2].map(|j| i.mesh.index(t * 3 + j) as usize);
+            let p = ix.map(|v| { let q = i.mesh.position(v); f.evo(frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64])) });
+            let (a, b) = ([0, 1, 2].map(|c| p[1][c] - p[0][c]), [0, 1, 2].map(|c| p[2][c] - p[0][c]));
+            let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let area = ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() * 0.5e4) as f32;
+            let uv = ix.map(|v| i.mesh.uv(v));
+            if !area.is_finite() || uv.iter().flatten().any(|v| !v.is_finite()) {
+                continue;
+            }
+            let front = p.iter().map(|q| q[2]).sum::<f64>() > 0.0;
+            // (four a cm2: many lamps are two triangles with a picture)
+            let n = ((area * 4.0) as usize).clamp(1, 1000);
+            for k in 0..n {
+                let (mut r1, mut r2) = (((k as f32 + 0.5) * 0.618_034).fract(), ((k as f32 + 0.5) * 0.754_878).fract());
+                if n == 1 {
+                    (r1, r2) = (1.0 / 3.0, 1.0 / 3.0);
+                } else if r1 + r2 > 1.0 {
+                    (r1, r2) = (1.0 - r1, 1.0 - r2);
+                }
+                out.push(([0, 1].map(|c| uv[0][c] + r1 * (uv[1][c] - uv[0][c]) + r2 * (uv[2][c] - uv[0][c])), area / n as f32, front));
+            }
+        }
+    }
+    out
+}
+
+/// Where a UV is in a picture's bytes.
+fn texel(g: &Image, uv: [f32; 2]) -> usize {
+    let at = |t: f32, n: u32| ((t.rem_euclid(1.0) * n as f32) as u32).min(n - 1);
+    ((at(uv[1], g.h) * g.w + at(uv[0], g.w)) * 4) as usize
+}
+
+/// How bright AC1 lights each texel of a lamp's picture (grey, at most 512
+/// px, of the brightest): its emission is the picture's colour, with the
+/// picture's alpha where AC1 blends the part.
+fn lit_texels(img: &Image, blended: bool) -> Image {
+    let mut img = crate::io::texture::resize_to(img, 512, true);
+    let of = |c: &[u8]| c[0].max(c[1]).max(c[2]) as f32 * if blended { c[3] as f32 / 255.0 } else { 1.0 };
+    let most = img.px.chunks_exact(4).map(of).fold(0.0, f32::max);
+    // (under one of 255 it is black)
+    let k = if most < 1.0 { 0.0 } else { 255.0 / most };
+    for c in img.px.chunks_exact_mut(4) {
+        let v = (of(c) * k + 0.5) as u8;
+        c.copy_from_slice(&[v, v, v, 255]);
+    }
+    img
+}
+
+/// The brightest a lamp's own surface is in its picture (`lit_texels`; what
+/// a two-hundredth of it is over), in half stops: many lamps are a dark patch
+/// of an atlas (nohesi_mitsubishi_evo8's tail and brake lamps at 22 of 255),
+/// and AC1's lamp colours, tens to thousands, light those as white as any.
+fn own_top(lit: &Image, surface: &[([f32; 2], f32, bool)]) -> u8 {
+    let mut of = [0f64; 256];
+    for (uv, a, _) in surface {
+        of[lit.px[texel(lit, *uv)] as usize] += *a as f64;
+    }
+    let all: f64 = of.iter().sum();
+    let (mut over, mut top) = (0.0, 255usize);
+    while top > 0 && (over + of[top]) * 200.0 < all {
+        over += of[top];
+        top -= 1;
+    }
+    let half_stops = (-(top.max(1) as f32 / 255.0).log2() * 2.0).round();
+    if top == 0 { 0 } else { (255.0 * 2f32.powf(-half_stops / 2.0)).round().max(1.0) as u8 }
+}
+
+/// Where a lamp glows, 0..1 per texel (grey): `lit_texels` over its own
+/// brightest (`own_top`), capped at 1. None when that is the same all over
 /// (a uniform mask says the same) or black.
-pub fn glow_map(img: &Image) -> Option<Image> {
-    let img = crate::io::texture::resize_to(img, 512, true);
-    let v: Vec<u8> = img.px.chunks_exact(4).map(|c| c[0].max(c[1]).max(c[2])).collect();
-    let mut lit: Vec<u8> = v.iter().copied().filter(|&x| x > 5).collect();
-    if lit.len() < 16 {
+pub fn glow_map(img: &Image, top: u8) -> Option<Image> {
+    let v: Vec<u8> = img.px.chunks_exact(4).map(|c| c[0]).collect();
+    if top == 0 {
         return None;
     }
-    lit.sort_unstable();
-    let top = lit[lit.len() * 95 / 100].max(1) as f32;
+    let top = top as f32;
     let px: Vec<u8> = v.iter().flat_map(|&x| {
         let w = ((x as f32 / top).min(1.0) * 255.0 + 0.5) as u8;
         [w, w, w, 255]
@@ -739,13 +1141,14 @@ fn colour_props(m: &mut Msg, tint: Option<[f32; 3]>) {
 /// After the body is written: lamp masks and colours, lamp vertex colours,
 /// backlight materials, the lighting system and the physical lights.
 #[allow(clippy::too_many_arguments)]
-pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst], lp: &LampPlan,
+pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst], f: &Frame, lp: &LampPlan,
              written: &[(String, Kind, usize, bool, String)], popups: bool, k: &Kn5, skin: Option<&Path>) -> Result<Vec<String>> {
     let base = format!("content\\cars\\{id}");
     let mut notes = Vec::new();
     // section name -> its function set (from any of its parts' nodes)
     let mut sec_funcs: BTreeMap<String, BTreeSet<Func>> = BTreeMap::new();
     let mut sec_level: BTreeMap<String, (u8, u8)> = BTreeMap::new();
+    let mut sec_sheet: BTreeMap<String, u8> = BTreeMap::new();
     let mut sec_tint: BTreeMap<String, [f32; 3]> = BTreeMap::new();
     for s in plan.sections.iter().filter(|s| s.kind == Kind::Lamp) {
         let mut set = BTreeSet::new();
@@ -762,16 +1165,20 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
             if let Some(l) = lp.levels.get(&n) {
                 sec_level.insert(s.name.clone(), *l);
             }
+            if let Some(l) = lp.sheets.get(&n) {
+                sec_sheet.insert(s.name.clone(), *l);
+            }
         }
         sec_funcs.insert(s.name.clone(), set);
     }
     // the AC1 diffuse a lamp section shows (one texture over all its parts)
     let sec_diffuse: HashMap<String, String> = plan.sections.iter().filter(|s| s.kind == Kind::Lamp).filter_map(|s| {
-        let names: BTreeSet<String> = s.parts.iter().filter_map(|(ii, _)| k.materials.get(insts[*ii].material)?.texture("txDiffuse").map(|t| t.to_lowercase())).collect();
+        let names: BTreeSet<String> = s.parts.iter().filter_map(|(ii, _)| k.materials.get(insts[*ii].material)?.texture("txDiffuse").map(|t| crate::car::materials::unscaled(t).to_lowercase())).collect();
         (names.len() == 1).then(|| (s.name.clone(), names.into_iter().next().unwrap()))
     }).collect();
     let tex = crate::car::materials::Tex::new(k, id);
-    let mut glow_done: HashMap<String, Option<Image>> = HashMap::default();
+    let mut lit_done: HashMap<(String, bool), Option<Image>> = HashMap::default();
+    let mut glow_done: HashMap<(String, bool, u8), Option<Image>> = HashMap::default();
     // ---- materials: masks + colours
     let mut tex_done: HashMap<([u8; 4], String), String> = HashMap::default();
     let mut tex_for = |files: &mut Files, rgba: [u8; 4], srgb: bool, glow: Option<(&str, &Image)>| -> String {
@@ -781,7 +1188,7 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
         }
         let p = match glow {
             Some((n, g)) => {
-                let p = format!("{base}\\texture\\lights\\ext_lights_f_{:02x}{:02x}{:02x}_{}.texture", rgba[0], rgba[1], rgba[2], crate::car::materials::slug(n));
+                let p = format!("{base}\\texture\\lights\\ext_lights_f_{:02x}{:02x}{:02x}_{}.texture", rgba[0], rgba[1], rgba[2], n);
                 patterned_texture(files, &p, rgba, g);
                 p
             }
@@ -796,28 +1203,46 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
     };
     let mut patterned = 0;
     let mut lamp_secs = 0;
+    let mut sec_mask: BTreeMap<String, ([[u8; 4]; 2], Option<Image>)> = BTreeMap::new();
     for (name, kind, _, _, mat) in written {
         if *kind != Kind::Lamp {
             continue;
         }
         let Some(fs) = sec_funcs.get(name) else { continue };
         let Some(mut m) = files.get(mat).and_then(|b| Msg::parse(b).ok()) else { continue };
-        let (mut a, b) = masks(fs);
+        let (mut a, mut b) = masks(fs);
         if let Some(&(lb, lt)) = sec_level.get(name) {
             if a[1] == 255 {
                 a[1] = mask_level(lb);
             }
-            if a[2] == 255 {
-                a[2] = mask_level(lt);
+            if a[0] == 255 {
+                a[0] = mask_level(lt);
+            }
+        }
+        if let Some(&s) = sec_sheet.get(name) {
+            for c in a[..3].iter_mut().chain(b[..3].iter_mut()).filter(|c| **c > 0) {
+                *c = (*c as u32 * mask_level(s) as u32 / 255) as u8;
             }
         }
         // the lens pattern: AC1 lights a lamp as its emissive times its
         // diffuse, so the diffuse's brightness says where the lamp glows
         // (ks_mazda_mx5_nd's tail discs and rings)
-        let glow = sec_diffuse.get(name).and_then(|d| {
-            glow_done.entry(d.clone()).or_insert_with(|| tex.image(d, skin).and_then(|(img, _, _)| glow_map(&img))).as_ref().map(|g| (d.as_str(), g))
+        let sec = plan.sections.iter().find(|s| s.name == *name);
+        let glow = sec.zip(sec_diffuse.get(name)).and_then(|(s, d)| {
+            let blended = s.parts.iter().all(|(ii, _)| k.materials.get(insts[*ii].material).is_some_and(crate::car::materials::blended));
+            let lit = lit_done.entry((d.clone(), blended)).or_insert_with(|| tex.image(d, skin).map(|(img, _, _)| lit_texels(&img, blended))).as_ref()?;
+            let top = own_top(lit, &lamp_surface(s, insts, f));
+            // (AC1 draws nothing of it, lit or not)
+            if top == 0 && blended {
+                (a, b) = ([0, 0, 0, 255], [0, 0, 0, 255]);
+            }
+            let key = (d.clone(), blended, top);
+            let n = format!("{}_{top}{}", crate::car::materials::slug(d), if blended { format!("a{:04x}", crate::car::materials::h64(d.as_bytes()) as u16) } else { String::new() });
+            glow_done.entry(key).or_insert_with(|| glow_map(lit, top)).as_ref().map(|g| (n, g))
         });
+        let glow = glow.as_ref().map(|(n, g)| (n.as_str(), *g));
         patterned += glow.is_some() as usize;
+        sec_mask.insert(name.clone(), ([a, b], glow.map(|g| Image { w: g.1.w, h: g.1.h, px: g.1.px.clone() })));
         let pa = tex_for(files, a, true, glow);
         let pb = tex_for(files, b, true, glow);
         set_slot(&mut m, "FunctionMask1", &pa);
@@ -828,24 +1253,49 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
     }
     // ---- backlights: their own interior sections (alpha cut-outs kept),
     // lit through an emissive map = their colour map
-    let mut back = 0;
+    let (mut back, mut faint) = (0, 0);
     for s in plan.sections.iter().filter(|s| s.interior && s.kind != Kind::Led) {
         let col = s.parts.iter().find_map(|(ii, _)| lp.backlights.get(&insts[*ii].node.to_lowercase()).copied());
-        let Some(col) = col else { continue };
+        // (or one that glows by itself)
+        let own = k.materials.get(s.material).and_then(|m| m.prop("ksEmissive")).map(|p| p.v3).filter(|_| s.kind == Kind::Emissive);
+        let Some(light) = col.or(own) else { continue };
         let Some((_, _, _, _, mat)) = written.iter().find(|w| w.0 == s.name) else { continue };
         let Some(mut m) = files.get(mat).and_then(|b| Msg::parse(b).ok()) else { continue };
-        let h = fx::hue(col);
+        let light_max = light[0].max(light[1]).max(light[2]);
+        // (AC1 lights what the picture shows: a dark one that the material
+        // does without must not make the whole face glow)
+        let pictured = k.materials.get(s.material).is_some_and(|m| m.texture("txDiffuse").is_some_and(|t| !t.is_empty()));
+        if pictured && get_slot(&m, "Base_BaseColorMap").is_none_or(|p| p.is_empty()) {
+            continue;
+        }
+        let print = crate::car::faint::section(&tex, k, s, insts, &m, skin, light_max);
+        if print.is_none() && col.is_none() {
+            continue;
+        }
+        let h = fx::hue(light);
         // AC1 draws txDiffuse x COLOR: the scale of every converted
-        // ksEmissive (materials::EMISSIVE_SCALE)
-        let k = (col[0].max(col[1]).max(col[2]) * crate::car::materials::EMISSIVE_SCALE).clamp(0.1, 4.0);
+        // ksEmissive (materials::EMISSIVE_SCALE), of a faint part as much of
+        // it as its alpha lets through
+        let top = print.as_ref().filter(|p| p.1.faint).map_or(1.0, |p| p.1.top);
+        let level = crate::car::materials::cabin_glow(light_max * top);
         set_prop(&mut m, "Base_EmissiveColor", &[h[0], h[1], h[2], 0.0]);
-        set_prop(&mut m, "Base_EmissiveIntensity", &[k]);
-        if let Some(t) = get_slot(&m, "Base_BaseColorMap") {
+        // (without it the map replaces the colour: a red light on white print
+        // was white)
+        set_prop(&mut m, "Modulation_BaseEmissive", &[1.0]);
+        set_prop(&mut m, "Base_EmissiveIntensity", &[level]);
+        if let Some((img, p)) = print {
+            let maps = crate::car::faint::write(files, &format!("{base}\\texture\\lights\\{}_print", s.name.to_lowercase()), &img, p, light_max, crate::car::faint::tint(k, s), false, tex.most_colour());
+            crate::car::faint::apply(&mut m, &maps, true);
+            faint += 1;
+        } else if let Some(t) = get_slot(&m, "Base_BaseColorMap") {
             set_slot(&mut m, "Base_EmissiveMap", &t);
             set_prop(&mut m, "Base_HasEmissiveMap", &[1.0]);
         }
         files.put(mat, m.encode());
-        back += 1;
+        back += col.is_some() as usize;
+    }
+    if faint > 0 {
+        notes.push(format!("lights: {faint} lit part(s) of the cabin that AC1 hardly draws or whose print is fine, cut by their light"));
     }
     // ---- vertex colours of the lamp sections, every LOD
     let ep = format!("{base}\\meshes\\{stem}_exterior.mesh");
@@ -886,7 +1336,12 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
     let car = actor.msg_mut(103)?;
     let ls_path = car.str(101).unwrap_or_else(|| format!("{base}\\instruments\\{id}.carlightingsystem"));
     let tmpl = files.get(&ls_path).and_then(|b| Msg::parse(b).ok()).unwrap_or_default();
-    files.put(&ls_path, lighting_system(&tmpl, lp, popups).encode());
+    let lit = lit_area(plan, insts, f, &sec_mask, &sec_funcs);
+    let strong: BTreeMap<Func, f32> = lit.iter().map(|(f, l)| (*f, strength(*f, *l))).collect();
+    if !strong.is_empty() {
+        notes.push(format!("lights: intensities {}", strong.iter().map(|(f, v)| format!("{} {v}", f.tag())).collect::<Vec<_>>().join(", ")));
+    }
+    files.put(&ls_path, lighting_system(&tmpl, lp, popups, &strong).encode());
     car.set_str(101, &ls_path);
     // physical lights: front pair (low / high), rear pair (tail / brake), rain
     let mean = |pred: &dyn Fn(&[f32; 3], &BTreeSet<Func>) -> bool| -> Option<[f32; 3]> {
@@ -962,10 +1417,13 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
 
 /// The `.carlightingsystem`: the stock ks_mazda_mx5_na layout (3 switch
 /// stages, flashing high beam, shared brake / reverse / indicator / hazard /
-/// rain sets) with only the functions this car has lamps for. Unknown
-/// fields of the template (the donor's) are kept.
-fn lighting_system(tmpl: &Msg, lp: &LampPlan, popups: bool) -> Msg {
-    let entry = |f: u64, on: f32, glass: f32, emitter: f32, blinker: Option<(&str, f32)>, popup: bool| -> Msg {
+/// rain sets) with only the functions this car has lamps for, at the
+/// intensities `strong` (`strength`). The first stage is the switch's off
+/// position: no tail lamps there (0 of 73 stock cars; daylight lamps on 36).
+/// Unknown fields of the template (the donor's) are kept.
+fn lighting_system(tmpl: &Msg, lp: &LampPlan, popups: bool, strong: &BTreeMap<Func, f32>) -> Msg {
+    let at = |f: Func| strong.get(&f).copied().unwrap_or_else(|| strength(f, Lit::default()));
+    let entry = |f: u64, on: f32, emitter: f32, blinker: Option<(&str, f32)>, popup: bool| -> Msg {
         let mut e = Msg::default();
         if f != 0 {
             e.set_varint(1, f);
@@ -979,7 +1437,7 @@ fn lighting_system(tmpl: &Msg, lp: &LampPlan, popups: bool) -> Msg {
         if emitter > 0.0 {
             e.set_f32(14, emitter);
         }
-        e.set_f32(20, glass);
+        e.set_f32(20, on);
         if let Some((name, _)) = blinker {
             e.set_str(27, name);
         }
@@ -1010,39 +1468,39 @@ fn lighting_system(tmpl: &Msg, lp: &LampPlan, popups: bool) -> Msg {
     };
     let pop = popups;
     let (low, high, tail, drl) = (lp.has(Func::Low), lp.has(Func::High), lp.has(Func::Tail), lp.has(Func::Drl));
-    let flash = |on: bool| set(6, if high { vec![entry(2, 20.0, 0.6, 1.0, Some((if on { "ON_200ms_200ms" } else { "OFF_200ms_200ms" }, 0.2)), pop)] } else { vec![] }, 1.0);
+    let flash = |on: bool| set(6, if high { vec![entry(2, at(Func::High), 1.0, Some((if on { "ON_200ms_200ms" } else { "OFF_200ms_200ms" }, 0.2)), pop)] } else { vec![] }, 1.0);
     let mut stages = Vec::new();
     for st in 1..=3 {
         let mut e = Vec::new();
         if drl {
-            e.push(entry(0, 1.0, 0.05, 0.1, None, false));
+            e.push(entry(0, at(Func::Drl), 0.1, None, false));
         }
         if st >= 2 && low {
-            e.push(entry(1, 2.0, 0.1, 0.3, None, pop));
+            e.push(entry(1, at(Func::Low), 0.3, None, pop));
         }
         if st == 3 && high {
-            e.push(entry(2, 20.0, 0.6, 1.0, None, pop));
+            e.push(entry(2, at(Func::High), 1.0, None, pop));
         }
-        if tail {
-            e.push(entry(3, 3.0, 0.1, 0.1, None, false));
+        if st >= 2 && tail {
+            e.push(entry(3, at(Func::Tail), 0.1, None, false));
         }
         stages.push(stage(vec![set(2, e, 0.0), flash(st < 3)]));
     }
     let blink = Some(("ON_500ms_500ms", 0.5));
     let mut shared = Vec::new();
     if lp.has(Func::Brake) {
-        shared.push(set(4, vec![entry(4, 20.0, 0.6, 1.0, None, false)], 0.0));
+        shared.push(set(4, vec![entry(4, at(Func::Brake), 1.0, None, false)], 0.0));
     }
     if lp.has(Func::Reverse) {
-        shared.push(set(9, vec![entry(6, 6.0, 0.6, 0.0, None, false)], 0.0));
+        shared.push(set(9, vec![entry(6, at(Func::Reverse), 0.0, None, false)], 0.0));
     }
     if lp.has(Func::Indicator) {
         // only the ends that have indicator lamps
         let (f, r) = (lp.ind_front || !lp.ind_rear, lp.ind_rear || !lp.ind_front);
         let side = |fr: u64, rr: u64| -> Vec<Msg> {
             let mut v = Vec::new();
-            if f { v.push(entry(fr, 3.0, 0.3, 0.0, blink, false)); }
-            if r { v.push(entry(rr, 20.0, 1.0, 0.0, blink, false)); }
+            if f { v.push(entry(fr, at(Func::Indicator), 0.0, blink, false)); }
+            if r { v.push(entry(rr, at(Func::Indicator), 0.0, blink, false)); }
             v
         };
         shared.push(set(7, side(7, 9), 0.0));
@@ -1052,7 +1510,7 @@ fn lighting_system(tmpl: &Msg, lp: &LampPlan, popups: bool) -> Msg {
         shared.push(set(10, all, 0.0));
     }
     if lp.has(Func::Fog) {
-        shared.push(set(5, vec![entry(5, 20.0, 0.6, 1.0, None, false)], 0.0));
+        shared.push(set(5, vec![entry(5, at(Func::Fog), 1.0, None, false)], 0.0));
     }
     let mut out = Msg::default();
     for s in stages {
@@ -1095,11 +1553,59 @@ mod tests {
         // a dark lens with one bright ring: the ring glows, the rest less
         let (w, h) = (64u32, 64u32);
         let px: Vec<u8> = (0..w * h).flat_map(|i| if (i / w) % 16 < 4 { [250u8, 20, 20, 255] } else { [60, 5, 5, 255] }).collect();
-        let g = glow_map(&Image { w, h, px }).expect("patterned");
+        let lit = lit_texels(&Image { w, h, px }, false);
+        let at = |v: f32| ([0.1f32, v], 1.0f32, true);
+        assert_eq!(own_top(&lit, &[at(0.01), at(0.15)]), 255);
+        let g = glow_map(&lit, 255).expect("patterned");
         assert_eq!(g.px[0], 255);
         assert!(g.px[(8 * w * 4) as usize] < 80);
+        // a lamp on the dark part alone is as bright as any
+        let dark = own_top(&lit, &[at(0.15), at(0.16)]);
+        assert!((58..68).contains(&dark), "{dark}");
+        assert!(glow_map(&lit, dark).is_none(), "all of it at full");
         // a flat texture gives no pattern
-        assert!(glow_map(&Image { w, h, px: vec![200; (w * h * 4) as usize] }).is_none());
+        assert!(glow_map(&lit_texels(&Image { w, h, px: vec![200; (w * h * 4) as usize] }, false), 255).is_none());
+        // AC1 lights no more of a blended one than it draws
+        let half = Image { w: 2, h: 1, px: vec![200, 200, 200, 255, 200, 200, 200, 51] };
+        assert_eq!((lit_texels(&half, false).px[4], lit_texels(&half, true).px[4]), (255, 51));
+        let clear = lit_texels(&Image { w: 1, h: 1, px: vec![255, 255, 255, 0] }, true);
+        assert_eq!(own_top(&clear, &[at(0.5)]), 0);
+    }
+
+    #[test]
+    fn dash_parts_beside_the_cockpit_are_no_lamps() {
+        // by nohesi_volkswagen_golf_r_mk8's steering wheel: its cluster, a
+        // mirror's repeater, the third brake lamp, a headlamp
+        let w = [0.35, 0.82, 0.46];
+        assert!(in_cabin(([0.23, 0.86, 0.61], [0.47, 0.95, 0.62]), w, false));
+        assert!(!in_cabin(([0.91, 0.94, 0.52], [1.04, 0.97, 0.70]), w, false));
+        assert!(!in_cabin(([-0.22, 1.25, -1.76], [0.22, 1.26, -1.74]), w, false));
+        // (a pair in one mesh is as wide as the car)
+        assert!(!in_cabin(([-0.80, 0.80, 0.52], [0.80, 0.85, 0.70]), w, false));
+        // a pane over a tell-tale, not over a lamp of the body
+        let pane = ([0.23, 0.78, 0.65], [0.51, 0.88, 0.70]);
+        assert!(over(pane, ([0.40, 0.86, 0.70], [0.41, 0.87, 0.70])) && !over(pane, ([0.79, 0.61, 0.87], [0.82, 0.65, 0.95])));
+        // a lit headliner by the config's word, not a headlamp by the same
+        assert!(in_cabin(([-0.6, 1.2, -1.3], [0.6, 1.4, 0.1]), w, true));
+        assert!(!in_cabin(([-0.81, 0.58, 1.68], [0.81, 0.69, 1.93]), w, true));
+        // what a config lights there
+        let sec = |name: &str, k: &[(&str, &str)]| fx::CspSection { name: name.into(), keys: k.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+        let got = csp_backlights(&[sec("EMISSIVE_LIGHT_0", &[("NAME", "Dial"), ("COLOR", "2,2,1,.5")]), sec("EMISSIVE_LIGHT_1", &[("NAME", "Screen"), ("COLOR", "1"), ("OFF_COLOR", "2")]),
+            sec("EMISSIVE_TURNSIGNAL_LEFT_0", &[("NAME", "leftturnint"), ("COLOR", "9,3,0")]),
+            sec("EMISSIVE_1", &[("INPUT", "HEADLIGHTS"), ("NAME", "INT_CLUSTER"), ("COLOR", "3")]), sec("EMISSIVE_2", &[("INPUT", "GEAR_N"), ("NAME", "N"), ("COLOR", "3")])]);
+        assert_eq!(got, [(vec!["dial".to_string()], [1.0, 1.0, 0.5], false), (vec!["screen".to_string()], [2.0; 3], true), (vec!["int_cluster".to_string()], [3.0; 3], false)]);
+        assert_eq!(scripted(&[sec("SCRIPTABLE_DISPLAY_0", &[("MESHES", "INT_Cluster"), ("SCRIPT", "CLUSTER.lua")]), sec("SCRIPTABLE_DISPLAY_1", &[("ACTIVE", "0"), ("MESHES", "B")])]), ["int_cluster"]);
+    }
+
+    #[test]
+    fn faint_sheets_are_lit_faintly() {
+        // nohesi_mercedes_c63_amg_w204_blackseries: 255 x 0.02 at alpha 0.05
+        // before a low beam of 100; one alone is as bright as any
+        let set = |f: Func| [f].into_iter().collect::<BTreeSet<Func>>();
+        let funcs: BTreeMap<String, BTreeSet<Func>> = [("sheet", Func::Low), ("bulb", Func::Low), ("alone", Func::Reverse)].map(|(n, f)| (n.to_string(), set(f))).into();
+        let light: BTreeMap<String, f32> = [("sheet", 5.1), ("bulb", 100.0), ("alone", 3.0)].map(|(n, l)| (n.to_string(), l)).into();
+        let alpha: BTreeMap<String, f32> = [("sheet", 0.05), ("alone", 0.1)].map(|(n, l)| (n.to_string(), l)).into();
+        assert_eq!(sheet_levels(&light, &alpha, &funcs), [("sheet".to_string(), 8u8)].into());
     }
 
     #[test]
@@ -1116,6 +1622,20 @@ mod tests {
         let mut zs = vec![-1.9; 95];
         zs.extend(vec![0.5; 5]);
         assert!(!reaches_both(&zs));
+    }
+
+    #[test]
+    fn csp_lamps_by_range_and_fallback() {
+        // nohesi_ford_mustang_gtd's config
+        let sec = |name: &str, k: &[(&str, &str)]| fx::CspSection { name: name.into(), keys: k.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+        let run = sec("EMISSIVE_TURNSIGNAL_LEFT_0", &[("RANGE_PREFIX", "EXT_TL_L_"), ("RANGE_START_INDEX", "0"), ("RANGE_END_INDEX", "2"),
+            ("COLOR", "50,4,0,1"), ("FALLBACK_HEADLIGHTS_COLOR", "50,4,0,0.25"), ("FALLBACK_BRAKES_COLOR", "50,4,0,.7")]);
+        let row: Vec<String> = (0..3).map(|i| format!("ext_tl_l_{i}")).collect();
+        assert_eq!(csp_lamps(&[run]), [(row.clone(), Some(Func::Indicator), false), (row.clone(), Some(Func::Drl), true), (row, Some(Func::Brake), true)]);
+        // a section without a type is what its fallback says, one switched off nothing
+        let stop = |on: &str| sec("EMISSIVE_1", &[("ACTIVE", on), ("NAME", "EXT_TL_CHMSL"), ("FALLBACK_BRAKES_COLOR", "50,5,0,3")]);
+        assert_eq!(csp_lamps(&[stop("1"), stop("0")]), [(vec!["ext_tl_chmsl".to_string()], Some(Func::Brake), true)]);
+        assert_eq!(csp_lamps(&[sec("EMISSIVE_LIGHT_0", &[("NAME", "A"), ("FALLBACK_BRAKES_COLOR", "0")])]), [(vec!["a".to_string()], None, false)]);
     }
 
     #[test]
@@ -1142,19 +1662,36 @@ mod tests {
     #[test]
     fn mask_channels() {
         let s: BTreeSet<Func> = [Func::Low, Func::High].into_iter().collect();
-        assert_eq!(masks(&s), ([255, 255, 0, 255], [0, 0, 0, 255]));
+        assert_eq!(masks(&s), ([0, 255, 255, 255], [0, 0, 0, 255]));
         let s: BTreeSet<Func> = [Func::Tail, Func::Brake].into_iter().collect();
-        assert_eq!(masks(&s).0, [0, 255, 255, 255]);
-        let s: BTreeSet<Func> = [Func::Indicator].into_iter().collect();
-        assert_eq!(masks(&s).1, [0, 0, 255, 255]);
+        assert_eq!(masks(&s).0, [255, 255, 0, 255]);
+        let s: BTreeSet<Func> = [Func::Indicator, Func::Fog].into_iter().collect();
+        assert_eq!(masks(&s), ([0, 0, 255, 255], [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn lamps_as_bright_as_stock_ones() {
+        // a dark picture on glass (ks_corvette_c7_stingray), a bright small
+        // lamp, six full panes (nohesi_ford_mustang_gtd), none
+        let e = |f: Func, peak: f32, area: f32| strength(f, Lit { peak, area }) * peak;
+        assert!(e(Func::Tail, 0.23, 90.0) > 0.5 && (e(Func::Tail, 0.76, 60.0) - 0.8).abs() < 0.02);
+        assert!(e(Func::Brake, 1.0, 830.0) < 3.0 && e(Func::Brake, 0.45, 60.0) > 9.0);
+        // a brake lamp stays well over the tail lamp of the same pane
+        assert!(strength(Func::Brake, Lit { peak: 1.0, area: 800.0 }) > 5.0 * strength(Func::Tail, Lit { peak: 1.0, area: 800.0 }));
+        assert_eq!(strength(Func::Tail, Lit::default()), 0.8);
+        assert!(strength(Func::Tail, Lit { peak: 0.001, area: 1.0 }) <= 8.0 && strength(Func::High, Lit { peak: 0.1, area: 1.0 }) == 30.0 && strength(Func::Brake, Lit { peak: 1.0, area: 1e6 }) >= 1.0);
     }
 
     #[test]
     fn system_only_has_functions_with_lamps() {
         let mut lp = LampPlan::default();
         lp.funcs.insert("head".into(), [Func::Low, Func::High].into_iter().collect());
-        let m = lighting_system(&Msg::default(), &lp, false);
+        lp.funcs.insert("back".into(), [Func::Tail].into_iter().collect());
+        let m = lighting_system(&Msg::default(), &lp, false, &[(Func::Low, 1.5)].into_iter().collect());
         assert_eq!(m.subs(1).len(), 3);
+        // the switch's off position lights nothing, the next low beam and tail
+        let main = |i: usize| -> Vec<(u64, f32, f32)> { m.subs(1)[i].subs(1)[0].subs(3).iter().map(|e| (e.varint(1).unwrap_or(0), e.f32(3).unwrap(), e.f32(20).unwrap())).collect() };
+        assert_eq!((main(0), main(1)), (vec![], vec![(1, 1.5, 1.5), (3, 0.8, 0.8)]));
         // no brake / indicator lamps: an empty shared stage
         assert!(m.sub(20).unwrap().subs(1).is_empty());
         assert_eq!(m.subs(23).len(), 3);

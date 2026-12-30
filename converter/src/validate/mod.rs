@@ -572,6 +572,7 @@ pub fn car(kspkg: &Path, game: &Game) -> Result<Report> {
         let own: Vec<String> = files.keys().cloned().collect();
         batches::check(&id, &own, &get, &mut r);
     }
+    check_children(&files, game, &mut r);
     // rig: needles, car / driver clips, tyres at rest, wheel-carried bones
     let rig = crate::validate::rigcheck::check(&files, &id);
     for w in rig.warnings {
@@ -619,6 +620,34 @@ pub fn car(kspkg: &Path, game: &Game) -> Result<Report> {
     }
     check_class(&files, &id, kspkg, &mut r);
     Ok(r)
+}
+
+/// The materials that are children of another (`material::not_shown`).
+fn check_children(files: &BTreeMap<String, Vec<u8>>, game: &Game, r: &mut Report) {
+    let low: crate::det::HashMap<String, &Vec<u8>> = files.iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+    let (mut state, mut lost) = (Vec::new(), Vec::new());
+    for (k, b) in files.iter().filter(|(k, _)| k.to_lowercase().ends_with(".material")) {
+        let Some(m) = Msg::parse(b).ok() else { continue };
+        let Some(p) = m.str(20).filter(|p| !p.is_empty()) else { continue };
+        let Some(parent) = low.get(&p.to_lowercase()).map(|b| b.to_vec()).or_else(|| game.read(&p)).and_then(|b| Msg::parse(&b).ok()) else {
+            r.err(format!("{k}: no parent material {p}"));
+            continue;
+        };
+        let name = k.rsplit('\\').next().unwrap_or("").to_string();
+        let (s, l) = crate::io::material::not_shown(&m, &parent);
+        if s {
+            state.push(name.clone());
+        }
+        if !l.is_empty() {
+            lost.push(format!("{name} ({})", l.iter().take(4).cloned().collect::<Vec<_>>().join(" ")));
+        }
+    }
+    if !state.is_empty() {
+        r.err(format!("{} material(s) whose blend state is not their parent's, which the game takes (a cut-out is drawn whole): {}", state.len(), state.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if !lost.is_empty() {
+        r.warn(format!("{} material(s) with values unlike their parent's that they do not flag as their own (the game shows the parent's): {}", lost.len(), lost.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+    }
 }
 
 /// The car's class and menu tags (car::class): one drivetrain (agreeing

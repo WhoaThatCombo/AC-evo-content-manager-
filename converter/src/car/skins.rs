@@ -88,8 +88,8 @@ pub struct Decided {
     /// a matte over a metallic paint (`materials::finish_params`)
     pub metallic: bool,
     /// "csp" (a car-paint template of the car's / the skin's CSP config),
-    /// "ac1" (the AC1 paint's reflection), "name" (the skin's names) or
-    /// "default" (solid)
+    /// "ac1" (the AC1 paint's reflection), "name" (the skin's names),
+    /// "silver" (`silver`) or "default" (solid)
     pub from: &'static str,
 }
 
@@ -127,12 +127,25 @@ pub fn ac1_matte(refl: f32, exp: f32) -> bool {
     refl < 0.15 && exp < 15.0
 }
 
+/// Whether a livery mostly of colour `c` (linear, `dominant`; `share` of
+/// the paint) that nothing else describes is a silver: 55 of the 62 stock
+/// paints in a neutral grey of 0.1..0.5 are metallics, the others go by the
+/// names here (ks_mercedes_c9's silver was a matt grey plate). The pearls'
+/// parameters: with the 0.85 of a metallic its white number fields would
+/// mirror the asphalt.
+pub fn silver(c: [f32; 3], share: f32, names: &str) -> bool {
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    // (a name with another colour: bsk_subaru_legacy_touring_bpe's Obsidian Black)
+    let solid = ["nardo", "cement", "crayon", "chalk", "primer", "solid", "flat", "classic", "stone", "black", "nero", "noir", "schwarz", "carbon"].iter().any(|w| names.to_lowercase().contains(w));
+    share >= 0.3 && (0.1..0.5).contains(&hi) && lo >= 0.85 * hi && !solid
+}
+
 /// The paint finish of every livery and paint material: the CSP car-paint
 /// templates that pick the material in that skin first (the skin's own
 /// `ext_config.ini` over the car's config; within one, the later section),
 /// then AC1's own paint values (`ac1_matte`: matte only - AC1 data does not
 /// tell a metallic from a solid), then the skin's names
-/// (`finish_from_name`), else solid.
+/// (`finish_from_name`), a colour only metallics have (`silver`), else solid.
 pub struct Finishes {
     by: crate::det::HashMap<(String, usize), Decided>,
     pub notes: Vec<String>,
@@ -173,6 +186,9 @@ impl Finishes {
                     Decided { finish: Finish::Matte, metallic, from: "ac1" }
                 } else if let Some((f, mt)) = named {
                     Decided { finish: f, metallic: mt, from: "name" }
+                } else if Some(mi) == main && !m.name.to_lowercase().contains("carbon") && dominant(tex, k, mi, &samples, Some(&sk.dir), materials::Tone::lit(m, false))
+                    .is_some_and(|(c, share)| silver(c, share, &format!("{} {}", sk.folder, sk.display))) {
+                    Decided { finish: Finish::Pearl, metallic: true, from: "silver" }
                 } else {
                     Decided { finish: Finish::Solid, metallic: false, from: "default" }
                 };
@@ -302,7 +318,7 @@ fn main_paint(k: &Kn5, mat: usize) -> (bool, f64) {
 /// and weight (world area) of stratified samples on every triangle (about
 /// 60000 in all), leaving out the faces turned to the ground (an F1 car's
 /// black floor is a third of its paint surface).
-fn surface_samples(k: &Kn5, mat: usize) -> Vec<([f32; 2], f32)> {
+pub(crate) fn surface_samples(k: &Kn5, mat: usize) -> Vec<([f32; 2], f32)> {
     let nodes = shown(k);
     let mut tris: Vec<([[f32; 2]; 3], f32)> = Vec::new();
     for (n, wm) in nodes {
@@ -344,8 +360,8 @@ fn surface_samples(k: &Kn5, mat: usize) -> Vec<([f32; 2], f32)> {
 /// `Tex::albedo` bakes (diffuse x the detail where the alpha lets it
 /// through, paint tone; a tiled detail layer as its mean; a textured layer's
 /// texels left out), binned at 16 levels per sRGB channel, weighted by
-/// area; the mean of the fullest bin.
-fn dominant(tex: &Tex, k: &Kn5, mat: usize, samples: &[([f32; 2], f32)], skin: Option<&std::path::Path>) -> Option<[f32; 3]> {
+/// area; the mean of the fullest bin, and that bin's share of the area.
+fn dominant(tex: &Tex, k: &Kn5, mat: usize, samples: &[([f32; 2], f32)], skin: Option<&std::path::Path>, tone: materials::Tone) -> Option<([f32; 3], f32)> {
     let m = &k.materials[mat];
     let dname = m.texture("txDiffuse")?;
     let (img, _, _) = tex.image(dname, skin)?;
@@ -357,7 +373,7 @@ fn dominant(tex: &Tex, k: &Kn5, mat: usize, samples: &[([f32; 2], f32)], skin: O
     let skip_layer = tiled.as_ref().is_some_and(|t| t.3);
     let layered = tiled.map(|(d, _, _, _)| {
         let mu = materials::mean(&d);
-        [0, 1, 2].map(|c| materials::srgb_lin(mu[c]).powf(0.75))
+        tone.share([0, 1, 2].map(|c| materials::srgb_lin(mu[c])))
     });
     let det = if layered.is_none() {
         m.texture("txDetail").filter(|_| materials::uses_detail(m)).and_then(|n| tex.image(n, skin)).map(|(d, _, _)| {
@@ -381,14 +397,12 @@ fn dominant(tex: &Tex, k: &Kn5, mat: usize, samples: &[([f32; 2], f32)], skin: O
             continue;
         }
         let a = c[3] as f32 / 255.0;
-        let v: [f32; 3] = [0, 1, 2].map(|k| {
-            let l = materials::srgb_lin(c[k] as f32 / 255.0);
-            match (&layered, &det) {
-                (Some(lm), _) => materials::paint_tone(l) * (a + lm[k] * (1.0 - a)),
-                (None, Some(d)) => materials::paint_tone(l * (d[k] + (1.0 - d[k]) * a)),
-                (None, None) => materials::paint_tone(l),
-            }
-        });
+        let l: [f32; 3] = [0, 1, 2].map(|k| materials::srgb_lin(c[k] as f32 / 255.0));
+        let v = match (&layered, &det) {
+            (Some(lm), _) => { let v = tone.rgb(l); [0, 1, 2].map(|k| v[k] * (a + lm[k] * (1.0 - a))) }
+            (None, Some(d)) => tone.rgb([0, 1, 2].map(|k| l[k] * (d[k] + (1.0 - d[k]) * a))),
+            (None, None) => tone.rgb(l),
+        };
         let q = v.map(|l| ((materials::lin_srgb(l.clamp(0.0, 1.0)) * 15.0).round() as u16).min(15));
         let e = bins.entry(q[0] << 8 | q[1] << 4 | q[2]).or_insert(([0.0; 3], 0.0));
         for k in 0..3 {
@@ -396,9 +410,11 @@ fn dominant(tex: &Tex, k: &Kn5, mat: usize, samples: &[([f32; 2], f32)], skin: O
         }
         e.1 += wgt as f64;
     }
+    // (in the bins' order: float sums)
+    let all: f64 = { let mut v: Vec<_> = bins.iter().map(|(q, b)| (*q, b.1)).collect(); v.sort_by_key(|x| x.0); v.iter().map(|x| x.1).sum() };
     // the fullest bin (ties: the lower key, for determinism)
     let (_, (s, n)) = bins.into_iter().max_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then(b.0.cmp(&a.0)))?;
-    Some([0, 1, 2].map(|k| (s[k] / n) as f32))
+    Some(([0, 1, 2].map(|k| (s[k] / n) as f32), (n / all) as f32))
 }
 
 fn srgb_hex(c: [f32; 3]) -> String {
@@ -692,8 +708,10 @@ pub fn write(files: &mut Files, ident: &Identity, car: &Car, k: &Kn5, sections: 
         let colour = paint_secs.first().and_then(|ps| {
             let m = &k.materials[ps.material];
             let sk = skin.map(|s| (s.folder.as_str(), s.dir.as_path()));
-            let mean = tex.albedo(files, m, sk, true, 1.0).map(|(_, c)| c);
-            let dom = dominant(tex, k, ps.material, &paint_samples, sk.map(|s| s.1));
+            let d = fin.of(skin.map(|s| s.folder.as_str()), ps.material);
+            let tone = materials::Tone::lit(m, d.metallic || matches!(d.finish, Finish::Metallic | Finish::Pearl | Finish::Chrome));
+            let mean = tex.albedo(files, m, sk, tone, None).map(|(_, c)| c);
+            let dom = dominant(tex, k, ps.material, &paint_samples, sk.map(|s| s.1), tone).map(|d| d.0);
             if li == 0 {
                 if let (Some(d), Some(mu)) = (dom, mean) {
                     notes.push(format!("skins: {} colour {} (dominant; the mean is {}) from {}", skin_name, srgb_hex(d), srgb_hex(mu), ps.name));
@@ -1027,7 +1045,8 @@ mod tests {
         crate::car::csp::apply(&car.dir, &car.folder, &mut k);
         let paint = paint_of(&car, &k);
         let main = k.materials.iter().position(|m| m.name.eq_ignore_ascii_case(main))?;
-        let tex = Tex::new(&k, "t");
+        let mut tex = Tex::new(&k, "t");
+        assert!(tex.unique_path(&Files::default(), "d", "black_null").ends_with("black_null_c.texture"), "a name of its own, not the empty map's");
         let f = Finishes::decide(&car, &k, &paint, &tex);
         Some((car.skins.iter().map(|s| (s.clone(), f.of(Some(s), main))).collect(), f.notes))
     }
@@ -1075,6 +1094,15 @@ mod tests {
         assert_eq!(get_slot(&r, "FunctionMask1").as_deref(), Some("mask.texture"));
         assert_eq!(get_prop(&r, "Base_Roughness", 1).unwrap(), vec![0.2]);
         assert_eq!(get_prop(&r, "LowBeamColor", 4).unwrap()[1], 0.7);
+    }
+
+    #[test]
+    fn a_neutral_mid_grey_is_a_silver() {
+        // ks_mercedes_c9's 00_sauber_63; not a blue, a white, a black, a
+        // grey named as a solid one, a livery of many colours
+        assert!(silver([0.227, 0.233, 0.227], 0.5, "00_sauber_63"));
+        assert!(!silver([0.2, 0.25, 0.4], 0.5, "") && !silver([0.58; 3], 0.5, "") && !silver([0.02; 3], 0.5, ""));
+        assert!(!silver([0.2; 3], 0.5, "Nardo_Grey") && !silver([0.2; 3], 0.1, "") && !silver([0.12; 3], 0.5, "05 Obsidian Black"));
     }
 
     #[test]

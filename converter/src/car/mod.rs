@@ -16,21 +16,26 @@ pub mod brand;
 pub mod class;
 pub mod body;
 pub mod cameras;
+pub mod covers;
 pub mod csp;
+pub mod cutouts;
 pub mod dashcheck;
 pub mod dashfont;
 pub mod display;
 pub mod driver;
 pub mod exhaust;
+pub mod faint;
 pub mod frame;
 pub mod fx;
 pub mod geometry;
 pub mod identity;
 pub mod leds;
+pub mod lever;
 pub mod lights;
 pub mod materials;
 pub mod needles;
 pub mod physics;
+pub mod rim;
 pub mod script;
 pub mod skins;
 pub mod sr;
@@ -306,8 +311,8 @@ fn functions(files: &mut Files, id: &str, stem: &str, car: &Car, k: &crate::ac1:
     let mut notes = Vec::new();
     let popups = anim.clips.iter().any(|c| c.slots.contains(&119));
     let skin = skins::list(car).into_iter().next().map(|s| s.dir);
-    notes.extend(lights::write(files, id, stem, plan, insts, lamp_plan, written, popups, k, skin.as_deref())?);
-    notes.extend(leds::write(files, id, plan, insts, led_plan, written)?);
+    notes.extend(lights::write(files, id, stem, plan, insts, f, lamp_plan, written, popups, k, skin.as_deref())?);
+    notes.extend(leds::write(files, id, plan, insts, led_plan, written, k, skin.as_deref())?);
     let body = mesh_bounds(files, &format!("content\\cars\\{id}\\meshes\\{stem}_exterior.mesh"));
     let cams = cameras::eye(car, f, body);
     notes.extend(cameras::write(files, id, car, f, &cams, body)?);
@@ -443,9 +448,15 @@ pub fn convert(o: &Opts) -> Result<Report> {
     let donor_ext = files.get(&format!("{base}\\meshes\\{stem}_exterior.mesh")).map(|b| body::bones_of(b)).unwrap_or_default();
     let d = frame.datum;
     let mut anim = animparts::plan(&animparts::Input { k: &k, ac1_dir: &car.dir, data: &car.data, ah: [d[0] as f32, d[1] as f32, d[2] as f32] });
+    let mut tex = materials::Tex::new(&k, &id);
+    hints.lenses = tex.lenses();
+    if !hints.lenses.is_empty() {
+        let mut v: Vec<&String> = hints.lenses.iter().collect();
+        v.sort();
+        notes.push(format!("lamps: red or amber glass: {}", v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+    }
     let plan = body::plan(&k, &insts, &frame, &hints, &donor_ext, Some(&mut anim));
     notes.extend(plan.notes.iter().cloned());
-    let mut tex = materials::Tex::new(&k, &id);
     tex.default_skin = car.skins.first().cloned();
     let default_skin = car.skins.first().map(|s| (s.as_str(), car.skin_dir(s)));
     // optional: low-resolution colour maps upscaled first (ACECONV_UPSCALE)
@@ -515,7 +526,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
     notes.extend(collider(&mut files, &car, &frame, &id, &stem, body_bounds));
     // the driver last: a failed driver stage is rolled back, the donor's stays
     files.begin();
-    match driver::write(&mut files, &id, &car, &frame) {
+    match driver::write(&mut files, &id, &car, &frame, rim::Rim::of_car(&insts, &frame).as_ref(), lever::Lever::of_car(&insts, &frame).as_ref()) {
         Ok(n) => {
             files.commit();
             notes.extend(n);
@@ -525,6 +536,7 @@ pub fn convert(o: &Opts) -> Result<Report> {
             notes.push(format!("driver: failed ({e:#}) - the donor's driver kept"));
         }
     }
+    notes.extend(cutouts::write(&mut files, &id, &tex)?);
     let pruned = prune(&mut files, &id);
     notes.extend(tex.notes.iter().cloned());
     notes.push(format!("textures: {} written, {:.0} MB of mips; {} unreferenced donor files pruned", tex.count, tex.bytes as f64 / 1048576.0, pruned));

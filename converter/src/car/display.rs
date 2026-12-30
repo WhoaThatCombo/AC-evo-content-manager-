@@ -973,7 +973,7 @@ fn backdrop(k: &crate::ac1::kn5::Kn5, insts: &[crate::car::geometry::Inst], live
     let (x0, x1, y0, y1) = (-rect[2], -rect[0], -rect[3], -rect[1]);
     for i in insts {
         let Some(mat) = k.materials.get(i.material) else { continue };
-        let Some(tn) = mat.texture("txDiffuse") else { continue };
+        let Some(tn) = mat.texture("txDiffuse").map(crate::car::materials::picture_name) else { continue };
         // the glass over a screen is not its picture
         let sh = mat.shader.to_lowercase();
         if sh.contains("glass") || sh.contains("windscreen") || mat.name.to_lowercase().contains("glass") {

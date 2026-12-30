@@ -45,10 +45,24 @@
 //!   feet visibly press. The clutch layer stays empty as on stock (the
 //!   brake layer drives the same leg).
 //! - H-shifter (105..107): where AC1 has `shift.ksanim`, the approach is the
-//!   AC1 hand path to the lever (resampled to the donor's 32 frames), the
+//!   AC1 hand path to the lever (resampled to the donor's 32 frames; the arm
+//!   alone where the clip's body sits in another car's seat), the
 //!   shift itself the hand held at the lever; else those slots are emptied.
 //! - idle, handbrake and the paddle layers are emptied (their arm motion is
 //!   the donor's car).
+//!
+//! # Hands on this car's wheel
+//!
+//! The AC1 clip is followed as it is on the cars it was made for (all of
+//! Kunos' own: the palms within 3 cm of the rim's middle). A fifth of the
+//! mods carry another car's clip, whose hands go round a wheel in another
+//! place and of another size: they floated beside this one. `car::rim`
+//! measures the rim off the model and reads the wheel the hands go round off
+//! the clip; hands further than `OFF_RIM` from the one are moved onto it from
+//! the other, frame by frame: same clock angle, same hold, same way of taking
+//! the wheel again. The arms follow by IK, the shoulders come forward and
+//! then the back leans where they are too short, and the way to the gear
+//! lever begins on the rim and ends where the clip has the lever.
 //!
 //! A failed stage leaves the donor's driver (the caller rolls the journal
 //! back).
@@ -61,6 +75,8 @@ use anyhow::{anyhow, bail, Result};
 use crate::ac1::car::{find_ci, Car};
 use crate::car::anim::encode_clip;
 use crate::car::frame::{self, Frame, M4};
+use crate::car::lever::Lever;
+use crate::car::rim::{ease, grip, Rest, Rim, Ring};
 use crate::files::Files;
 use crate::io::pb::{Msg, Val};
 
@@ -286,8 +302,11 @@ impl Ac1 {
 /// The AC1 driver's joints: `driver_base_pos.knh`, or, where that has none
 /// (ks_porsche_908_lh, ks_mazda_787b, ks_porsche_911_gt1), the driver model's
 /// own (`content\\driver\\<driver3d.ini NAME>.kn5`), which AC1 then poses with
-/// the steer clip alone - so only with a clip that moves the hips. The text
-/// says what the knh lacks.
+/// the steer clip alone - so only with a clip that moves the hips. A mod can
+/// name a model that is not installed (driver_no_helmet:
+/// nohesi_toyota_chaser_jzx100, nohesi_mercedes_c63_amg_w204_blackseries):
+/// one of AC1's own then, they share the skeleton. The text says what the knh
+/// lacks.
 fn rig(car: &Car, datum: [f64; 3]) -> (Option<Ac1>, &'static str) {
     let has = |n: &[(String, M4, Option<String>)]| n.iter().any(|n| n.0 == "DRIVER:RIG_Hips");
     let knh = find_ci(&car.dir, "driver_base_pos.knh");
@@ -303,7 +322,8 @@ fn rig(car: &Car, datum: [f64; 3]) -> (Option<Ac1>, &'static str) {
     }
     let model = || -> Option<Vec<(String, M4, Option<String>)>> {
         let dir = find_ci(car.dir.parent()?.parent()?, "driver")?;
-        let b = std::fs::read(find_ci(&dir, &format!("{}.kn5", d3.get("MODEL", "NAME")?.trim()))?).ok()?;
+        let named = [d3.get("MODEL", "NAME").unwrap_or("").trim(), "driver_no_HANS", "driver"];
+        let b = std::fs::read(named.iter().find_map(|n| find_ci(&dir, &format!("{n}.kn5")))?).ok()?;
         let k = crate::ac1::kn5::parse(&b).ok()?;
         fn walk(n: &crate::ac1::kn5::Node, parent: Option<&str>, out: &mut Vec<(String, M4, Option<String>)>) {
             let l = match &n.kind {
@@ -415,6 +435,195 @@ fn solve_body(p: &mut Pose, jt: &HashMap<String, V3>) -> Result<()> {
     Ok(())
 }
 
+// ------------------------------------------------------------ on the rim --
+
+/// Where one arm is to go: the hand's matrix (its place wanted, whether the
+/// arm gets there or not) and the elbow.
+#[derive(Clone, Copy)]
+struct Arm {
+    hand: M4,
+    elbow: V3,
+}
+
+/// A solved arm as the clip wants it.
+fn wanted(p: &Pose, jt: &HashMap<String, V3>, s: &Side) -> Result<Arm> {
+    let mut hand = p.world(s.hand);
+    hand[12..15].copy_from_slice(&j(jt, s.a_hand)?);
+    Ok(Arm { hand, elbow: j(jt, s.a_fore)? })
+}
+
+/// Further from the middle of the rim than this and a closed hand does not
+/// hold it (straight ahead, or half the time within a quarter turn). Of
+/// Kunos' own 177 cars the furthest is at 2.7 cm and the median at 1.4.
+pub const OFF_RIM: f64 = 0.03;
+/// A hand whose middle is this near to the gear lever's surface has it. On
+/// Kunos' cars whose lever moves it is 2 cm off (median), 8 at most.
+const AT_LEVER: f64 = 0.10;
+/// Whether a shift clip whose driver sits elsewhere was made on this car's
+/// lever all the same: its hand ends there as it is, and nearer than by its
+/// arm alone, which is what AC1 shows and what is taken otherwise.
+fn made_for_it(whole: f64, arm: f64) -> bool {
+    whole < AT_LEVER && whole < arm - 0.01
+}
+/// How far a shoulder comes forward for a hand out of reach.
+const SHOULDER: f64 = 25.0;
+/// How far the whole back leans forward for what the shoulders do not reach.
+const LEAN: f64 = 12.0;
+
+/// How far the hands are from the rim: the worse one's, straight ahead or the
+/// median over a quarter turn each way.
+pub fn off_rim(hands: &[[M4; 2]], rim: &Rim) -> f64 {
+    (0..2).map(|side| {
+        let d = |k: usize| rim.off(grip(&hands[k][side], side), turn_of(k, hands.len()));
+        let mut v: Vec<f64> = (0..hands.len()).filter(|&k| turn_of(k, hands.len()).abs() < 1.58).map(d).collect();
+        v.sort_by(f64::total_cmp);
+        d((hands.len() - 1) / 2).max(v[v.len() / 2])
+    }).fold(0.0, f64::max)
+}
+
+/// The wheel's angle at a frame of a steer clip, radians clockwise.
+fn turn_of(k: usize, n: usize) -> f64 {
+    (k as f64 / (n - 1) as f64 * 2.0 - 1.0) * std::f64::consts::TAU
+}
+
+/// How the hands of a clip came onto the car's rim.
+struct Moved {
+    ring: Ring,
+    rim: Rim,
+    rest: [Rest; 2],
+}
+
+/// Put an arm's hand at `to` (its place and its turn), the elbow towards
+/// `elbow`; a shoulder too far away comes forward.
+fn place(p: &mut Pose, s: &Side, to: &M4, elbow: V3) {
+    let t = pos(to);
+    let reach = (len(sub(p.p(s.fore), p.p(s.arm))) + len(sub(p.p(s.hand), p.p(s.fore)))) * 0.99;
+    let c = p.p(s.clave);
+    let a = sub(p.p(s.arm), c);
+    let turn = from_to(a, sub(t, c));
+    let w = p.world(s.clave);
+    let full = dot(norm(a), norm(sub(t, c))).clamp(-1.0, 1.0).acos().to_degrees();
+    let axis = norm(cross(a, sub(t, c)));
+    if full > 1e-3 && len(sub(t, p.p(s.arm))) > reach {
+        // (the least turn that reaches, by halves of a degree)
+        for k in 1..=(SHOULDER * 2.0) as usize {
+            let deg = (k as f64 * 0.5).min(full);
+            let r = if deg < full { axis_angle(axis, deg.to_radians()) } else { turn };
+            p.set_world(s.clave, &rotate_about(&w, c, &r));
+            if len(sub(t, p.p(s.arm))) <= reach || deg >= full {
+                break;
+            }
+        }
+    }
+    p.ik(s.arm, s.fore, s.hand, t, elbow);
+    let mut h = *to;
+    h[12..15].copy_from_slice(&p.p(s.hand));
+    p.set_world(s.hand, &h);
+}
+
+/// Hands that do not hold the car's own wheel are put onto it. The clip of
+/// such a mod was made for another car, whose wheel the hands' way shows
+/// (`Ring`): what they do there they do here. The shoulders come forward where
+/// the arms are too short, the back leans for the rest. Hands on the rim, and
+/// those that go round no wheel, stay as they are.
+fn onto_rim(seat: &mut Pose, poses: &mut [Pose], arms: &[[Arm; 2]], rim: &Rim, notes: &mut Vec<String>) -> Option<Moved> {
+    let sides = [&LEFT, &RIGHT];
+    let hands = |poses: &[Pose]| -> Vec<[M4; 2]> { poses.iter().map(|p| sides.map(|s| p.world(s.hand))).collect() };
+    let was = off_rim(&hands(poses), rim);
+    if was < OFF_RIM {
+        return None;
+    }
+    let n = poses.len();
+    let points: Vec<V3> = (0..n).filter(|&k| turn_of(k, n).abs() < 2.52).flat_map(|k| [0, 1].map(|i| grip(&arms[k][i].hand, i))).collect();
+    let Some(ring) = Ring::of(&points, rim) else {
+        notes.push(format!("driver: the hands are {:.0} cm off the steering wheel's rim and go round no wheel of their own - left there", was * 100.0));
+        return None;
+    };
+    let mid = (n - 1) / 2;
+    let rest = [0, 1].map(|i| ring.rest(&arms[mid][i].hand, i, rim));
+    let [Some(l), Some(r)] = rest else { return None };
+    let m = Moved { ring, rim: rim.clone(), rest: [l, r] };
+    let to: Vec<[Arm; 2]> = arms.iter().enumerate().map(|(k, a)| [0, 1].map(|i| {
+        let hand = m.ring.onto(&a[i].hand, i, rim, turn_of(k, n), &m.rest[i]);
+        Arm { hand, elbow: add(a[i].elbow, scale(sub(pos(&hand), pos(&a[i].hand)), 0.5)) }
+    })).collect();
+    let all = |seat: &Pose, lean: f64| -> Vec<Pose> {
+        let back = leaned(seat, lean);
+        poses.iter().zip(&to).map(|(p, t)| {
+            let mut p = p.clone();
+            p.local.insert("A_Abdom_LW".into(), back.local["A_Abdom_LW"]);
+            for (s, t) in sides.iter().zip(t) {
+                place(&mut p, s, &t.hand, t.elbow);
+            }
+            p
+        }).collect()
+    };
+    // what is still short within a third of a turn, where the hands stay on
+    let short = |v: &[Pose]| (0..n).filter(|&k| turn_of(k, n).abs() < 2.1).flat_map(|k| [0, 1].map(|i| len(sub(v[k].p(sides[i].hand), pos(&to[k][i].hand))))).fold(0.0, f64::max);
+    let mut lean = 0.0;
+    let mut out = all(seat, lean);
+    while short(&out) > 0.01 && lean < LEAN {
+        lean += 2.0;
+        out = all(seat, lean);
+    }
+    let now = off_rim(&hands(&out), rim);
+    if now > was * 0.7 {
+        notes.push(format!("driver: the hands are {:.0} cm off the steering wheel's rim ({:.0} cm if moved) - left there", was * 100.0, now * 100.0));
+        return None;
+    }
+    *seat = leaned(seat, lean);
+    for b in ["LEFT_Shoulder", "LeftArm", "LeftForeArm", "LeftHand", "RIGHT_Shoulder", "RightArm", "RighttForeArm", "RightHand"] {
+        seat.local.insert(b.into(), out[mid].local[b]);
+    }
+    notes.push(format!("driver: the steer clip is another car's (a wheel of {:.0} cm, {:.0} cm away, the hands {:.1} cm off this rim) - its hands put onto this one of {:.0} cm: {:.1} cm off, {:.0} and {:.0} degrees from the top{}",
+        m.ring.r * 200.0, len(sub(m.ring.hub, rim.middle())) * 100.0, was * 100.0, rim.radius().0 * 200.0, now * 100.0, m.ring.held(&arms[mid][0].hand, 0).0.to_degrees(), m.ring.held(&arms[mid][1].hand, 1).0.to_degrees(),
+        if lean > 0.0 { format!(", the back leaning {lean:.0} degrees further forward to reach it") } else { String::new() }));
+    poses.clone_from_slice(&out);
+    Some(m)
+}
+
+/// The seated driver with the back further forward, the head as it was.
+fn leaned(seat: &Pose, deg: f64) -> Pose {
+    let mut p = seat.clone();
+    if deg > 0.0 {
+        let (back, head) = (p.world("A_Abdom_LW"), p.world("A_Neck"));
+        // (about x, up goes to z: forward)
+        p.set_world("A_Abdom_LW", &rotate_about(&back, pos(&back), &axis_angle([1.0, 0.0, 0.0], deg.to_radians())));
+        let mut h = head;
+        h[12..15].copy_from_slice(&p.p("A_Neck"));
+        p.set_world("A_Neck", &h);
+    }
+    p
+}
+
+impl Moved {
+    /// The hand on its way to the gear lever: off the rim it holds now, onto
+    /// the clip's own way as it comes to the lever. `first` is where that way
+    /// begins, `rest` where the clip's hand is on its wheel, `end` the lever.
+    fn on_the_way(&self, p: &mut Pose, w: &Arm, s: &Side, side: usize, first: V3, rest: V3, end: V3) {
+        let all = len(sub(end, first));
+        // a way that does not begin by the clip's wheel stays (Kunos' cars:
+        // 7 cm from where the hand holds it, 15 at most)
+        if len(sub(first, rest)) > 0.2 || all < 0.05 {
+            return;
+        }
+        let k = ease(len(sub(end, pos(&w.hand))) / all);
+        let on = self.ring.onto(&w.hand, side, &self.rim, 0.0, &self.rest[side]);
+        let mut to = w.hand;
+        for i in 0..16 {
+            to[i] += (on[i] - to[i]) * k;
+        }
+        // (a blend of two turns of one hand: its lengths back)
+        for r in 0..3 {
+            let l = |m: &M4| len([m[r * 4], m[r * 4 + 1], m[r * 4 + 2]]);
+            let f = l(&w.hand) / l(&to).max(1e-9);
+            (0..3).for_each(|c| to[r * 4 + c] *= f);
+        }
+        let elbow = add(w.elbow, scale(sub(pos(&to), pos(&w.hand)), 0.5));
+        place(p, s, &to, elbow);
+    }
+}
+
 // ----------------------------------------------------------------- driver --
 
 fn read_anim(files: &Files, path: &str) -> Option<Vec<(String, Vec<M4>)>> {
@@ -452,6 +661,23 @@ fn slot_paths(actor: &Msg) -> HashMap<u32, String> {
     out
 }
 
+/// Where the driver's hands are, by the clips of a car in EVO form (stock or
+/// ours): left and right at every frame of a layer (101 the steer clip, 107
+/// the way to the gear lever) over the seated pose.
+pub fn hands(files: &Files, id: &str, layer: u32) -> Option<Vec<[M4; 2]>> {
+    let actor = Msg::parse(files.get(&format!("content\\cars\\{id}\\{id}.actor"))?).ok()?;
+    let slots = slot_paths(&actor);
+    let seat = read_anim(files, slots.get(&109)?)?;
+    let steer = read_anim(files, slots.get(&layer)?)?;
+    let mut p = Pose { local: HashMap::default(), parent: RIG.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+    p.local.extend(seat.iter().filter_map(|(b, f)| Some((b.clone(), *f.first()?))));
+    let n = steer.iter().map(|t| t.1.len()).max()?;
+    Some((0..n).map(|k| {
+        p.local.extend(steer.iter().filter_map(|(b, f)| Some((b.clone(), *f.get(k).or(f.last())?))));
+        [p.world(LEFT.hand), p.world(RIGHT.hand)]
+    }).collect())
+}
+
 fn ksanim(car: &Car, name: &str) -> Option<Vec<crate::ac1::ksanim::Track>> {
     let p = find_ci(&car.dir.join("animations"), name)?;
     crate::ac1::ksanim::read(&std::fs::read(p).ok()?).ok()
@@ -485,11 +711,20 @@ fn orbit(a: V3, b: V3, c: V3) -> f64 {
 const EYE_ABOVE_HEAD: f64 = 0.09;
 const EYE_AHEAD_OF_HEAD: f64 = 0.12;
 
+/// Idle, handbrake and the paddles: moves made for the donor's car.
+const DONOR_LAYERS: [u32; 5] = [110, 115, 112, 113, 114];
+
+/// The bones of a clip as poses have them, frame by frame.
+fn clip_of<'a>(poses: &[Pose], like: &'a [(String, Vec<M4>)]) -> Vec<(&'a str, Vec<M4>)> {
+    like.iter().map(|(b, _)| (b.as_str(), poses.iter().map(|p| p.local.get(b).copied().unwrap_or(frame::I4)).collect())).collect()
+}
+
 /// No usable AC1 rig (a mod's driver_base_pos.knh that is a copy of some
 /// car's node tree, w_datsun_240z): the donor's whole seated driver moved so
 /// its head sits under car.ini DRIVEREYES, instead of left at the donor's
 /// seat (its head came through the datsun's roof, on the wrong side).
-fn seat_at_eye(files: &mut Files, car: &Car, f: &Frame, pos_path: &str, donor_pos: &[(String, Vec<M4>)], rest: &Pose, why: &str) -> Result<Vec<String>> {
+#[allow(clippy::too_many_arguments)]
+fn seat_at_eye(files: &mut Files, car: &Car, f: &Frame, pos_path: &str, donor_pos: &[(String, Vec<M4>)], rest: &Pose, why: &str, steer: (&str, &[(String, Vec<M4>)]), rim: Option<&Rim>) -> Result<Vec<String>> {
     let ci = car.ini("car.ini");
     let e = ci.nums("GRAPHICS", "DRIVEREYES");
     if e.len() < 3 {
@@ -505,21 +740,34 @@ fn seat_at_eye(files: &mut Files, car: &Car, f: &Frame, pos_path: &str, donor_po
     w[13] += d[1];
     w[14] += d[2];
     seat.set_world("A_Hips", &w);
+    // his hands go round the donor's wheel: onto this car's
+    let mut notes = Vec::new();
+    let mut poses: Vec<Pose> = (0..steer.1.iter().map(|t| t.1.len()).max().unwrap_or(0)).map(|k| {
+        let mut p = seat.clone();
+        p.local.extend(steer.1.iter().filter_map(|(b, f)| Some((b.clone(), *f.get(k).or(f.last())?))));
+        p
+    }).collect();
+    let arms: Vec<[Arm; 2]> = poses.iter().map(|p| [&LEFT, &RIGHT].map(|s| Arm { hand: p.world(s.hand), elbow: p.p(s.fore) })).collect();
+    let moved = rim.filter(|_| poses.len() > 1).and_then(|r| onto_rim(&mut seat, &mut poses, &arms, r, &mut notes));
+    if moved.is_some() {
+        files.put(steer.0, encode_clip(&stem_of(steer.0), &clip_of(&poses, steer.1)));
+    }
     let n = donor_pos.iter().map(|(_, fr)| fr.len()).max().unwrap_or(201).max(1);
     let tracks: Vec<(&str, Vec<M4>)> = donor_pos.iter().map(|(b, fr)| {
         let mut v = fr.clone();
-        if b == "A_Hips" {
+        if b == "A_Hips" || moved.is_some() {
             v = vec![seat.local[b.as_str()]; n];
         }
         (b.as_str(), v)
     }).collect();
     files.put(pos_path, encode_clip(&stem_of(pos_path), &tracks));
     let h = seat.p("A_Head");
-    Ok(vec![format!("driver: {why} - the donor's driver moved under DRIVEREYES by ({:.2}, {:.2}, {:.2}): head ({:.2}, {:.2}, {:.2}); its hands stay the donor's",
-        d[0], d[1], d[2], h[0], h[1], h[2])])
+    notes.insert(0, format!("driver: {why} - the donor's driver moved under DRIVEREYES by ({:.2}, {:.2}, {:.2}): head ({:.2}, {:.2}, {:.2}); its hands stay the donor's",
+        d[0], d[1], d[2], h[0], h[1], h[2]));
+    Ok(notes)
 }
 
-pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<String>> {
+pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame, rim: Option<&Rim>, lever: Option<&Lever>) -> Result<Vec<String>> {
     let base = format!("content\\cars\\{id}");
     let ap = format!("{base}\\{id}.actor");
     let mut actor = Msg::parse(files.get(&ap).ok_or_else(|| anyhow!("no actor"))?)?;
@@ -538,7 +786,13 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
     }
     let (ac1, why) = rig(car, f.datum);
     let Some(ac1) = ac1 else {
-        return seat_at_eye(files, car, f, &pos_path, &donor_pos, &base_pose, why);
+        let notes = seat_at_eye(files, car, f, &pos_path, &donor_pos, &base_pose, why, (&steer_path, &donor_steer), rim)?;
+        // (they would put him back into the donor's seat)
+        for s in DONOR_LAYERS {
+            set_slot(&mut actor, s, None)?;
+        }
+        files.put(&ap, actor.encode());
+        return Ok(notes);
     };
     let donor_rest = base_pose.clone();
     let mid = |fr: &Vec<M4>| fr[(fr.len() - 1) / 2];
@@ -566,10 +820,6 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
     };
     let mut seat = base_pose.clone();
     solve_body(&mut seat, &jt0)?;
-    let names_pos: Vec<String> = donor_pos.iter().map(|(b, _)| b.clone()).collect();
-    let pos_frames = donor_pos.iter().map(|(_, fr)| fr.len()).max().unwrap_or(201).max(1);
-    let tracks: Vec<(&str, Vec<M4>)> = names_pos.iter().map(|b| (b.as_str(), vec![seat.local[b]; pos_frames])).collect();
-    files.put(&pos_path, encode_clip(&stem_of(&pos_path), &tracks));
     let hips = seat.p("A_Hips");
     let head = seat.p("A_Head");
     notes.push(format!("driver: stock driver seated per {}: hips ({:.2}, {:.2}, {:.2}), head ({:.2}, {:.2}, {:.2}); hands {:.3} / {:.3} m from the AC1 wrists",
@@ -577,9 +827,10 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
         hips[0], hips[1], hips[2], head[0], head[1], head[2],
         len(sub(seat.p("LeftHand"), j(&jt0, "RIG_HAND_L")?)), len(sub(seat.p("RightHand"), j(&jt0, "RIG_HAND_R")?))));
     // steer: 201 frames, -360..+360
-    let steer_names: Vec<String> = donor_steer.iter().map(|(b, _)| b.clone()).collect();
     let n_out = 201usize;
-    let mut steer_tracks: Vec<Vec<M4>> = vec![Vec::with_capacity(n_out); steer_names.len()];
+    let mut poses: Vec<Pose> = Vec::with_capacity(n_out);
+    // where the clip wants the hands (the arms may be too short) and elbows
+    let mut arms: Vec<[Arm; 2]> = Vec::with_capacity(n_out);
     match &steer {
         Some(tr) => {
             let n = tr.iter().map(|t| t.frames.len()).max().unwrap_or(1);
@@ -626,22 +877,24 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
                 }
                 solve_arm(&mut p, &jt, &LEFT)?;
                 solve_arm(&mut p, &jt, &RIGHT)?;
-                for (ti, b) in steer_names.iter().enumerate() {
-                    steer_tracks[ti].push(p.local.get(b).copied().unwrap_or(frame::I4));
-                }
+                arms.push([wanted(&p, &jt, &LEFT)?, wanted(&p, &jt, &RIGHT)?]);
+                poses.push(p);
             }
             notes.push(format!("driver: steer layer from {steer_name} (LOCK {lock:.0}, {n} frames) as a full turn, 201 frames{}", if lock < 359.0 || lock > 361.0 { ", faded to the pose one turn back past 180 deg" } else { "" }));
         }
         None => {
             // no AC1 clip: the seat, arms held (the wheel turns under the grip)
-            for (ti, b) in steer_names.iter().enumerate() {
-                steer_tracks[ti] = vec![seat.local.get(b).copied().unwrap_or(frame::I4); n_out];
-            }
+            poses = vec![seat.clone(); n_out];
+            arms = vec![[wanted(&seat, &jt0, &LEFT)?, wanted(&seat, &jt0, &RIGHT)?]; n_out];
             notes.push("driver: no AC1 steer clip - hands held at the seat pose".into());
         }
     }
-    let st: Vec<(&str, Vec<M4>)> = steer_names.iter().zip(steer_tracks).map(|(b, v)| (b.as_str(), v)).collect();
-    files.put(&steer_path, encode_clip(&stem_of(&steer_path), &st));
+    let moved = rim.and_then(|r| onto_rim(&mut seat, &mut poses, &arms, r, &mut notes));
+    let names_pos: Vec<String> = donor_pos.iter().map(|(b, _)| b.clone()).collect();
+    let pos_frames = donor_pos.iter().map(|(_, fr)| fr.len()).max().unwrap_or(201).max(1);
+    let tracks: Vec<(&str, Vec<M4>)> = names_pos.iter().map(|b| (b.as_str(), vec![seat.local[b]; pos_frames])).collect();
+    files.put(&pos_path, encode_clip(&stem_of(&pos_path), &tracks));
+    files.put(&steer_path, encode_clip(&stem_of(&steer_path), &clip_of(&poses, &donor_steer)));
     // pedals: the donor's motion relative to its seat, on ours
     let mut pedal_notes = Vec::new();
     // (the clutch slot stays empty, as on stock: the brake layer already
@@ -677,8 +930,51 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
     if let (Some(tr), Some(ap_path), Some(ch_path)) = (&shift, &approach, &change) {
         let n = tr.iter().map(|t| t.frames.len()).max().unwrap_or(1);
         let moves = |nm: &str| tr.iter().any(|t| t.node == nm && t.frames.iter().any(|m| (0..16).any(|i| (m[i] - t.frames[0][i]).abs() > 1e-3)));
-        let side = if moves("DRIVER:RIG_Arm_R") || moves("DRIVER:RIG_HAND_R") { Some(&RIGHT) } else if moves("DRIVER:RIG_Arm_L") || moves("DRIVER:RIG_HAND_L") { Some(&LEFT) } else { None };
+        // AC1 moves the right arm, the left one with INVERT_SHIFTING_HANDS; a
+        // clip where only the other one goes anywhere means that one
+        let invert = d3.num("SHIFT_ANIMATION", "INVERT_SHIFTING_HANDS").unwrap_or(0.0) > 0.0;
+        let goes = |s: &&Side| moves(&format!("DRIVER:{}", s.a_arm)) || moves(&format!("DRIVER:{}", s.a_hand));
+        let side = if invert { [&LEFT, &RIGHT] } else { [&RIGHT, &LEFT] }.into_iter().find(goes);
         if let Some(sd) = side {
+            // AC1 plays only the tracks from RIG_Clave_R (_L) down, blended in
+            // over the steer clip's pose (acs.exe binds the shift clip to that
+            // node's subtree, 0xf978b and 0x208b80). A clip of another car has
+            // its whole driver, in that car's seat (up to 2.5 m away, 85
+            // mods): the arm alone is what AC1 shows. (On Kunos' cars the two
+            // clips have one body to 3 cm and it is all the same.)
+            let alone = |f: f64| -> HashMap<String, M4> {
+                let mut m = steer.as_ref().map(|s| ac1_frame(s, (s.iter().map(|t| t.frames.len()).max().unwrap_or(1) - 1) as f64 / 2.0)).unwrap_or_default();
+                m.extend(ac1_frame(tr, f).into_iter().filter(|(n, _)| ["RIG_Clave", "Arm", "HAND_"].iter().any(|a| n.contains(a))));
+                m
+            };
+            let elsewhere = len(sub(j(&ac1.joints(&alone(0.0)), sd.a_hand)?, j(&ac1.joints(&ac1_frame(tr, 0.0)), sd.a_hand)?)) > 0.05;
+            let whole = |f: f64| ac1.joints(&ac1_frame(tr, f));
+            let end = (n - 1) as f64;
+            // some of those clips were made on this car's lever all the same,
+            // with a driver who sits elsewhere: then the hand goes there
+            let right = std::ptr::eq(sd, &RIGHT) as usize;
+            let holds = |jt: HashMap<String, V3>| -> Result<V3> {
+                let mut p = seat.clone();
+                solve_arm(&mut p, &jt, sd)?;
+                Ok(grip(&p.world(sd.hand), right))
+            };
+            let off = |p: V3| lever.map_or(f64::MAX, |l| l.off(p));
+            let (arm_off, whole_off) = if elsewhere { (off(holds(ac1.joints(&alone(end)))?), off(holds(whole(end))?)) } else { (0.0, 0.0) };
+            let own_lever = made_for_it(whole_off, arm_off);
+            // (it starts as the one that starts nearer to the hand on the wheel)
+            let wheel = grip(&arms[(n_out - 1) / 2][right].hand, right);
+            let from_whole = own_lever && len(sub(holds(whole(0.0))?, wheel)) <= len(sub(holds(ac1.joints(&alone(0.0)))?, wheel));
+            let at = |f: f64| {
+                if !elsewhere || from_whole {
+                    return whole(f);
+                }
+                let mut a = ac1.joints(&alone(f));
+                if own_lever {
+                    let (b, k) = (whole(f), ease(f / end));
+                    a.iter_mut().for_each(|(n, v)| *v = lerp(*v, b[n], k));
+                }
+                a
+            };
             let dn = read_anim(files, ap_path).map(|c| c.len()).unwrap_or(22);
             let arm_bones: Vec<String> = RIG.iter().map(|x| x.0.to_string()).filter(|b| {
                 let mut q = b.clone();
@@ -693,11 +989,19 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
             let frames_ap = 32usize;
             let mut ap_tracks: Vec<Vec<M4>> = vec![Vec::new(); arm_bones.len()];
             let mut last = seat.clone();
+            let mut first: Option<V3> = None;
             for kf in 0..frames_ap {
                 let fa = (n - 1) as f64 * kf as f64 / (frames_ap - 1) as f64;
-                let jt = ac1.joints(&ac1_frame(tr, fa));
+                let jt = at(fa);
                 let mut p = seat.clone();
                 solve_arm(&mut p, &jt, sd)?;
+                if let Some(m) = &moved {
+                    let w = wanted(&p, &jt, sd)?;
+                    let first = *first.get_or_insert(pos(&w.hand));
+                    let rest = pos(&arms[(n_out - 1) / 2][right].hand);
+                    let end = at(end);
+                    m.on_the_way(&mut p, &w, sd, right, first, rest, j(&end, sd.a_hand)?);
+                }
                 for (ti, b) in arm_bones.iter().enumerate() {
                     ap_tracks[ti].push(p.local[b]);
                 }
@@ -708,10 +1012,15 @@ pub fn write(files: &mut Files, id: &str, car: &Car, f: &Frame) -> Result<Vec<St
             let ch: Vec<(&str, Vec<M4>)> = arm_bones.iter().map(|b| (b.as_str(), vec![last.local[b]; 22])).collect();
             files.put(ch_path, encode_clip(&stem_of(ch_path), &ch));
             shifted = true;
-            notes.push(format!("driver: H-shifter layers from shift.ksanim ({} hand)", if std::ptr::eq(sd, &LEFT) { "left" } else { "right" }));
+            notes.push(format!("driver: H-shifter layers from shift.ksanim ({} hand{})", if std::ptr::eq(sd, &LEFT) { "left" } else { "right" },
+                match (elsewhere, own_lever) {
+                    (true, true) => format!(", the clip's driver sits in another seat but its hand ends {:.0} cm from this car's lever (by its arm alone {:.0} cm): it goes there", whole_off * 100.0, arm_off * 100.0),
+                    (true, false) => ", its arm on this car's driver: the clip's own sits in another seat".into(),
+                    _ => String::new(),
+                }));
         }
     }
-    let mut emptied = vec![110u32, 115, 112, 113, 114];
+    let mut emptied = DONOR_LAYERS.to_vec();
     if !shifted {
         emptied.extend([105, 106, 107]);
     }
@@ -790,6 +1099,14 @@ mod tests {
         assert!((v[1] - 1.0).abs() < 1e-9 && v[0].abs() < 1e-9);
         let a = twist_angle([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         assert!((a - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_shift_clip_made_on_the_cars_own_lever_is_kept() {
+        // the Monster, the Aasbo A90 and the Golf R; the Impala, the viper,
+        // a name that is no lever, and a car that names none
+        assert!([(0.006, 0.29), (0.002, 0.11), (0.012, 0.059)].iter().all(|d| made_for_it(d.0, d.1)));
+        assert!(![(0.37, 0.029), (0.049, 0.05), (0.62, 0.66), (f64::MAX, f64::MAX)].iter().any(|d| made_for_it(d.0, d.1)));
     }
 
     #[test]

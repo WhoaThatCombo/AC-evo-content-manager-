@@ -84,3 +84,96 @@ fn every_car_gets_a_disc() {
         }
     }
 }
+
+/// The clips and the actor of the donor.
+fn donor_clips() -> Option<impl Fn() -> aceconv::files::Files> {
+    let donor = aceconv::files::load_donor(&aceconv::donor::paths().ok()?.0, aceconv::car::identity::DONOR_ID).unwrap();
+    Some(move || {
+        let mut files = aceconv::files::Files::default();
+        files.map = donor.map.iter().filter(|(p, _)| p.ends_with(".actor") || p.ends_with(".animation")).map(|(a, b)| (a.clone(), b.clone())).collect();
+        files
+    })
+}
+
+/// The hand that changes gear ends at the car's own lever on mods whose shift
+/// clip has its driver in another seat, both where the clip hits it as it is
+/// and where its arm alone does. Measured against the lever's own triangles;
+/// without the lever the converter takes the arm alone, as AC1 does (skipped
+/// without the cars or the donor).
+#[test]
+fn the_hand_finds_the_gear_lever() {
+    use aceconv::car::{driver, lever::Lever, rim::{self, Rim}};
+    let Some((cars, donor)) = cars_dir().zip(donor_clips()) else { return };
+    let id = aceconv::car::identity::DONOR_ID;
+    // (centimetres from the lever by the arm alone, and what is written)
+    for (name, arm, now) in [
+        ("tspl_monster_vamotora_zEdit_FIXED", 20.0, 2.0), ("fredric_aasbo_a90_2024", 10.0, 1.0), ("bdc_streetspec_aristo_v4", 15.0, 2.0), ("avrp_falcon_xa_72", 15.0, 2.0),
+        ("nohesi_volkswagen_golf_r_mk8", 5.0, 2.0), ("nohesi_realistic_toyota_supra_mk5_adro", 8.0, 4.0),
+        ("chevrolet_impala", 0.0, 4.0), ("nohesituned_nsx-r", 0.0, 7.0), ("ks_mazda_miata", 0.0, 2.0),
+    ] {
+        let Ok(car) = aceconv::ac1::car::Car::open(&cars.join(name)) else { continue };
+        let k = car.kn5().unwrap();
+        let f = aceconv::car::frame::Frame::build(&car, &k);
+        let insts = aceconv::car::geometry::flatten(&k, &mut Vec::new());
+        let lever = Lever::of_car(&insts, &f).unwrap();
+        let rim = Rim::of_car(&insts, &f);
+        let run = |l: Option<&Lever>| {
+            let mut files = donor();
+            driver::write(&mut files, id, &car, &f, rim.as_ref(), l).unwrap();
+            let (way, wheel) = (driver::hands(&files, id, 107).unwrap(), driver::hands(&files, id, 101).unwrap());
+            let (a, b) = (way[0], way[way.len() - 1]);
+            let side = (0..2).find(|&s| a[s] != b[s]).unwrap();
+            let g = |m: &[f64; 16]| rim::grip(m, side);
+            let (p, q) = (g(&a[side]), g(&wheel[wheel.len() / 2][side]));
+            let start = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+            // (no jump on the way)
+            let step = way.windows(2).map(|w| { let (a, b) = (g(&w[0][side]), g(&w[1][side])); (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt() }).fold(0.0, f64::max);
+            (lever.off(g(&b[side])) * 100.0, start * 100.0, step * 100.0, files.map)
+        };
+        let (a, b) = (run(None), run(Some(&lever)));
+        println!("{name}: {:.1} {:.1} {:.1}, {:.1} {:.1} {:.1}", a.0, a.1, a.2, b.0, b.1, b.2);
+        assert!(a.0 >= arm && b.0 < now, "{name}: {:.1} {:.1}", a.0, b.0);
+        assert!(b.1 < a.1 + 0.1 && b.2 < 10.0, "{name}: {:.1} {:.1} {:.1}", a.1, b.1, b.2);
+        assert_eq!(a.3 == b.3, arm == 0.0, "{name}");
+    }
+}
+
+/// The driver holds the wheel of the car he sits in: on a car with its own
+/// clip nothing is touched, on mods with another car's clip (17 and 6 cm off)
+/// the hands come onto the rim (skipped without the cars or the donor).
+#[test]
+fn hands_are_on_the_rim() {
+    use aceconv::car::{driver, lever::Lever, rim::Rim};
+    let Some((cars, donor)) = cars_dir().zip(donor_clips()) else { return };
+    let id = aceconv::car::identity::DONOR_ID;
+    for (name, own) in [("ks_mazda_miata", true), ("ks_ferrari_f2004", true), ("nohesi_kimera_evo37_kz", false), ("nohesi_370z_widebody", false), ("j8_subaru_typer_ver6_99", false)] {
+        let Ok(car) = aceconv::ac1::car::Car::open(&cars.join(name)) else { continue };
+        let k = car.kn5().unwrap();
+        let f = aceconv::car::frame::Frame::build(&car, &k);
+        let insts = aceconv::car::geometry::flatten(&k, &mut Vec::new());
+        let rim = Rim::of_car(&insts, &f).unwrap();
+        let lever = Lever::of_car(&insts, &f);
+        let run = |r: Option<&Rim>| {
+            let mut files = donor();
+            driver::write(&mut files, id, &car, &f, r, lever.as_ref()).unwrap();
+            let steer = driver::hands(&files, id, 101).unwrap();
+            // (the way to the lever, after the hands on the wheel)
+            let way = driver::hands(&files, id, 107).map(|w| (steer[(steer.len() - 1) / 2], w[0], w[w.len() - 1]));
+            (files.map, driver::off_rim(&steer, &rim), way)
+        };
+        let (clip, was, clip_way) = run(None);
+        let (now, is, way) = run(Some(&rim));
+        assert_eq!(clip == now, own, "{name}: {was} {is}");
+        assert_eq!(was < driver::OFF_RIM, own, "{name}: {was}");
+        assert!(is < if own { driver::OFF_RIM } else { 0.015 }, "{name}: {is}");
+        // the way to the gear lever begins as far from the hand on this wheel
+        // as from the clip's on its own, and ends at the clip's lever (which
+        // a shoulder that comes forward reaches better)
+        if let (Some(a), Some(b), false) = (clip_way, way, own) {
+            let s = (0..2).find(|&s| a.1[s] != a.2[s]).unwrap();
+            let d = |a: &[f64; 16], b: &[f64; 16]| (12..15).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+            let (was, is) = (d(&a.0[s], &a.1[s]), d(&b.0[s], &b.1[s]));
+            assert!((was - is).abs() < 0.03 && d(&a.2[s], &b.2[s]) < 0.05, "{name}: {was} {is} {}", d(&a.2[s], &b.2[s]));
+        }
+    }
+}

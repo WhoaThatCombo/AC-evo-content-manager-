@@ -196,7 +196,8 @@ pub fn decode_dds(b: &[u8]) -> Result<Image> {
     let data = &b[off..];
     let (wu, hu) = (w as usize, h as usize);
     let (size, decode): (usize, Blocks) = match kind.as_str() {
-        "DXT1" => (8, texture2ddecoder::decode_bc1),
+        // (its fourth colour is no colour at all in the blocks of three: a hole)
+        "DXT1" => (8, texture2ddecoder::decode_bc1a),
         "DXT2" | "DXT3" => (16, texture2ddecoder::decode_bc2),
         "DXT4" | "DXT5" => (16, texture2ddecoder::decode_bc3),
         "ATI1" | "BC4U" => (8, texture2ddecoder::decode_bc4),
@@ -582,6 +583,12 @@ pub fn encode(img: &Image, fmt: Fmt, srgb: bool, source_name: &str) -> Encoded {
     Encoded { header: header(img, fmt, source_name, &p), mips: p.out }
 }
 
+/// `encode` with mip levels of the caller's own, the largest first.
+pub fn encode_levels(levels: &[Image], fmt: Fmt, source_name: &str) -> Encoded {
+    let p = paged_levels(&levels.iter().map(Cow::Borrowed).collect::<Vec<_>>(), fmt);
+    Encoded { header: header(&levels[0], fmt, source_name, &p), mips: p.out }
+}
+
 /// `encode` over many images, identical pixels encoded once (a livery set
 /// shares suits, gloves, helmets). ⚠ The duplicates are grouped BEFORE the
 /// parallel work: an earlier version made copies wait on a lock inside the
@@ -624,6 +631,10 @@ fn paged_to(img: &Image, fmt: Fmt, srgb: bool, most: usize) -> Paged {
         let n = half(levels.last().unwrap(), srgb);
         levels.push(Cow::Owned(n));
     }
+    paged_levels(&levels, fmt)
+}
+
+fn paged_levels(levels: &[Cow<Image>], fmt: Fmt) -> Paged {
     let (tw, th) = fmt.tile();
     let trb = fmt.row_bytes(tw);
     let block_rows = |h: u32| if fmt.block() { h.div_ceil(4).max(1) } else { h };
@@ -631,7 +642,7 @@ fn paged_to(img: &Image, fmt: Fmt, srgb: bool, most: usize) -> Paged {
     let mut out: Vec<u8> = vec![0; pages as usize * PAGE];
     let mut at = 0;
     let (mut first, mut count) = (Vec::new(), Vec::new());
-    for lvl in &levels {
+    for lvl in levels {
         let enc = encode_mip(lvl, fmt);
         let rb = fmt.row_bytes(lvl.w);
         let cols = lvl.w.div_ceil(tw).max(1);
@@ -744,13 +755,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_bmp_is_read() {
+        // 2 x 1, 32 bits a pixel, bottom up: red, white
+        let mut b = b"BM".to_vec();
+        for v in [62u32, 0, 54, 40, 2, 1, 1 | 32 << 16, 0, 8, 0, 0, 0, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend([0, 0, 255, 0, 255, 255, 255, 0]);
+        let i = decode_any(&b).unwrap();
+        assert_eq!((i.w, i.h, &i.px[..]), (2, 1, &[255, 0, 0, 255, 255, 255, 255, 255][..]));
+    }
+
     /// Decoded in strips a picture is the one the decoder makes in one go.
     #[test]
     fn strips_make_the_whole_picture() {
         let (w, h) = (70, 150);
         let mut x = 1u32;
         let data: Vec<u8> = (0..18 * 38 * 16).map(|_| { x = x.wrapping_mul(0x9e37_79b9).rotate_left(7) ^ 0x55; x as u8 }).collect();
-        let kinds: [(usize, Blocks); 6] = [(8, texture2ddecoder::decode_bc1), (16, texture2ddecoder::decode_bc2), (16, texture2ddecoder::decode_bc3),
+        let kinds: [(usize, Blocks); 6] = [(8, texture2ddecoder::decode_bc1a), (16, texture2ddecoder::decode_bc2), (16, texture2ddecoder::decode_bc3),
             (8, texture2ddecoder::decode_bc4), (16, texture2ddecoder::decode_bc5), (16, texture2ddecoder::decode_bc7)];
         for (k, (size, decode)) in kinds.into_iter().enumerate() {
             let mut words = vec![0u32; w * h];
@@ -760,6 +783,22 @@ mod tests {
             assert!(rayon::scope(|_| blocks(&data, w, h, size, decode)).unwrap() == whole, "{k} in the pool");
             assert!(blocks(&data[..size * 18 * 38 - 1], w, h, size, decode).is_err(), "{k}: cut short");
         }
+    }
+
+    /// nohesituned_dodge_viper's clear pane (glass1.dds) was read as a black one.
+    #[test]
+    fn a_hole_in_a_dxt1_picture_is_clear() {
+        let dds = |block: [u8; 8]| {
+            let mut b = b"DDS ".to_vec();
+            b.resize(128, 0);
+            (b[12], b[16], b[80]) = (4, 4, 4);
+            b[84..88].copy_from_slice(b"DXT1");
+            b.extend(block);
+            decode_any(&b).unwrap().px
+        };
+        assert_eq!(dds([0, 0, 0, 0, 255, 255, 255, 255]), [0u8; 64]);
+        // the first colour over the second: four colours, none of them clear
+        assert_eq!(dds([255, 255, 0, 0, 255, 255, 255, 255]), [85u8, 85, 85, 255].repeat(16));
     }
 
     #[test]

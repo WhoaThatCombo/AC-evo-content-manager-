@@ -179,7 +179,7 @@ pub fn main() -> anyhow::Result<()> {
         }
         let mut csp_high = false;
         if let Some((_, secs)) = &csp {
-            for (names, k) in csp_lamps(secs) {
+            for (names, k, _) in csp_lamps(secs).into_iter().filter(|l| !l.2) {
                 csp_high |= k == Some(Func::High);
                 for n in names {
                     let l = match k {

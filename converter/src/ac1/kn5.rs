@@ -51,11 +51,13 @@ impl Material {
     }
 }
 
+#[derive(Clone)]
 pub struct Bone {
     pub name: String,
     pub bind: [f32; 16],
 }
 
+#[derive(Clone)]
 pub struct Mesh<'a> {
     pub cast_shadows: bool,
     pub visible: bool,

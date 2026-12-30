@@ -17,7 +17,7 @@ meshopt = "0.4"
 memchr = "2"
 intel_tex_2 = "0.4"
 texture2ddecoder = "0.1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 md-5 = "0.10"
 libloading = "0.8"

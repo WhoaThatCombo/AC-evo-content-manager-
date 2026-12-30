@@ -44,6 +44,9 @@ pub struct Sec {
     /// the exterior windows copied into the interior (no cockpit-side glass
     /// in the kn5): drawn `GLASS_INSET` inside the exterior glass
     pub copied: bool,
+    /// such a copy whose AC1 sheets all face outwards: AC1 shows the driver
+    /// nothing of them
+    pub unseen: bool,
 }
 
 /// How far copied interior glass sits inside the exterior glass. Stock cars
@@ -179,6 +182,50 @@ fn facing(i: &Inst, f: &Frame) -> [f64; 3] {
         n[2] += u[0] * w[1] - u[1] * w[0];
     }
     n
+}
+
+/// The area of `i` that faces the middle of the cabin (0, 0.6, 0), and all of it.
+fn inner_area(i: &Inst, f: &Frame) -> (f64, f64) {
+    let m = i.mesh;
+    let p = |v: u16| { let q = m.position(v as usize); f.evo(frame::xform(&i.world, [q[0] as f64, q[1] as f64, q[2] as f64])) };
+    let front = if geometry::det3(&i.world) < 0.0 { -1.0 } else { 1.0 };
+    let (mut inner, mut all) = (0.0, 0.0);
+    for t in 0..m.index_count() / 3 {
+        let [a, b, c] = [0, 1, 2].map(|j| p(m.index(t * 3 + j)));
+        let (u, w) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+        let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        all += l;
+        if front * (-a[0] * n[0] + (0.6 - a[1]) * n[1] - a[2] * n[2]) > 0.0 {
+            inner += l;
+        }
+    }
+    (inner, all)
+}
+
+/// A sheet of glass for the cabin alone: nearly all of it (`inner_area`) faces
+/// inwards, and it is a window or stands in the cockpit, no small lens outside.
+fn inner_sheet((inner, all): (f64, f64), in_cockpit: bool) -> bool {
+    (in_cockpit || all > 2.0 * 0.05) && inner > 0.9 * all
+}
+
+/// Where the cabin is, for a kn5 without a cockpit node (nohesi_lexus_lc500):
+/// away from the ends and sides, where the lamps are.
+fn amidships(c: [f64; 3]) -> bool {
+    c[0].abs() < 0.7 && c[2].abs() < 0.9
+}
+
+/// Of windows (material, `inner_area`) the material the driver looks through: the
+/// largest whose sheets face the cabin (a quarter of them: a pane with two sides
+/// has half). None: all of them face outwards, and AC1 draws no back faces.
+fn seen_from_inside(parts: impl Iterator<Item = (usize, (f64, f64))>) -> Option<usize> {
+    let mut by: BTreeMap<usize, f64> = BTreeMap::new();
+    for (m, (inner, all)) in parts {
+        if inner > 0.25 * all {
+            *by.entry(m).or_default() += inner;
+        }
+    }
+    by.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))).map(|x| x.0)
 }
 
 fn sec_name(kind: Kind, interior: bool, mat: &str, used: &mut HashMap<String, usize>) -> String {
@@ -392,6 +439,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     let cockpit_mats: HashSet<usize> = insts.iter().filter(|i| i.cockpit).map(|i| i.material).collect();
     let cockpit_box = crate::car::geometry::cockpit_box(insts);
     let mut cabin_parts: Vec<String> = Vec::new();
+    let mut window_sheets: Vec<String> = Vec::new();
     let mut parked_parts: Vec<String> = Vec::new();
     for (ii, i) in insts.iter().enumerate() {
         if parked(i, f) {
@@ -421,7 +469,12 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             && m.blend_mode == 0 && !m.alpha_tested && !m.shader.to_lowercase().contains("glass")
             && crate::car::geometry::in_cockpit_box(i, cockpit_box);
         // an LED outside COCKPIT_HR inside its bounds (leds::plan took it)
-        let interior = i.cockpit || forced_int || cabin || h.leds.contains(&i.node.to_lowercase());
+        // (and one the lamp stage found there: a tell-tale or a pane under the
+        // names of lamp glass, a backlit dial)
+        let node = i.node.to_lowercase();
+        let lit_cabin = !i.cockpit && h.cabin.contains(&node) && (h.panes.contains(&node) || h.dark_screens.contains(&node) || h.backlights.contains_key(&node)
+            || materials::kind_of(m, &i.node, false, i.blur, false, h) == Kind::LampGlass);
+        let interior = i.cockpit || forced_int || cabin || lit_cabin || h.leds.contains(&node);
         if cabin {
             cabin_parts.push(i.node.clone());
         }
@@ -429,6 +482,20 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         // AC1's ksWindscreen is the cockpit side of the windscreen / windows
         // (shown from inside only): the interior's INT_WINDSHIELD / INT_WINDOWS
         let interior = interior || (kind == Kind::Glass && m.shader.to_lowercase().contains("windscreen"));
+        // so is a sheet that shows to the cabin only, wherever the kn5 keeps it:
+        // a window (nohesi_bmw_g87_adro's INT_WINDOW, nohesituned_dodge_viper's
+        // door_glasslf_int) or the pane over the dials (nohesi_lexus_lc500's
+        // Base Weight017). On the outer glass's material it was a brown haze
+        // over what lies behind in the game
+        let sheet = kind == Kind::Glass && !interior && i.under == Under::Body
+            && inner_sheet(inner_area(i, f), crate::car::geometry::in_cockpit_box(i, cockpit_box) || amidships(f.evo(centroid(i))));
+        let kind = if sheet {
+            window_sheets.push(i.node.clone());
+            materials::kind_of(m, &i.node, false, i.blur, true, h)
+        } else {
+            kind
+        };
+        let interior = interior || sheet;
         let (kind, corner) = disc_route(kind, m, i, f, interior, &named);
         if matches!(kind, Kind::Tyre | Kind::Rim | Kind::RimBlur) {
             wheel_parts.push(ii);
@@ -467,12 +534,13 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             }
         });
         // one batch per mirror, per window role (stock: one EXT_WINDOWS,
-        // one INT_WINDSHIELD, one INT_WINDOWS) and one INT_GLASS
-        let one = matches!(kind, Kind::Mirror | Kind::Glass | Kind::GaugeGlass);
+        // one INT_WINDSHIELD, one INT_WINDOWS); an INT_GLASS per AC1 material
+        // (ks_ferrari_250_gto's is its lamps' red lenses)
+        let one = matches!(kind, Kind::Mirror | Kind::Glass);
         let key = (kind, if one { 0 } else { i.material }, interior, name_hint.clone());
         let si = *by_key.entry(key).or_insert_with(|| {
             let name = if kind == Kind::Mirror || (kind == Kind::Glass && interior) { name_hint.clone() } else { sec_name(kind, interior, &m.name, &mut used) };
-            sections.push(Sec { name, kind, material: i.material, interior, parts: Vec::new(), copied: false });
+            sections.push(Sec { name, kind, material: i.material, interior, parts: Vec::new(), copied: false, unseen: false });
             sections.len() - 1
         });
         sections[si].parts.push((ii, bone_name));
@@ -481,7 +549,7 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
         if kind == Kind::Mirror && !interior && both_sides(i, f).is_some() {
             let other = if mirror_bone == "MIRROR_1" { "MIRROR_2" } else { "MIRROR_1" };
             let si = *by_key.entry((kind, 0, false, other.to_string())).or_insert_with(|| {
-                sections.push(Sec { name: other.to_string(), kind, material: i.material, interior: false, parts: Vec::new(), copied: false });
+                sections.push(Sec { name: other.to_string(), kind, material: i.material, interior: false, parts: Vec::new(), copied: false, unseen: false });
                 sections.len() - 1
             });
             sections[si].parts.push((ii, other.to_string()));
@@ -489,11 +557,23 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             // (bdc_streetspec_aristo_v4's one "mirror" mesh holds all three)
             if mirror_span(i, f).1.is_some() {
                 let si = *by_key.entry((kind, 0, true, "MIRROR_0".to_string())).or_insert_with(|| {
-                    sections.push(Sec { name: "MIRROR_0".to_string(), kind, material: i.material, interior: true, parts: Vec::new(), copied: false });
+                    sections.push(Sec { name: "MIRROR_0".to_string(), kind, material: i.material, interior: true, parts: Vec::new(), copied: false, unseen: false });
                     sections.len() - 1
                 });
                 sections[si].parts.push((ii, INT_ROOT.to_string()));
             }
+        }
+    }
+    // a window section holds every glass of its role and wears the material
+    // most of it has (ks_porsche_919_hybrid_2016's wore its first part's,
+    // the sponsor print on the glass)
+    for s in sections.iter_mut().filter(|s| matches!(s.kind, Kind::Glass)) {
+        let mut by: BTreeMap<usize, f64> = BTreeMap::new();
+        for (ii, _) in &s.parts {
+            *by.entry(insts[*ii].material).or_default() += area(&insts[*ii]);
+        }
+        if let Some((m, _)) = by.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0))) {
+            s.material = m;
         }
     }
     if let Some(s) = name_the_body(&mut sections, |i| area(&insts[i])) {
@@ -509,11 +589,17 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
             let si = match sections.iter().position(|s| s.kind == Kind::Glass && s.interior && s.name == role) {
                 Some(x) => x,
                 None => {
-                    sections.push(Sec { name: role.to_string(), kind: Kind::Glass, material: mat, interior: true, parts: Vec::new(), copied: true });
+                    sections.push(Sec { name: role.to_string(), kind: Kind::Glass, material: mat, interior: true, parts: Vec::new(), copied: true, unseen: false });
                     sections.len() - 1
                 }
             };
             sections[si].parts.push((ii, INT_ROOT.to_string()));
+        }
+        // they wear the material of the sheets that face the cabin
+        for s in sections.iter_mut().filter(|s| s.copied) {
+            let seen = seen_from_inside(s.parts.iter().map(|(ii, _)| (insts[*ii].material, inner_area(&insts[*ii], f))));
+            s.unseen = seen.is_none();
+            s.material = seen.unwrap_or(s.material);
         }
         if sections.iter().any(|s| s.kind == Kind::Glass && s.interior) {
             notes.push("geometry: no cockpit-side glass in the kn5 - the windows are copied into the interior (stock INT_WINDSHIELD / INT_WINDOWS)".into());
@@ -534,6 +620,9 @@ pub fn plan(k: &Kn5, insts: &[Inst], f: &Frame, h: &Hints, donor_ext_bones: &[Bo
     if !cabin_parts.is_empty() {
         cabin_parts.dedup();
         notes.push(format!("geometry: {} part(s) outside COCKPIT_HR on cockpit materials go to the interior: {}", cabin_parts.len(), cabin_parts.join(" ")));
+    }
+    if !window_sheets.is_empty() {
+        notes.push(format!("geometry: {} glass sheet(s) that face the cabin go to the interior: {}", window_sheets.len(), window_sheets.join(" ")));
     }
     notes.push(format!("geometry: {} sections ({} exterior, {} interior, {lamps} lamp), {} wheel parts",
         sections.len(), sections.iter().filter(|s| !s.interior).count(), sections.iter().filter(|s| s.interior).count(), wheel_parts.len()));
@@ -917,14 +1006,8 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
             continue;
         }
         fix_uvs(&s.name, &mut geo);
-        let mat_path = if matches!(s.kind, Kind::Mirror | Kind::GaugeGlass) {
-            // a second gauge-glass section is INT_GLASS_2 (ks_porsche_908_lh
-            // has two); common_assets has only INT_GLASS, and nothing writes
-            // a car-local copy of either: the
-            // mesh referenced a missing INT_GLASS_2.material (game-check:
-            // "Failed to find file" - crash to desktop)
-            let role = if s.kind == Kind::GaugeGlass { "INT_GLASS" } else { s.name.as_str() };
-            let stock = format!("content\\cars\\common_assets\\materials\\{role}.material");
+        let mat_path = if s.kind == Kind::Mirror {
+            let stock = format!("content\\cars\\common_assets\\materials\\{}.material", s.name);
             if game.map(|g| g.has(&stock)).unwrap_or(false) {
                 stock
             } else {
@@ -934,8 +1017,10 @@ pub fn write(files: &mut Files, id: &str, stem: &str, k: &Kn5, insts: &[Inst], f
             let skin = default_skin.clone();
             let d = fin.of(default_skin.as_ref().map(|(n, _)| *n), s.material);
             let inp = MatIn { kind: s.kind, m, interior: s.interior, finish: d.finish, metallic: d.metallic, skin };
-            let mm = if s.kind == Kind::Glass && s.name == "INT_WINDSHIELD" {
-                materials::glass_on(tex, &t.windshield_int, m, inp.skin.as_ref().map(|(n, p)| (*n, p.as_path())))
+            let mm = if s.unseen {
+                materials::clear_sheet(if s.name == "INT_WINDSHIELD" { &t.windshield_int } else { &t.glass_int })
+            } else if s.kind == Kind::Glass && s.name == "INT_WINDSHIELD" {
+                materials::windscreen_in(tex, &t.windshield_int, m, inp.skin.as_ref().map(|(n, p)| (*n, p.as_path())))
             } else {
                 materials::build(files, tex, t, &inp)
             };
@@ -1083,7 +1168,7 @@ fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Ve
                 continue;
             }
             let key = (m.name.to_lowercase(), kind);
-            let Some((sname, smat)) = by_mat.get(&key).or_else(|| by_mat.iter().find(|((_, kk), _)| *kk == kind && kind == Kind::Paint).map(|(_, v)| v)) else {
+            let Some((sname, smat)) = by_mat.get(&key).or_else(|| by_mat.iter().find(|((_, kk), _)| *kk == kind && matches!(kind, Kind::Paint | Kind::Glass)).map(|(_, v)| v)) else {
                 lost += i.mesh.index_count() / 3;
                 continue;
             };
@@ -1141,13 +1226,31 @@ mod tests {
     /// The game shows no car without an EXT_SKIN / EXT_BANNER / EXT_CARBON.
     #[test]
     fn a_body_without_paint_is_named() {
-        let sec = |name: &str, kind: Kind, interior: bool, part: usize| Sec { name: name.into(), kind, material: 0, interior, parts: vec![(part, String::new())], copied: false };
+        let sec = |name: &str, kind: Kind, interior: bool, part: usize| Sec { name: name.into(), kind, material: 0, interior, parts: vec![(part, String::new())], copied: false, unseen: false };
         let area = |i: usize| [9.0, 5.0, 7.0, 1.0][i];
         let mut v = vec![sec("EXT_WINDOWS", Kind::Glass, false, 0), sec("EXT_BLACK", Kind::Generic, false, 3), sec("EXT_08_DEFAULT", Kind::Generic, false, 1), sec("INT_DASH", Kind::Generic, true, 2)];
         assert_eq!(name_the_body(&mut v, area).as_deref(), Some("EXT_08_DEFAULT"));
         assert_eq!(v[2].name, "EXT_SKIN");
         assert_eq!(name_the_body(&mut v, area), None);
         assert_eq!(name_the_body(&mut v[..1], area), None);
+    }
+    #[test]
+    fn a_window_sheet_for_the_cabin() {
+        // (inner_area counts twice the area)
+        assert!(inner_sheet((5.4, 5.5), false)); // nohesi_bmw_g87_adro's INT_WINDOW
+        assert!(!inner_sheet((0.1, 5.5), true)); // its EXT_WINDOW
+        assert!(!inner_sheet((2.7, 5.5), true)); // a pane with two sides
+        assert!(!inner_sheet((0.02, 0.02), false)); // a small lens
+        assert!(inner_sheet((0.076, 0.076), true)); // nohesi_lexus_lc500's pane over the dials
+        assert!(amidships([0.37, 0.87, 0.43]) && !amidships([0.7, 0.6, 2.0]) && !amidships([0.95, 0.9, 0.5]));
+    }
+    #[test]
+    fn a_copied_window_is_the_one_seen_from_inside() {
+        // nohesi_bmw_g87_adro: the dark window faces outwards, a light sheet in
+        assert_eq!(seen_from_inside([(0, (0.0, 3.0)), (1, (0.9, 1.0)), (2, (0.2, 1.0))].into_iter()), Some(1));
+        // two-sided panes; al_dodge_stealth_turbo_96's all face outwards
+        assert_eq!(seen_from_inside([(0, (1.5, 3.0)), (1, (0.9, 1.0))].into_iter()), Some(0));
+        assert_eq!(seen_from_inside([(0, (0.0, 3.0))].into_iter()), None);
     }
     use crate::car::geometry::Vert;
 

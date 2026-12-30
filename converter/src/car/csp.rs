@@ -39,9 +39,19 @@ use crate::car::materials::{self, Finish};
 use crate::det::HashMap;
 
 /// Apply the CSP config of the AC1 car folder `dir` (named `folder`) to
-/// `k` (LOD0 or any LOD kn5 of that car). Notes for the report.
+/// `k` (LOD0 or any LOD kn5 of that car), where AC1's shader takes a part's
+/// opacity from (`materials::normal_alpha`, `scale_alpha`) and which glass is a lamp's
+/// (`covers::mark`). Notes for the report.
 /// `ACECONV_NO_CSP=1` skips it (before / after comparisons).
 pub fn apply(dir: &Path, folder: &str, k: &mut Kn5) -> Vec<String> {
+    let mut notes = apply_config(dir, folder, k);
+    materials::normal_alpha(k);
+    materials::scale_alpha(k);
+    notes.extend(crate::car::covers::mark(k));
+    notes
+}
+
+fn apply_config(dir: &Path, folder: &str, k: &mut Kn5) -> Vec<String> {
     if std::env::var_os("ACECONV_NO_CSP").is_some_and(|v| v == "1") {
         return Vec::new();
     }
@@ -51,7 +61,41 @@ pub fn apply(dir: &Path, folder: &str, k: &mut Kn5) -> Vec<String> {
     let raw = load_config(&path, lib.as_deref());
     let (secs, mut notes) = expand(raw, path.parent());
     notes.splice(0..0, apply_sections(&secs, path.parent(), k));
+    always_lit(&secs, k);
+    if !path.starts_with(dir) {
+        for m in k.materials.iter_mut().filter(|m| m.props.iter().any(|(n, _)| n.starts_with(materials::OWN_LIGHT))) {
+            m.props.push((materials::SHARED_CONFIG.into(), Prop { value: 1.0, v2: [0.0; 2], v3: [0.0; 3], v4: [0.0; 4] }));
+        }
+    }
     notes
+}
+
+/// Mark the materials a config keeps lit whatever the switches (an
+/// `[EMISSIVE_LIGHT_...]` whose OFF_COLOR is its COLOR, on `material:` or on
+/// every mesh of it): AC1 adds the colour to the light on the texture. The
+/// ambient light strips of 30 cars (nohesi_bmw_g87_adro's int_light_paint1:
+/// ksAmbient and ksDiffuse 0.03, COLOR and OFF_COLOR 6) were black.
+fn always_lit(secs: &[CspSection], k: &mut Kn5) {
+    let mut meshes = Vec::new();
+    collect(&mut k.root, &mut meshes);
+    for s in secs.iter().filter(|s| s.name.starts_with("EMISSIVE_LIGHT") && active(s)) {
+        let level = |key: &str| {
+            let v = fx::nums(last(s, key).unwrap_or(""));
+            v.iter().take(3).copied().fold(0.0, f32::max) * v.get(3).copied().unwrap_or(1.0)
+        };
+        if level("OFF_COLOR") < 1.0 || last(s, "OFF_COLOR").map(str::trim) != last(s, "COLOR").map(str::trim) {
+            continue;
+        }
+        let names: Vec<&str> = last(s, "NAME").unwrap_or("").split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
+        for (i, m) in k.materials.iter_mut().enumerate() {
+            let mut own = meshes.iter().filter(|r| r.mesh.material_id == i as i32).peekable();
+            let whole = names.iter().any(|n| n.strip_prefix("material:").is_some_and(|n| glob(n, &m.name)))
+                || own.peek().is_some() && own.all(|r| names.iter().any(|n| glob(n, r.name)));
+            if whole && m.prop(materials::ALWAYS_LIT).is_none() {
+                m.props.push((materials::ALWAYS_LIT.into(), Prop { value: 1.0, v2: [0.0; 2], v3: [0.0; 3], v4: [0.0; 4] }));
+            }
+        }
+    }
 }
 
 /// CSP's name filter: `?` and `*` stand for any run of characters
@@ -159,6 +203,13 @@ impl MatEdit {
             m.shader = s.clone();
         }
         for (name, v) in &self.props {
+            // the kn5's own light stays beside the config's (`materials::Tone::lamp`)
+            if name == "ksAmbient" || name == "ksDiffuse" {
+                let own = format!("{}{name}", materials::OWN_LIGHT);
+                if let Some(p) = m.prop(name).filter(|_| m.prop(&own).is_none()).cloned() {
+                    m.props.push((own, p));
+                }
+            }
             let i = match m.props.iter().position(|(n, _)| n == name) {
                 Some(i) => i,
                 None => {
@@ -1213,8 +1264,9 @@ fn exponent_for_roughness(r: f32) -> f32 {
 ///   Smoothness 0 there); a clear coat (`UseClearCoat`: Material_Carbon's
 ///   0.9) is the visible top layer, its smoothness counts when higher; the detail / normal textures with their
 ///   detailUVMultiplier / detailNormalBlend when the texture is there;
-///   useDetail. ksDiffuse (Brightness: an albedo gain, not AC1's
-///   sun term) is left out;
+///   useDetail; ksDiffuse (Brightness: a gain on the colour, not AC1's
+///   sun term) and the reflectance of what is not metal beside them
+///   (`materials::PBR_GAIN`, `PBR_REFLECTS`: the outside's rules);
 /// - an AC1 shader (`ksWindscreen` banners, toon): shader and ks props;
 /// - anything else (fur, licence plates): visibility only.
 fn translate(s: CspSection, dir: Option<&Path>) -> (CspSection, &'static str) {
@@ -1239,15 +1291,32 @@ fn translate(s: CspSection, dir: Option<&Path>) -> (CspSection, &'static str) {
         "car paint"
     } else if sh.starts_with("smglass") {
         keys.push(("SHADER".into(), shader.clone()));
-        props(&mut keys, &|n| n == "fresnelC" || n == "fresnelMaxLevel");
+        props(&mut keys, &|n| n == "fresnelC" || n == "fresnelMaxLevel" || n == materials::NORMAL_USE);
         "glass"
     } else if sh.starts_with("smdigitalscreen") {
         props(&mut keys, &|n| n == "ksEmissive");
         "screen"
     } else if sh.starts_with("nepbr") {
         if let Some(m) = vals("pbMetalness") {
+            keys.push(("PROP_CSP_METAL".into(), format!("{}, {}", materials::PBR_METAL, mean(&m).clamp(0.0, 1.0))));
             keys.push(("PROP_CSP_FRESNELMAXLEVEL".into(), "fresnelMaxLevel, 1".into()));
+            // (a dielectric's reflection only at a grazing look; AC1's own
+            // exponent belongs to the shader CSP replaces)
+            keys.push(("PROP_CSP_FRESNELEXP".into(), "fresnelEXP, 5".into()));
             keys.push(("PROP_CSP_FRESNELC".into(), format!("fresnelC, {}", fresnel_for_metalness(mean(&m).clamp(0.0, 1.0)))));
+        }
+        if let Some(b) = vals("ksDiffuse") {
+            keys.push(("PROP_CSP_GAIN".into(), format!("{}, {}", materials::PBR_GAIN, b[0].max(0.0))));
+        }
+        if let Some(r) = vals("pbReflectance") {
+            keys.push(("PROP_CSP_REFLECTS".into(), format!("{}, {}", materials::PBR_REFLECTS, mean(&r).clamp(0.0, 1.0))));
+        }
+        // a detail normal map at scale 0 is one texel all over: what authors
+        // colour a metal with (173 sections on 84 cars set this colour, 51 at
+        // scale 0: EXT_METAL_RED 1, 0, 0; nohesi_zl1_1le's gold badge)
+        if let Some(c) = vals("pbNormalDetailPBROccludedColor").filter(|c| c.len() > 3 && c[3] >= 0.5 && c[..3].iter().any(|&v| v > 0.05) && vals("detailUVMultiplier").is_some_and(|s| s[0] == 0.0)) {
+            let c = c.iter().map(|v| v.clamp(0.0, 1.0)).collect::<Vec<_>>();
+            keys.push(("PROP_CSP_COLOUR".into(), format!("{}, {}, {}, {}", materials::PBR_COLOUR, c[0], c[1], c[2])));
         }
         let base = vals("pbSmoothness").filter(|_| vals("pbNormalDetailInPBRFormat").map_or(true, |v| v[0] <= 0.5)).map(|v| mean(&v));
         let coat = vals("pbClearCoatSmoothness").filter(|_| vals("pbClearCoatIntensity").map_or(true, |v| v[0] > 0.5)).map(|v| v[0]);
@@ -1498,6 +1567,41 @@ mod tests {
         assert!(notes[0].contains("1 meshes hidden, 1 shown); 1 switched off"), "{notes:?}");
     }
 
+    /// The kn5's own light stays beside the one a config sets.
+    #[test]
+    fn own_light_is_kept() {
+        use crate::car::materials::{prop, Tone};
+        let one = |v: f32| Prop { value: v, v2: [v; 2], v3: [v; 3], v4: [v; 4] };
+        let mut lens = Material { name: "Bumper_Trim".into(), shader: "ksPerPixelNM".into(), blend_mode: 1, alpha_tested: false, depth_mode: 1,
+            props: vec![("ksAmbient".into(), one(0.3)), ("ksDiffuse".into(), one(0.2))], textures: Vec::new() };
+        let own = Tone::lit(&lens, false);
+        let edit = |a: f32, d: f32| MatEdit { props: vec![("ksAmbient".into(), vec![a]), ("ksDiffuse".into(), vec![d])], ..Default::default() };
+        edit(0.1, 0.1).apply(&mut lens);
+        edit(0.05, 0.05).apply(&mut lens);
+        assert_eq!((prop(&lens, "ksAmbient"), prop(&lens, "@own_ksAmbient"), prop(&lens, "@own_ksDiffuse")), (Some(0.05), Some(0.3), Some(0.2)));
+        // a lamp takes it, another part only from a config CSP ships
+        // or of a lamp's name (nohesi_ford_mustang_gtd's EXT_Emissive_Rear)
+        assert_eq!(Tone::lamp(&lens), own);
+        assert_ne!(Tone::part(&lens), own);
+        for (name, lamp) in [("EXT_Emissive_Rear", true), ("Headlight_Glass", true), ("EXT_TL_BRAKE", true), ("EXT_Details", false), ("black_lip", false)] {
+            assert_eq!(Tone::part(&Material { name: name.into(), ..lens.clone() }) == own, lamp, "{name}");
+        }
+        lens.props.push((materials::SHARED_CONFIG.into(), one(1.0)));
+        assert_eq!(Tone::part(&lens), own);
+    }
+
+    /// A part lit whatever the switches is marked, by its material's name or
+    /// by its meshes when all of them are named; one with an off state not.
+    #[test]
+    fn parts_a_config_keeps_lit() {
+        let sec = |name: &str, on: &str, off: &str| CspSection { name: "EMISSIVE_LIGHT_...".into(), keys: vec![("NAME".into(), name.into()), ("COLOR".into(), on.into()), ("OFF_COLOR".into(), off.into())] };
+        let mut k = Kn5 { version: 6, textures: Vec::new(), materials: ["strip", "logo", "half", "tail", "faint"].map(mat).into(),
+            root: Node { kind: NodeKind::Transform([0.0; 16]), name: "root".into(), active: true, children: vec![mesh_node("s", 0), mesh_node("l1", 1), mesh_node("l2", 1), mesh_node("h1", 2), mesh_node("h2", 2), mesh_node("t", 3), mesh_node("f", 4)] } };
+        always_lit(&[sec("material:STRIP", "6", "6"), sec("l1, l2", "2,2,2", "2,2,2"), sec("h1", "5", "5"), sec("t", "200,0,0", "20,0,0"), sec("f", "3,3,3,0.1", "3,3,3,0.1")], &mut k);
+        let lit: Vec<bool> = k.materials.iter().map(|m| m.prop(materials::ALWAYS_LIT).is_some()).collect();
+        assert_eq!(lit, [true, true, false, false, false]);
+    }
+
     // trimmed from CSP's extension\config\cars\common library
     const BASE: &str = "[MIXIN: _DisableDev]\n@ACTIVE = $DisableDev\nACTIVE = 0\n[TEMPLATE: _DeactivateDevMaterial]\n@MIXIN = _DisableDev\n\
         [MIXIN: _MeshesFilter]\n@ACTIVE = ${Meshes:count}\nMESHES = ${Meshes}\n[MIXIN: _MaterialsFilter]\n@ACTIVE = ${Materials:count}\nMATERIALS = ${Materials}\n\
@@ -1673,6 +1777,8 @@ mod tests {
         let mut chrome = Material { name: "INT_Trim".into(), shader: "ksPerPixelMultiMap".into(), blend_mode: 0, alpha_tested: false, depth_mode: 0, props: Vec::new(), textures: Vec::new() };
         MatEdit { props: m.keys.iter().filter(|(k, _)| k.starts_with("PROP_")).map(|(_, v)| (v.split(',').next().unwrap().trim().to_string(), fx::nums(v.split_once(',').unwrap().1))).collect(), ..Default::default() }.apply(&mut chrome);
         assert!((crate::car::materials::metalness(&chrome) - 0.8).abs() < 1e-3);
+        // (outside the cabin as it is)
+        assert_eq!(chrome.props.iter().find(|(n, _)| n == materials::PBR_METAL).map(|(_, v)| v.value), Some(0.8));
         assert!(prop_of(m, "ksSpecularEXP").is_none() && prop_of(m, "ksDiffuse").is_none());
         assert_eq!((last(m, "RESOURCE_0"), last(m, "RESOURCE_COLOR_0")), (Some("txDetail"), Some("1")));
         assert_eq!(prop_of(m, "detailUVMultiplier"), Some(30.0));
@@ -1683,6 +1789,8 @@ mod tests {
         let r = crate::car::materials::roughness(prop_of(p, "ksSpecularEXP").unwrap(), prop_of(p, "ksSpecular").unwrap());
         assert!((r - 0.3).abs() < 1e-3, "{r}");
         assert_eq!(prop_of(p, "fresnelC"), Some(0.04));
+        // its Brightness; the metal has none here
+        assert_eq!((prop_of(p, materials::PBR_GAIN), prop_of(m, materials::PBR_GAIN)), (Some(0.2), None));
         // carbon: its CSP texture is missing, so neither it nor its 420x
         // scale; the 0.9 clear coat over the 0.5 base is the gloss seen
         assert!(last(&secs[6], "RESOURCE_0").is_none() && prop_of(&secs[6], "detailUVMultiplier").is_none());

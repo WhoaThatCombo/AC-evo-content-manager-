@@ -41,7 +41,7 @@ use crate::io::kspkg::Pkg;
 
 pub const DONOR_ZIP: &str = "ks_modded_car.zip";
 /// bump when the builder's output changes: cached donors are remade
-pub const BUILDER_VERSION: u32 = 1;
+pub const BUILDER_VERSION: u32 = 2;
 const CAR: &str = "content\\cars\\ks_modded_car\\";
 const STOCK: &str = "content\\cars\\ks_abarth_695_biposto\\";
 const LAYOUT: &str = include_str!("donor_layout.tsv");
@@ -647,6 +647,26 @@ fn read(pkg: &Pkg, idx: &HashMap<String, usize>, path: &str) -> Result<Vec<u8>> 
     pkg.read(&pkg.entries[idx[&p]])
 }
 
+/// `data`, the donor's copy of the material `stock`, with the values of the
+/// stock one's parents where it takes them (`material::take_parents`): what the
+/// converter changes in it is then told from what the game shows of it.
+fn with_parents(pkg: &Pkg, idx: &HashMap<String, usize>, stock: &[u8], data: Vec<u8>) -> Result<Vec<u8>> {
+    use crate::io::pb::Msg;
+    let (own, mut m) = (Msg::parse(stock)?, Msg::parse(&data)?);
+    // the oldest last
+    let mut line: Vec<Msg> = Vec::new();
+    while let Some(p) = line.last().unwrap_or(&own).str(20).filter(|p| !p.is_empty() && line.len() < 8) {
+        line.push(Msg::parse(&read(pkg, idx, &p)?)?);
+    }
+    let Some(mut parent) = line.pop() else { return Ok(data) };
+    while let Some(mut c) = line.pop() {
+        crate::io::material::take_parents(&mut c, &parent);
+        parent = c;
+    }
+    crate::io::material::take_parents(&mut m, &parent);
+    Ok(m.encode())
+}
+
 pub struct Built {
     /// (archive path with backslashes, bytes), donor layout order
     pub files: Vec<(String, Vec<u8>)>,
@@ -668,6 +688,11 @@ pub fn build(content: &Path) -> Result<Built> {
         let mut it = line.split('\t');
         let (rel, kind, src) = (it.next().unwrap(), it.next().unwrap_or(""), it.next().unwrap_or(""));
         let data = match kind {
+            _ if rel.ends_with(".material") => {
+                let d = read(&pkg, &idx, src)?;
+                let ours = if kind == "ren" { transform(&r, rel, &d) } else { d.clone() };
+                with_parents(&pkg, &idx, &d, ours)?
+            }
             "copy" => read(&pkg, &idx, src)?,
             "ren" if rel.ends_with(".tyretextures") => {
                 // the local road_1 textures stand in for the actor's default

@@ -39,8 +39,8 @@ macro_rules! tools {
 }
 
 tools! {
-    aerotwins aifit aislip bumpstops carsurvey discsurvey discsweep fieldaudit kn5depth kn5mat
-    kn5mesh kn5tree kn5uv lampcorpus meshlods needlecheck nrmcurl pbdump physaudit propshapes
+    aerotwins aifit aislip blanklit bumpstops carsurvey disclook dialsurvey discsurvey discsweep fieldaudit glasssurvey hands kn5depth kn5mat
+    kn5mesh kn5tree kn5uv lampcorpus lenscover litsurvey meshlods needlecheck nrmcurl partsurvey pbdump physaudit propshapes
     propsteps ridetwins setupenv sounddecode srdata srrun texdensity texdiff texhdr trackprobe
     tyretwins
 }

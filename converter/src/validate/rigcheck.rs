@@ -212,10 +212,12 @@ pub fn check(files: &BTreeMap<String, Vec<u8>>, id: &str) -> Found {
     if let Some(lp) = a.str(102).filter(|p| p.to_lowercase().ends_with(".carledsystem")) {
         if let Some(ls) = get(&lp).and_then(|b| Msg::parse(b).ok()) {
             let rules = ls.fields.iter().filter(|x| x.num != 33 && x.num != 35).filter_map(|x| match &x.val { Val::Bytes(b) if !b.is_empty() => Some(()), _ => None }).count();
-            // an INT_LED section with triangles in a body mesh (the donor ships the material either way)
+            // an INT_LED section with triangles in a body mesh (the donor ships
+            // the material either way), or another batch the actor lists
+            let listed: Vec<String> = a.sub(26).map(|l| l.all(1).filter_map(|v| match v { Val::Bytes(b) => String::from_utf8(b.clone()).ok(), _ => None }).collect()).unwrap_or_default();
             let has_led = body.iter().any(|(p, _)| {
                 get(p).and_then(|b| Msg::parse(b).ok()).and_then(|t| t.subs(5).into_iter().next())
-                    .map(|l| l.subs(4).iter().any(|s| s.str(1).as_deref() == Some("INT_LED") && s.varint(3).unwrap_or(0) > 0))
+                    .map(|l| l.subs(4).iter().any(|s| s.str(1).is_some_and(|n| n == "INT_LED" || listed.contains(&n)) && s.varint(3).unwrap_or(0) > 0))
                     .unwrap_or(false)
             });
             if rules > 0 && !has_led {
