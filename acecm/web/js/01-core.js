@@ -53,7 +53,8 @@ function askForToken() {
   try { localStorage.setItem(TOKEN_KEY, t.trim()); } catch (e) {}
   return true;
 }
-async function api(path, body) {
+/* how.quiet: the caller shows what went wrong, no toast */
+async function api(path, body, how) {
   const opt = body ? { method: 'POST', body: JSON.stringify(body) } : {};
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 12000);
@@ -66,11 +67,11 @@ async function api(path, body) {
     /* 401 means the token is missing or stale. Ask once and retry, rather
        than showing the same error on every panel of the page. */
     if (r.status === 401 && j && j.need_token) {
-      if (askForToken()) return api(path, body);
+      if (askForToken()) return api(path, body, how);
       return j;
     }
     // confirm: the caller asks; measuring: not done yet, no error
-    if (j && j.error && !j.confirm && !j.measuring) toast(j.error, true);
+    if (j && j.error && !j.confirm && !j.measuring && !(how && how.quiet)) toast(j.error, true);
     return j;
   } catch (e) {
     const msg = (e && e.name === 'AbortError')

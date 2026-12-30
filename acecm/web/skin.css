@@ -349,3 +349,47 @@ details > summary:hover{color:var(--fg)}
 .evo-online-page .primary{margin-top:10px}
 .evo-lack{margin:0 0 10px;padding:8px 11px;border:1px dashed var(--line);border-radius:6px}
 .evo-lack button{margin-top:6px}
+
+/* ---- game settings ---------------------------------------------------- */
+.gs-top{max-width:1000px;padding-bottom:16px}
+.gs-top input{width:100%;max-width:none}
+.gs-page{color-scheme:dark;display:grid;grid-template-columns:184px minmax(0,1fr);gap:0 36px;max-width:1000px;align-items:start}
+.gs-nav{position:sticky;top:0;display:flex;flex-direction:column;gap:2px}
+.gs-nav button{justify-content:flex-start;min-height:32px;padding:0 10px;border:0;background:none;color:var(--dim);font-weight:500;text-align:left}
+.gs-nav button:hover{background:var(--panel);color:var(--fg)}
+.gs-nav button.on{background:var(--panel2);color:var(--fg)}
+.gs-body{min-width:0;padding-bottom:40px}
+.gs-part + .gs-part{margin-top:32px;padding-top:24px;border-top:1px solid var(--line)}
+.gs-part h2{margin:0 0 4px;font:600 20px/1.35 var(--display)}
+.gs-part h3{margin:24px 0 4px;font:600 13px/1.4 var(--display);color:var(--fg)}
+.gs-part h2 + h3{margin-top:14px}
+.gs-part > p{max-width:72ch;margin:4px 0 8px;line-height:1.5}
+.gs-part > select,.gs-part > input[type=search]{width:100%;margin:8px 0}
+.gs-row{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:2px 28px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.gs-row:last-child{border-bottom:0}
+.gs-what b{display:block;font-weight:500}
+.gs-what span{display:block;color:var(--dim);font-size:12px;line-height:1.45}
+.gs-ctl{display:flex;flex-direction:column;gap:3px;align-items:stretch}
+.gs-ctl input[type=checkbox]{align-self:flex-start;width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.gs-ctl input[type=range]{padding:0;accent-color:var(--accent)}
+.gs-ctl em{color:var(--accent3);font-style:normal;font-size:12px}
+.gs-ctl em:empty{display:none}
+.gs-fixed{color:var(--dim);overflow-wrap:anywhere}
+.gs-num{display:flex;align-items:center;gap:10px}
+.gs-num input[type=range]{flex:1;min-width:0}
+.gs-num input[type=number]{width:76px;flex:none}
+.gs-num .u{flex:none;width:22px;color:var(--dim);font-size:12px}
+.gs-keys{table-layout:fixed}
+.gs-keys td:first-child{width:46%}
+.gs-keys kbd{margin:0;display:inline-block;padding:1px 7px;border-radius:5px;background:var(--panel2);color:var(--fg);font:12px/18px var(--ui)}
+.page:has(> .gs-bar){padding-bottom:0}
+.gs-bar{position:sticky;bottom:0;z-index:3;display:flex;align-items:center;gap:12px;max-width:1000px;padding:12px 0;border-top:1px solid var(--line2);background:var(--bg)}
+.gs-bar[hidden]{display:none}
+.gs-fold{border-bottom:1px solid var(--line)}
+.gs-fold summary{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:40px;cursor:pointer}
+.gs-fold summary::-webkit-details-marker{display:none}
+.gs-fold summary::after{content:"";width:7px;height:7px;flex:none;margin-right:4px;border:solid var(--dim);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.gs-fold[open] summary::after{transform:rotate(225deg)}
+.gs-fold summary b{flex:1;font-weight:600}
+.gs-fold summary span{color:var(--dim);font-size:12px}
+@media (max-width:900px){.gs-page{grid-template-columns:minmax(0,1fr)}.gs-nav{position:static;flex-flow:row wrap;margin-bottom:16px}.gs-row{grid-template-columns:minmax(0,1fr) 230px}}
