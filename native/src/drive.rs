@@ -2305,9 +2305,18 @@ fn enter_and_start(pick: &Map<String, Value>) -> Result<Value, Cancelled> {
         set(json!({"phase": "selecting_track", "hint": format!("setting {tname}")}));
         let evn = { let n = s_or(ev.get("name")); if n.is_empty() { s_or(ev.get("event_name")) } else { n } };
         let (name, layout, len) = (s_or(ev.get("track")), s_or(ev.get("layout")), int0(ev.get("length_m")));
-        match when_ready(|| gameui::select_track(&name, &layout, &evn, len))? {
-            Ok(p) => logs::info(format!("drive set track: {}", py_repr(&p))),
-            Err(e) => logs::warn(format!("drive set track failed: {e}")),
+        // ⚠ asked while the page still opened on a busy PC, the request was
+        // lost (its answer null) and nothing was selected: ask again
+        let t = Instant::now();
+        loop {
+            match when_ready(|| gameui::select_track(&name, &layout, &evn, len))? {
+                Ok(p) => logs::info(format!("drive set track: {}", py_repr(&p))),
+                Err(e) => logs::warn(format!("drive set track failed: {e}")),
+            }
+            if !gameui::selected_track(10.0).is_empty() || t.elapsed() > Duration::from_secs(25) || !game_running() {
+                break;
+            }
+            sleep(1.0)?;
         }
     }
     // ⚠ never press Start with nothing selected: no spawn points, opponents
