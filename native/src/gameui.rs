@@ -187,8 +187,9 @@ fn hear_out(mut s: TcpStream, id: u8) {
 
 /// Does this script come to a promise? Only then the answer waits for one: the
 /// game settles promises when it draws the page, not while a session loads.
+/// (What `ask` tells has a promise in it but does not come to one.)
 fn waits(expr: &str) -> bool {
-    expr.contains("async ") || expr.contains("async(") || expr.contains("Promise")
+    !expr.contains("window.__acecm_") && (expr.contains("async ") || expr.contains("async(") || expr.contains("Promise"))
 }
 
 /// Before ACECM closes: let the game finish answering, for so long at most.
@@ -202,6 +203,33 @@ pub fn settle(most: Duration) {
 enum EvalErr {
     Io(String),
     Other(String),
+}
+
+/// A script without its comments and indentation.
+fn squeeze(js: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(js.len()), js);
+    while let Some(i) = rest.find("/*") {
+        out.push_str(&rest[..i]);
+        rest = rest[i..].find("*/").map_or("", |e| &rest[i + e + 2..]);
+    }
+    out.push_str(rest);
+    out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// What a script is told, in messages the inspector takes: left in the page
+/// piece by piece, for the script to put together.
+fn pieces(want: &Value) -> Vec<String> {
+    let all: Vec<char> = want.to_string().chars().collect();
+    all.chunks(1500).enumerate().map(|(n, c)| {
+        let c = json!(c.iter().collect::<String>());
+        if n == 0 { format!("window.__acecm_in=[{c}];1") } else { format!("window.__acecm_in[{n}]={c};1") }
+    }).collect()
+}
+
+/// The start of a script that `ask` waits for.
+fn asking(js: &str, n: u64) -> String {
+    format!("(function(){{var a=window.__acecm_ask={{n:{n},s:'wait',r:''}};({})(JSON.parse(window.__acecm_in.join(''))).then(\
+        function(r){{a.r=String(r);a.s='ok'}},function(e){{a.r=String(e&&(e.message||e.response)||e);a.s='bad'}});return 'asked'}})()", squeeze(js))
 }
 
 fn evaluate_once(at: SocketAddr, expr: &str, page: &str, timeout: f64, user_gesture: bool) -> Result<Option<Value>, EvalErr> {
@@ -311,6 +339,42 @@ pub fn js_value(msg: &Value) -> Value {
 /// evaluate + js_value; an error becomes {"ok": false, "error": ...}
 fn run(expr: &str, page: &str, timeout: f64, attempts: u32, gesture: bool) -> Result<Value, String> {
     evaluate(expr, page, timeout, attempts, gesture).map(|m| js_value(&m))
+}
+
+/// A script that waits for the game. ⚠ Not with awaitPromise: the inspector
+/// gives an empty answer when the page changes under it (Single Player just
+/// opened) or drops the wait. Its answer is left in the page and asked for;
+/// a page that no longer knows of it is told again.
+fn ask(js: &str, want: &Value, timeout: f64) -> Result<Value, String> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let end = std::time::Instant::now() + Duration::from_secs_f64(timeout);
+    let mut last = String::from("no answer");
+    for _ in 0..4 {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let page = menu_page();
+        let told = pieces(want).iter().try_for_each(|p| run(p, &page, 6.0, 1, false).map(|_| ()));
+        match told.and_then(|_| run(&asking(js, n), &page, 6.0, 1, false)) {
+            Ok(v) if ok_str(&v).as_deref() == Some("asked") => {}
+            Ok(v) => last = v.get("error").and_then(|e| e.as_str()).unwrap_or("no answer").to_string(),
+            Err(e) => last = e,
+        }
+        let mut lost = 0;
+        while std::time::Instant::now() < end && lost < 3 {
+            std::thread::sleep(Duration::from_millis(200));
+            let look = format!("(function(){{var a=window.__acecm_ask;return a&&a.n==={n}?a.s+':'+a.r:'lost:'}})()");
+            let got = run(&look, &menu_page(), 4.0, 1, false).ok().and_then(|v| ok_str(&v)).unwrap_or_default();
+            match got.split_once(':') {
+                Some(("ok", r)) => return Ok(json!({"ok": true, "value": r})),
+                Some(("bad", r)) => return Ok(json!({"ok": false, "error": r})),
+                Some(("wait", _)) => lost = 0,
+                _ => lost += 1,
+            }
+        }
+        if std::time::Instant::now() >= end || !listening() {
+            break;
+        }
+    }
+    Err(last)
 }
 
 fn ok_str(r: &Value) -> Option<String> {
@@ -580,7 +644,11 @@ pub fn apply_conditions(pick: &Value, weather: &str, hour: i64, minute: i64) -> 
         Some(Value::Bool(b)) => *b as i64,
         _ => d,
     };
-    let single = match pick.get("single_make") { None => true, v => truthy(v) };
+    let single = match pick.get("grid_mode").and_then(|v| v.as_str()) {
+        Some("same") => true,
+        Some("auto" | "custom") => false,
+        _ => match pick.get("single_make") { None => true, v => truthy(v) },
+    };
     let weather_v = { let w = s("weather"); if !w.is_empty() { w } else if !weather.is_empty() { weather.to_string() } else { "CLEAR".into() } };
     let mut want = json!({
         "weather": weather_v,
@@ -610,9 +678,21 @@ pub fn apply_conditions(pick: &Value, weather: &str, hour: i64, minute: i64) -> 
     run(&format!("({})({})", js::CONDITIONS, want), &menu_page(), 25.0, 2, false)
 }
 
+/// The opponents car by car: {places: [model, ...], min_strength, ...}. The
+/// answer is JSON as text.
+pub fn set_grid(want: &Value) -> Result<Value, String> {
+    ask(js::GRID, want, 45.0)
+}
+
 /// "pitlane/main|coui://.../ingame.html" or similar.
 pub fn where_() -> String {
     run(js::WHERE, &menu_page(), 8.0, 2, false).ok().and_then(|r| ok_str(&r)).unwrap_or_default()
+}
+
+/// The grid did not get in: nobody else on it and back to the main menu, so
+/// that a Start pressed by hand does not close the game.
+pub fn drop_grid() -> String {
+    run(js::DROP_GRID, &menu_page(), 6.0, 1, false).ok().and_then(|r| ok_str(&r)).unwrap_or_default()
 }
 
 pub fn in_pits(hint: Option<&str>) -> bool {
@@ -740,6 +820,25 @@ pub fn focus_game() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⚠ The game's inspector never answers a message of 8 KB or more.
+    #[test]
+    fn the_grid_fits_the_inspector() {
+        // (what goes around the script in the message takes under 300 bytes)
+        let size = |js: &str| json!(js).to_string().len() + 300;
+        assert!(size(&asking(js::GRID, 1_000_000)) < 7800);
+        assert!(size(js::CONDITIONS) + 700 < 7800);
+        let want = json!({"places": vec!["ks_\"ñ_a_car_with_quite_a_long_name_12345"; 200]});
+        let p = pieces(&want);
+        assert!(p.len() > 3 && p.iter().all(|x| size(x) < 7800));
+        let all: String = p.iter().enumerate().map(|(n, x)| {
+            let x = x.trim_end_matches(";1");
+            let x = if n == 0 { x.trim_start_matches("window.__acecm_in=[").trim_end_matches(']') } else { x.split_once("]=").unwrap().1 };
+            serde_json::from_str::<String>(x).unwrap()
+        }).collect();
+        assert_eq!(serde_json::from_str::<Value>(&all).unwrap(), want);
+        assert_eq!(squeeze("(function(){\n  /* a\n b */\n  return 1; /* c */\n\n})"), "(function(){\nreturn 1;\n})");
+    }
 
     /// A game that answers this late; it tells whether we were still there.
     fn late_game(late: Duration) -> (SocketAddr, std::thread::JoinHandle<bool>) {
