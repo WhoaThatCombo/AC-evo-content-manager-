@@ -35,5 +35,16 @@ for (const f of fs.readdirSync(path.join(web, 'locales')).filter(f => f.endsWith
   if (gone.length) console.log(`${lang}: ${gone.length} not translated`);
   if (gone.length && lang === 'de') gone.forEach(([t, file]) => console.log(`   ${file}: ${JSON.stringify(t)}`));
 }
+// The errors of a failed start come from the app in English and are looked up
+// by their exact words (driveFaultText in 01-core.js)
+const read = (...p) => fs.readFileSync(path.join(web, '..', '..', ...p), 'utf8');
+const core = read('acecm', 'web', 'js', '01-core.js');
+const faults = new Set([...read('native', 'src', 'drive.rs').matchAll(/"(the game closed before [^"]+)"/g)].map(m => m[1]));
+const advice = read('native', 'src', 'launch.rs').match(/then_some\("(OptiScaler (?:[^"\\]|\\.)*)"\)/)?.[1].replaceAll('\\"', '"');
+const lost = [...faults].filter(f => !core.includes(`case '${f}':`));
+if (!advice || !core.includes(advice)) lost.push('the OptiScaler advice of launch.rs');
+if (!faults.size) lost.push('no error of a failed start found in drive.rs');
+lost.forEach(t => console.log(`driveFaultText does not know: ${t}`));
+missing += lost.length;
 console.log(missing ? 'languages: some texts will show in English' : `languages: all ${texts.size} texts translated`);
 process.exit(missing && process.argv.includes('--strict') ? 1 : 0);
