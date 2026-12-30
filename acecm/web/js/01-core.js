@@ -337,6 +337,32 @@ const JOB_PLAN = {
 const JOB_KIND = { sp: uiText('Single player'), local: uiText('Joining your server'),
                    server: uiText('Joining'), capture: uiText('Refreshing the server list') };
 function jobBusy(d) { return !!d && !JOB_TERMINAL.includes(d.phase || 'idle'); }
+// Match only the startup faults from drive.rs. Keep other diagnostics verbatim.
+function driveFaultText(fault) {
+  if (typeof fault !== 'string' || !fault.startsWith('the game closed before ') ||
+      document.documentElement.lang === 'en') return fault;
+  const advice = '. OptiScaler is in the game folder: turn on "I use OptiScaler" in Settings and try again';
+  const showAdvice = fault.endsWith(advice);
+  const reason = showAdvice ? fault.slice(0, -advice.length) : fault;
+  let message;
+  switch (reason) {
+    case 'the game closed before the start':
+    case 'the game closed before Start':
+      message = uiText('The game closed before the session started.');
+      break;
+    case 'the game closed before join':
+    case 'the game closed before joining':
+      message = uiText('The game closed before connecting to the server.');
+      break;
+    case 'the game closed before the list arrived':
+      message = uiText('The game closed before the server list loaded.');
+      break;
+    default:
+      return fault;
+  }
+  if (!showAdvice) return message;
+  return message + ' ' + uiText('OptiScaler was found in the game folder. Turn on "{0}" in Settings and try again.', uiText('I use OptiScaler'));
+}
 function fmtSecs(s) {
   s = Math.max(0, Math.round(s));
   return s < 60 ? s + 's' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -390,7 +416,7 @@ function paintActivity(s) {
   } else if (d.phase === 'failed' && d.started > _actFailSeen
              && _page !== 'drive') {
     chips.push({ cls: 'bad', go: 'drive', dismiss: () => { _actFailSeen = d.started; },
-      text: uiText('{0} failed: {1}', (JOB_KIND[d.kind] || uiText('Drive')), d.fault || uiText('see Drive')) });
+      text: uiText('{0} failed: {1}', (JOB_KIND[d.kind] || uiText('Drive')), driveFaultText(d.fault) || uiText('see Drive')) });
   }
   // a conversion goes on whatever page is open: show it on the others
   const cv = s.convert || {};
@@ -534,7 +560,7 @@ function paintJobSteps(box, d, opts) {
       uiText('This step is taking longer than usual. If the game is sitting on a menu, Stop and try again.')));
   }
   if (d.phase === 'failed') {
-    box.append(el('div', 'jobnote bad', esc(d.fault || uiText('It stopped without saying why.'))));
+    box.append(el('div', 'jobnote bad', esc(driveFaultText(d.fault) || uiText('It stopped without saying why.'))));
   } else if (d.phase === 'launched') {
     box.append(el('div', 'jobnote ok', esc(d.hint || uiText('Done'))));
   } else if (d.phase === 'cancelled') {
