@@ -1195,6 +1195,20 @@ fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Ve
             notes.push(format!("lods: {} gives {tris} tris for level {level} (level {} has {prev}) - simplified level kept", file.file_name().unwrap_or_default().to_string_lossy(), level - 1));
             continue;
         }
+        // (Kunos' LOD_B of 2012 has a third of what the game's cars show there)
+        let least = geometry::EXT_LODS.least[level].min(ext.tris(0));
+        if tris * 4 < least * 3 {
+            notes.push(format!("lods: {} has only {tris} tris for level {level} (the game's cars {least} or more) - simplified level kept", file.file_name().unwrap_or_default().to_string_lossy()));
+            continue;
+        }
+        // (nohesi_bmw_e90's has 35k, 2k of them paint: the reflections stood on
+        // flats of a hand's width)
+        let paint = |v: &[Section]| v.iter().filter(|s| s.name.starts_with("EXT_SKIN")).map(|s| s.geo.tris()).sum::<usize>();
+        let (has, want) = (paint(&secs), geometry::STOCK_PAINT[level].min(paint(&ext.lods[0])));
+        if has * 4 < want * 3 {
+            notes.push(format!("lods: {} has only {has} tris of paint for level {level} (the game's cars {want} or more) - simplified level kept", file.file_name().unwrap_or_default().to_string_lossy()));
+            continue;
+        }
         // a far model on an atlas of its own (the nohesi_traffic_* LOD_D: 9 of
         // 4000 triangles matched) is not this car any more
         if lost > tris {
@@ -1211,7 +1225,7 @@ fn author_lods(ext: &mut Built, k0: &Kn5, p: &Plan, f: &Frame, a: &Author) -> Ve
         // levels after the last author level: that level, simplified
         let last = ext.lods[used].clone();
         for l in used + 1..5 {
-            let r = geometry::EXT_LODS.ratio[l] / geometry::EXT_LODS.ratio[used].max(1e-3);
+            let r = (geometry::EXT_LODS.ratio[l] / geometry::EXT_LODS.ratio[used].max(1e-3)).max(geometry::EXT_LODS.least[l] as f32 / ext.tris(used).max(1) as f32).min(1.0);
             ext.lods[l] = last.iter().map(|s| Section { name: s.name.clone(), material: s.material.clone(), geo: geometry::simplify(&s.geo, r) }).collect();
         }
         notes.push(format!("lods: author levels up to {used} from lods.ini"));

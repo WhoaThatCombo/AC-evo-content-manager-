@@ -413,37 +413,125 @@ pub fn compact(g: &mut Geo) {
 }
 
 /// A simplified copy with about `ratio` of the triangles (never empty: at
-/// least one triangle stays). Borders are not locked; a section that will
-/// not simplify far enough falls back to the sloppy simplifier.
+/// least one triangle stays). Borders are not locked.
+///
+/// The normals and UVs count in the error and hard edges and UV seams stay
+/// split. ⚠ Welded by position alone, every corner took the first vertex at its
+/// place: along each crease and seam the level from 10 m had some other
+/// surface's normal (bmw_1m: more than 5 degrees off on a quarter of the
+/// paint, 45 at worst; stock 3-7 %), and the game's sharp reflections broke up
+/// into blocks. A section that will not simplify far enough so is welded after
+/// all, or simplified sloppily, and its corners then picked anew (`own_corners`).
 pub fn simplify(g: &Geo, ratio: f32) -> Geo {
     if ratio >= 0.999 || g.tris() <= 4 {
         return g.clone();
     }
     let target = ((g.idx.len() as f32 * ratio) as usize / 3 * 3).max(3);
-    // weld by position for the simplifier (UV seams split vertices)
-    let pos: Vec<[f32; 3]> = g.verts.iter().map(|v| v.pos).collect();
-    let (_, remap) = meshopt::generate_vertex_remap(&pos, Some(&g.idx));
-    let mut first = vec![u32::MAX; g.verts.len()];
-    for (i, &r) in remap.iter().enumerate() {
-        if r != u32::MAX && first[r as usize] == u32::MAX {
-            first[r as usize] = i as u32;
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for v in &g.verts {
+        for k in 0..2 {
+            lo[k] = lo[k].min(v.uv[k]);
+            hi[k] = hi[k].max(v.uv[k]);
         }
     }
-    let welded: Vec<u32> = g.idx.iter().map(|&i| first[remap[i as usize] as usize]).collect();
+    // (UVs as shares of the section's own span: some tile a hundred times)
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1e-6);
+    let attr: Vec<f32> = g.verts.iter().flat_map(|v| [v.nrm[0], v.nrm[1], v.nrm[2], (v.uv[0] - lo[0]) / span, (v.uv[1] - lo[1]) / span]).collect();
     let mut err = 0f32;
-    let mut out = meshopt::simplify_decoder(&welded, &g.verts, target, 0.05, meshopt::SimplifyOptions::None, Some(&mut err));
-    if out.len() > target * 3 / 2 {
-        out = meshopt::simplify_sloppy_decoder(&welded, &g.verts, target, 0.2, Some(&mut err));
+    let mut out = meshopt::simplify_with_attributes_and_locks_decoder(&g.idx, &g.verts, &attr, &[1.0, 1.0, 1.0, 0.5, 0.5], 5 * std::mem::size_of::<f32>(),
+        &vec![false; g.verts.len()], target, 0.05, meshopt::SimplifyOptions::None, Some(&mut err));
+    if out.len() > target * 5 / 4 {
+        // UV seams and flat shading split the vertices: weld by position
+        let pos: Vec<[f32; 3]> = g.verts.iter().map(|v| v.pos).collect();
+        let (_, remap) = meshopt::generate_vertex_remap(&pos, Some(&g.idx));
+        let mut first = vec![u32::MAX; g.verts.len()];
+        for (i, &r) in remap.iter().enumerate() {
+            if r != u32::MAX && first[r as usize] == u32::MAX {
+                first[r as usize] = i as u32;
+            }
+        }
+        let welded: Vec<u32> = g.idx.iter().map(|&i| first[remap[i as usize] as usize]).collect();
+        let mut w = meshopt::simplify_decoder(&welded, &g.verts, target, 0.05, meshopt::SimplifyOptions::None, Some(&mut err));
+        if w.len() > target * 3 / 2 {
+            w = meshopt::simplify_sloppy_decoder(&welded, &g.verts, target, 0.2, Some(&mut err));
+        }
+        if w.len() >= 3 && w.len() < out.len() {
+            own_corners(g, &remap, &mut w);
+            out = w;
+        }
     }
     if out.len() < 3 {
         out = g.idx[..3].to_vec();
     }
-    // back to a vertex of the right UV island: the welded index picked the
-    // first vertex at that position; prefer the original corner when the
-    // triangle survives unchanged is not tracked, so keep the welded one
     let mut r = Geo { verts: g.verts.clone(), idx: out };
     compact(&mut r);
     r
+}
+
+/// Give each corner of `out` (triangles over welded positions) the vertex at
+/// its place that belongs to the triangle: of one smooth, unbroken piece of the
+/// original where the three corners share one, and with the normals nearest to
+/// the triangle's own.
+fn own_corners(g: &Geo, remap: &[u32], out: &mut [u32]) {
+    // the pieces: vertices joined by the original's triangles
+    let mut up: Vec<u32> = (0..g.verts.len() as u32).collect();
+    fn root(up: &mut [u32], mut i: u32) -> u32 {
+        while up[i as usize] != i {
+            up[i as usize] = up[up[i as usize] as usize];
+            i = up[i as usize];
+        }
+        i
+    }
+    let face = |t: [u32; 3]| -> [f32; 3] {
+        let [a, b, c] = t.map(|i| g.verts[i as usize].pos);
+        let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+        [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut at: Vec<Vec<u32>> = vec![Vec::new(); g.verts.len()];
+    let mut seen = vec![false; g.verts.len()];
+    let mut side = 0f64;
+    for t in g.idx.chunks_exact(3) {
+        let (a, b, c) = (root(&mut up, t[0]), root(&mut up, t[1]), root(&mut up, t[2]));
+        let m = a.min(b).min(c);
+        for r in [a, b, c] {
+            up[r as usize] = m;
+        }
+        let n = face([t[0], t[1], t[2]]);
+        side += dot(n, g.verts[t[0] as usize].nrm) as f64;
+        for &i in t {
+            if !std::mem::replace(&mut seen[i as usize], true) {
+                at[remap[i as usize] as usize].push(i);
+            }
+        }
+    }
+    // (normals against the winding all over: some AC1 glass)
+    let side = if side < 0.0 { -1.0 } else { 1.0 };
+    let piece: Vec<u32> = (0..up.len() as u32).map(|i| root(&mut up, i)).collect();
+    for t in out.chunks_exact_mut(3) {
+        let n = face([t[0], t[1], t[2]]);
+        let fit = |i: u32| side * dot(n, g.verts[i as usize].nrm);
+        let c: [&Vec<u32>; 3] = [0, 1, 2].map(|k| &at[remap[t[k] as usize] as usize]);
+        let best = |k: usize, p: Option<u32>| c[k].iter().copied().filter(|&i| p.is_none_or(|p| piece[i as usize] == p)).max_by(|&a, &b| fit(a).total_cmp(&fit(b)).then(b.cmp(&a)));
+        let mut pick: Option<([u32; 3], f32)> = None;
+        for &i in c[0] {
+            let p = Some(piece[i as usize]);
+            if let (Some(a), Some(b), Some(d)) = (best(0, p), best(1, p), best(2, p)) {
+                let q = fit(a) + fit(b) + fit(d);
+                if pick.is_none_or(|x| q > x.1) {
+                    pick = Some(([a, b, d], q));
+                }
+            }
+        }
+        let any = [0, 1, 2].map(|k| best(k, None).unwrap_or(t[k]));
+        let q = any.iter().map(|&i| fit(i)).sum::<f32>();
+        // (one piece where that is about as good: its UVs run through)
+        let v = match pick {
+            Some((v, x)) if x > 0.8 * q => v,
+            _ => any,
+        };
+        t.copy_from_slice(&v);
+    }
 }
 
 // --------------------------------------------------------------- skeleton --
@@ -692,14 +780,34 @@ pub fn placeholder(material: &str, name: &str) -> Section {
 pub struct LodPlan {
     pub lod_in: [f32; 5],
     pub ratio: [f32; 5],
+    /// the triangles a level keeps at least (as far as LOD0 has them)
+    pub least: [usize; 5],
+    /// and at most (a mod of 700k: 160k at 20 m, on every car of a grid)
+    pub most: [usize; 5],
 }
 
-pub const EXT_LODS: LodPlan = LodPlan { lod_in: [0.0, 10.0, 20.0, 50.0, 100.0], ratio: [1.0, 0.7, 0.24, 0.12, 0.045] };
-pub const INT_LODS: LodPlan = LodPlan { lod_in: [0.0, 5.0, 10.0, 20.0, 50.0], ratio: [1.0, 0.4, 0.16, 0.11, 0.065] };
+impl LodPlan {
+    /// The share of LOD0's `tris` that level `l` keeps.
+    pub fn share(&self, l: usize, tris: usize) -> f32 {
+        let of = |n: usize| n as f32 / tris.max(1) as f32;
+        self.ratio[l].min(of(self.most[l])).max(of(self.least[l])).min(1.0)
+    }
+}
+
+/// The stock exteriors' levels hold 68-122k, 21-62k, 8-43k and 3-18k triangles
+/// (ks_bmw_m2_cs_racing the least): an AC1 body of 34k at the shares above was
+/// down to 7k at 20 m.
+pub const STOCK_TRIS: [usize; 5] = [0, 70_000, 24_000, 10_000, 4_000];
+
+/// The paint's part of them: 11-24k, 4-17k and 1.5k or more.
+pub const STOCK_PAINT: [usize; 5] = [0, 0, 10_000, 5_000, 1_500];
+
+pub const EXT_LODS: LodPlan = LodPlan { lod_in: [0.0, 10.0, 20.0, 50.0, 100.0], ratio: [1.0, 0.7, 0.24, 0.12, 0.045], least: STOCK_TRIS, most: [usize::MAX, 250_000, 80_000, 45_000, 18_000] };
+pub const INT_LODS: LodPlan = LodPlan { lod_in: [0.0, 5.0, 10.0, 20.0, 50.0], ratio: [1.0, 0.4, 0.16, 0.11, 0.065], least: [0; 5], most: [usize::MAX; 5] };
 
 /// Rims and tyres: two levels, the second at 20 m with about 0.3 of the
 /// triangles (the donor's stock rim and tyre meshes).
-pub const WHEEL_LODS: LodPlan = LodPlan { lod_in: [0.0, 20.0, 0.0, 0.0, 0.0], ratio: [1.0, 0.3, 0.0, 0.0, 0.0] };
+pub const WHEEL_LODS: LodPlan = LodPlan { lod_in: [0.0, 20.0, 0.0, 0.0, 0.0], ratio: [1.0, 0.3, 0.0, 0.0, 0.0], least: [0; 5], most: [usize::MAX; 5] };
 
 /// Fill LOD1.. of a built mesh by simplifying LOD0 (per section; a section
 /// never goes empty). Levels with a zero ratio are not written.
@@ -712,7 +820,7 @@ pub fn make_lods(b: &mut Built, plan: &LodPlan) {
         if plan.ratio[l] <= 0.0 {
             break;
         }
-        let r = plan.ratio[l];
+        let r = plan.share(l, lod0.iter().map(|s| s.geo.tris()).sum());
         let secs: Vec<Section> = lod0.par_iter().map(|s| Section { name: s.name.clone(), material: s.material.clone(), geo: simplify(&s.geo, r) }).collect();
         b.lods.push(secs);
         b.lod_in.push(plan.lod_in[l]);
@@ -726,6 +834,72 @@ mod tests {
     fn quad() -> Geo {
         let v = |x: f32, z: f32| Vert { pos: [x, 0.0, z], nrm: [0.0, 1.0, 0.0], uv: [x, z], uv1: [0.0; 2], tan: [1.0, 0.0, 0.0, 1.0], bone: 0, pad: 0 };
         Geo { verts: vec![v(0., 0.), v(1., 0.), v(1., 1.), v(0., 1.)], idx: vec![0, 2, 1, 0, 3, 2] }
+    }
+
+    /// A box of 12 x 12 quads a side, hard edges: whatever is left of it, each
+    /// corner has the normal of its side.
+    #[test]
+    fn a_simplified_crease_keeps_its_normals() {
+        let mut g = Geo::default();
+        let n = 12;
+        for ax in 0..3 {
+            for sg in [-1.0f32, 1.0] {
+                let base = g.verts.len() as u32;
+                for i in 0..=n {
+                    for j in 0..=n {
+                        let (u, v) = (i as f32 / n as f32 * 2.0 - 1.0, j as f32 / n as f32 * 2.0 - 1.0);
+                        let mut p = [0.0; 3];
+                        p[ax] = sg;
+                        p[(ax + 1) % 3] = u;
+                        p[(ax + 2) % 3] = v;
+                        let mut nr = [0.0; 3];
+                        nr[ax] = sg;
+                        g.verts.push(Vert { pos: p, nrm: nr, uv: [u, v], uv1: [0.0; 2], tan: [1.0, 0.0, 0.0, 1.0], bone: 0, pad: 0 });
+                    }
+                }
+                for i in 0..n {
+                    for j in 0..n {
+                        let q = |a: u32, b: u32| base + a * (n + 1) + b;
+                        let t = [q(i, j), q(i + 1, j), q(i + 1, j + 1), q(i, j), q(i + 1, j + 1), q(i, j + 1)];
+                        g.idx.extend(if sg > 0.0 { t } else { [t[0], t[2], t[1], t[3], t[5], t[4]] });
+                    }
+                }
+            }
+        }
+        let right = |r: &Geo| r.idx.chunks_exact(3).all(|t| {
+            let v = [0, 1, 2].map(|k| r.verts[t[k] as usize]);
+            let (a, b) = ([0, 1, 2].map(|k| v[1].pos[k] - v[0].pos[k]), [0, 1, 2].map(|k| v[2].pos[k] - v[0].pos[k]));
+            let f = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let l = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt().max(1e-9);
+            // (one without an area draws nothing)
+            l < 1e-6 || v.iter().all(|v| (f[0] * v.nrm[0] + f[1] * v.nrm[1] + f[2] * v.nrm[2]) / l > 0.99)
+        });
+        for r in [0.7, 0.24, 0.05] {
+            let s = simplify(&g, r);
+            let bad = s.idx.chunks_exact(3).filter(|t| !right(&Geo { verts: s.verts.clone(), idx: t.to_vec() })).count();
+            assert!(s.tris() < g.tris() && bad == 0, "share {r}: {} of {} triangles, {bad} with another side's normal", s.tris(), g.tris());
+        }
+        // the welded way round
+        let pos: Vec<[f32; 3]> = g.verts.iter().map(|v| v.pos).collect();
+        let (_, remap) = meshopt::generate_vertex_remap(&pos, Some(&g.idx));
+        let mut first = vec![u32::MAX; g.verts.len()];
+        for (i, &r) in remap.iter().enumerate() {
+            if first[r as usize] == u32::MAX {
+                first[r as usize] = i as u32;
+            }
+        }
+        let mut w: Vec<u32> = g.idx.iter().map(|&i| first[remap[i as usize] as usize]).collect();
+        assert!(!right(&Geo { verts: g.verts.clone(), idx: w.clone() }));
+        own_corners(&g, &remap, &mut w);
+        assert!(right(&Geo { verts: g.verts.clone(), idx: w }));
+    }
+
+    #[test]
+    fn levels_keep_what_stock_ones_hold() {
+        assert_eq!(EXT_LODS.share(1, 34_000), 1.0);
+        assert!((EXT_LODS.share(2, 34_000) - 24.0 / 34.0).abs() < 1e-3);
+        assert_eq!(EXT_LODS.share(2, 200_000), 0.24);
+        assert!((EXT_LODS.share(2, 670_000) - 8.0 / 67.0).abs() < 1e-3);
     }
 
     #[test]

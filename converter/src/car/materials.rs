@@ -2473,6 +2473,23 @@ pub fn recipe_textures() -> Vec<&'static str> {
     v
 }
 
+/// The ripple of the clear coat (stock: orange peel, 0.02 on every paint) on the
+/// Base layer, for a part whose layers are taken: AC1's flake map is on Blue
+/// (every Kunos car's paint) and `finish_layers` leaves such a part alone.
+/// A small effect in the game: it breaks up a mirror's edges a little (bmw_1m).
+fn coat_ripple(s: &mut Msg, surf: Surface, density: f32) {
+    let Some(mi) = recipe(surf).0.filter(|m| !m.coat.0.is_empty() && m.coat.2 > 0.0) else { return };
+    if !has_slot(s, "Base_ClearCoatNormalMap") || crate::io::material::get_slot(s, "Base_ClearCoatNormalMap").is_some_and(|p| !p.is_empty()) {
+        return;
+    }
+    let uv = mi.coat.2 * uv_fit(surf, density);
+    set_slot(s, "Base_ClearCoatNormalMap", mi.coat.0);
+    setp(s, "Base_HasClearCoatNormalMap", &[1.0]);
+    setp(s, "Base_ClearCoatNormalScale", &[mi.coat.1]);
+    setp(s, "Base_CustomClearCoatNormalUV", &[1.0]);
+    setp(s, "Base_UVscaleClearCoatNormal", &[uv, uv]);
+}
+
 /// The layer the stock micro detail goes on: Green. Red is the paint
 /// channel (the designs' OEM colour lands there) and Blue carries the AC1
 /// detail map (`apply_detail`); Green is driven by no design (their
@@ -3637,6 +3654,9 @@ fn generic(files: &mut Files, tex: &mut Tex, tmpl: &Msg, inp: &MatIn, diffuse: &
         let splat = crate::io::material::get_slot(&s, "SpatMap").is_some_and(|p| !p.is_empty());
         let density = tex.density_of(m);
         finish_layers(&mut s, surf, !ac1_detail && !splat, density);
+        if ac1_detail || splat {
+            coat_ripple(&mut s, surf, density);
+        }
     }
     s
 }
@@ -4420,6 +4440,25 @@ mod tests {
         assert_eq!(get_prop(&p, "Splatmap_Constant", 4).unwrap(), vec![0.0, 1.0, 0.0, 0.0]);
         assert_eq!(g(&p, "Splatmap_UseConstant"), 1.0);
         assert_eq!(g(&p, "Scuff_Enable"), 0.0);
+        // paint with an AC1 detail: the same peel on Base; a coat normal of its
+        // own stays, and leather's grain is no ripple
+        let mut q = layered();
+        for n in ["Base_HasClearCoatNormalMap", "Base_ClearCoatNormalScale", "Base_CustomClearCoatNormalUV", "Base_UVscaleClearCoatNormal"] {
+            set_prop(&mut q, n, &[0.0]);
+        }
+        set_slot(&mut q, "Base_ClearCoatNormalMap", "");
+        coat_ripple(&mut q, Surface::Paint, 0.0);
+        assert!(get_slot(&q, "Base_ClearCoatNormalMap").unwrap().ends_with("orange_peel_NM.texture"));
+        assert_eq!((g(&q, "Base_HasClearCoatNormalMap"), g(&q, "Base_ClearCoatNormalScale"), g(&q, "Base_CustomClearCoatNormalUV")), (1.0, 0.02, 1.0));
+        assert_eq!(get_prop(&q, "Base_UVscaleClearCoatNormal", 2).unwrap(), vec![30.0, 30.0]);
+        let mut own = layered();
+        set_slot(&mut own, "Base_ClearCoatNormalMap", "own_NM.texture");
+        coat_ripple(&mut own, Surface::Paint, 0.0);
+        assert_eq!(get_slot(&own, "Base_ClearCoatNormalMap").unwrap(), "own_NM.texture");
+        let mut le = layered();
+        set_slot(&mut le, "Base_ClearCoatNormalMap", "");
+        coat_ripple(&mut le, Surface::Leather, 0.0);
+        assert_eq!(get_slot(&le, "Base_ClearCoatNormalMap").unwrap_or_default(), "");
         // an AC1 detail present: no micro layer, the scuff still
         let mut d = layered();
         finish_layers(&mut d, Surface::Carbon, false, 0.0);
