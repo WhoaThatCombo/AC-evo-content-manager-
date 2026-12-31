@@ -1,21 +1,30 @@
 # Assetto Corsa EVO Content Manager
 
-ACECM is a desktop manager for [Assetto Corsa EVO](https://store.steampowered.com/app/3058630): install cars and tracks, convert cars and tracks from the original Assetto Corsa, draw your own maps, run a dedicated server or a free roam server, and join it from Drive. It is built for the same job Content Manager does for the original Assetto Corsa — content, hosting, and getting you on track without fighting the stock launcher.
+**Cars, tracks, servers and a track editor for Assetto Corsa EVO.**
 
-Runs on Windows 10/11 with Edge WebView2 (included with Windows 11). The
-latest version is on the [Releases](https://github.com/WhoaThatCombo/AC-evo-content-manager-/releases/latest)
-page. There is no Linux download at the moment - see [Linux](#linux).
+ACECM installs mods, converts cars and tracks from the original Assetto Corsa,
+lets you draw your own maps, and runs or joins servers.
+It does for [EVO](https://store.steampowered.com/app/3058630) what Content
+Manager does for the first game.
+
+**[Download the latest version](https://github.com/WhoaThatCombo/AC-evo-content-manager-/releases/latest)**
+for Windows 10 and 11. There is no Linux download at the moment, see [Linux](#linux).
 
 ACECM is free and open source. If it helps you, you can
 [support it on Patreon](https://www.patreon.com/c/ACECM).
 
-## What it is
+| ![Play page with a car, a track and the session settings](docs/images/play.jpg) | ![Track editor with a road selected](docs/images/track-editor.jpg) |
+|---|---|
+| Pick a car and a track, and drive | Draw a map and see it as the game shows it |
+| ![Convert page with a grid of Assetto Corsa cars](docs/images/convert.jpg) | ![A car on a finished map in the editor's test drive](docs/images/test-drive.jpg) |
+| Convert your Assetto Corsa cars and tracks | Test drive it without leaving the editor |
 
-AC EVO does not expose a usable direct-connect. Joining a session goes through the game’s online lobby. ACECM runs that lobby on your machine (proxying Kunos so your account, garage, and public list stay real), installs mods where the dedicated server can actually load them, and launches the game with the session you picked.
-
-It does **not** ship the game, the dedicated server, or Kunos content. You already own those on Steam.
+You need your own copy of the game. ACECM does not include the game, the
+dedicated server or any Kunos content.
 
 ## Install
+
+ACECM needs Edge WebView2, which is included with Windows 11.
 
 1. Download **[ACECM.zip](https://github.com/WhoaThatCombo/AC-evo-content-manager-/releases/latest)**
    from the latest release and unzip it (or take `ACECM.exe` directly - some
@@ -143,6 +152,8 @@ The dedicated server is a console-subsystem binary. ACECM starts it with a hidde
 New profiles start with **0 AI**. Stock servers do not run AI bots. Status is based on a live process, not a leftover PID in a file.
 
 ### Lobby
+
+AC EVO does not expose a usable direct-connect. Joining a session goes through the game’s online lobby. ACECM runs that lobby on your machine. In proxy mode it relays to Kunos, so your account, garage and the public list stay real.
 
 | | Proxy | Standalone |
 |---|---|---|
