@@ -1,6 +1,6 @@
 [package]
 name = "acecm"
-version = "2.4.1"
+version = "2.5.0"
 edition = "2021"
 description = "Assetto Corsa EVO Content Manager - native shell"
 license = "GPL-3.0-or-later"
