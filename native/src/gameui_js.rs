@@ -666,6 +666,7 @@ pub const GRID: &str = r###"
     arr(list).forEach(function(m){
       if (!m || !m.name) return;
       var k = String(m.name).toLowerCase();
+      if ((want.avoid || []).indexOf(k) >= 0) return; /* closes the game: viewer.rs cars_in */
       var id = k + '|' + (m.preset && m.preset.name) + '|' + (m.configuration && m.configuration.name);
       if (seen[id]) return;
       seen[id] = true;
@@ -709,7 +710,9 @@ pub const GRID: &str = r###"
     function mix(l){ for (var x = l.length - 1; x > 0; x--) { var y = Math.floor(Math.random() * (x + 1)), z = l[x]; l[x] = l[y]; l[y] = z; } return l; }
     mix(pool0).sort(function(x, y){ return x.off - y.off; });
     var range = ((Number(s0.max_evo_pi) || 43) - (Number(s0.min_evo_pi) || 7)) / 10;
-    var near = pool0.filter(function(c, n){ return n < 6 || c.off <= range; });
+    /* (the nearest, with some to spare so that no two races are the same:
+       all within the range put a Countach among small roadsters) */
+    var near = pool0.filter(function(c, n){ return n < 6 || (n < places.length + 4 && c.off <= range); });
     if (!near.length) return say({ok: false, error: 'the AI cannot drive any of these cars', known: known});
     mix(near);
     places = places.map(function(p, n){ return near[n % near.length].name; });

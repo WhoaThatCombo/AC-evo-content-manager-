@@ -397,24 +397,19 @@ enum GridWant {
     Similar(i64),
 }
 
-/// The opponents of a mode that has them. ⚠ Always chosen before the start:
-/// left to the game, a race closes it when it finds no car of the player's
-/// class and level (a division by zero, 0.10.2).
+/// The opponents ACECM chooses for the game. ⚠ Cars of a similar level always
+/// before the start: left to the game, a race closes it when it finds none of
+/// the player's class and level (a division by zero, 0.10.2). The player's own
+/// car for all of them it does itself (single_make), and that start does not
+/// depend on the list of opponents.
 fn grid_wanted(pick: &Map<String, Value>) -> Option<GridWant> {
     if !AI_MODES.contains(&mode_short(pick).as_str()) {
         return None;
     }
-    let n = pint(pick, "num_opponents", 1, MAX_OPPONENTS, 10);
     match grid_mode(pick) {
         "custom" => own_grid(pick).map(GridWant::Cars),
-        "same" => {
-            let id = s_or(get(pick, "car"));
-            let cars = content::cars();
-            let model = cars["cars"].as_array().into_iter().flatten().find(|c| c["id"] == id.as_str())
-                .and_then(|c| c["model"].as_str()).filter(|m| !m.is_empty())?.to_string();
-            Some(GridWant::Cars(vec![model; n as usize]))
-        }
-        _ => Some(GridWant::Similar(n)),
+        "same" => None,
+        _ => Some(GridWant::Similar(pint(pick, "num_opponents", 1, MAX_OPPONENTS, 10))),
     }
 }
 
@@ -2332,7 +2327,7 @@ fn place_grid(pick: &Map<String, Value>, want: GridWant) -> Result<Result<(), St
         use rand::seq::SliceRandom;
         places.shuffle(&mut rand::thread_rng());
     }
-    let want = json!({"places": places, "similar": similar, "min_strength": pint(pick, "skill_min", SKILL_MIN, SKILL_MAX, 80),
+    let want = json!({"places": places, "similar": similar, "avoid": crate::viewer::no_opponents(), "min_strength": pint(pick, "skill_min", SKILL_MIN, SKILL_MAX, 80),
         "max_strength": pint(pick, "skill_max", SKILL_MIN, SKILL_MAX, 95), "aggressiveness": aggro(pick)});
     let got = match when_ready(|| gameui::set_grid(&want))? {
         Ok(v) => serde_json::from_str::<Value>(&val_str(&v)).unwrap_or_else(|_| json!({"error": val_str(&v)})),
@@ -3224,6 +3219,9 @@ mod tests {
         let own = |mode: &str| own_grid(&of(json!({"grid_mode": "custom", "game_mode": mode, "grid": [{"model": "a", "n": 2}]})));
         assert_eq!(own("INSTANT_RACE").unwrap(), ["a", "a"]);
         assert!(own("PRACTICE").is_none());
+        // the player's own car for everyone is the game's to do
+        assert!(grid_wanted(&of(json!({"grid_mode": "same", "game_mode": "INSTANT_RACE"}))).is_none());
+        assert!(matches!(grid_wanted(&of(json!({"grid_mode": "auto", "game_mode": "INSTANT_RACE", "num_opponents": 7}))), Some(GridWant::Similar(7))));
     }
 
     #[test]

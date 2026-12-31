@@ -400,6 +400,7 @@ details > summary:hover{color:var(--fg)}
 .grid-lib{overflow:auto;padding:6px 10px}
 .grid-car{width:100%;min-height:52px;justify-content:flex-start;border-width:0 0 1px;border-radius:0;background:none;font-weight:400;text-align:left}
 .grid-car[hidden],.grid-lib .empty[hidden]{display:none}
+.grid-car .grow{min-width:0}
 .grid-car .grow > span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .grid-n{min-width:32px;color:var(--fg);text-align:right;font-variant-numeric:tabular-nums}
 .grid-side{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line)}

@@ -106,15 +106,22 @@ fn mark(cars: &mut [Value]) {
     }
 }
 
-/// The cars with geometry in one package, first seen first.
-fn cars_in(pkg: &Path) -> std::io::Result<Vec<String>> {
+/// The cars with geometry in one package, first seen first, and which of them
+/// have no data\cardata.car. ⚠ The game asks for a mod car by that name when
+/// it is an opponent's, whatever its presets say, and closes without it
+/// (0.10.2; a tractor with <name>_car_data.car, which can be driven).
+fn cars_in(pkg: &Path) -> std::io::Result<(Vec<String>, Vec<String>)> {
     let mut out: Vec<String> = vec![];
     let mut have = HashSet::new();
+    let mut data = HashSet::new();
     for e in kspkg::entries_under(pkg, "content\\cars\\")? {
         if e.size == 0 {
             continue;
         }
         let low = e.path.to_lowercase();
+        if let Some(id) = low.strip_prefix("content\\cars\\").and_then(|r| r.strip_suffix("\\data\\cardata.car")) {
+            data.insert(id.to_string());
+        }
         if !low.starts_with("content\\cars\\") || !low.contains("\\meshes\\") || !low.ends_with(".mesh") {
             continue;
         }
@@ -123,7 +130,8 @@ fn cars_in(pkg: &Path) -> std::io::Result<Vec<String>> {
             out.push(id.to_string());
         }
     }
-    Ok(out)
+    let bare = out.iter().filter(|c| !data.contains(&c.to_lowercase())).cloned().collect();
+    Ok((out, bare))
 }
 
 /// What cars_in() said about each package, in <data>/viewer/packages.json.
@@ -147,17 +155,19 @@ impl PackageCars {
         PackageCars { have, dirty: false }
     }
 
-    fn of(&mut self, pkg: &str, refresh: bool) -> std::io::Result<Vec<String>> {
+    fn of(&mut self, pkg: &str, refresh: bool) -> std::io::Result<(Vec<String>, Vec<String>)> {
         let id = kspkg::fingerprint(Path::new(pkg))?;
         if !refresh {
-            if let Some(e) = self.have.get(pkg).filter(|e| e["id"].as_str() == Some(&id)) {
-                return Ok(e["cars"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default());
+            // (an entry of an older ACECM has no "bare")
+            if let Some(e) = self.have.get(pkg).filter(|e| e["id"].as_str() == Some(&id) && e["bare"].is_array()) {
+                let list = |k: &str| e[k].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default();
+                return Ok((list("cars"), list("bare")));
             }
         }
-        let cars = cars_in(Path::new(pkg))?;
-        self.have.insert(pkg.to_string(), json!({"id": id, "cars": cars}));
+        let (cars, bare) = cars_in(Path::new(pkg))?;
+        self.have.insert(pkg.to_string(), json!({"id": id, "cars": cars, "bare": bare}));
         self.dirty = true;
-        Ok(cars)
+        Ok((cars, bare))
     }
 
     fn save(mut self, now: &[(String, String)]) {
@@ -211,6 +221,7 @@ fn index_now(refresh: bool) -> Value {
             parts.push(format!("{d}:{}:{n}", mtime_secs(&m)));
         }
     }
+    parts.push("bare".into()); // (what an entry holds: no_opponents)
     let st = parts.join("|");
     if !refresh {
         if let Some(got) = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
@@ -224,14 +235,19 @@ fn index_now(refresh: bool) -> Value {
     // car id -> (mod, pkg); first package wins, like setdefault
     let mut found: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut order: Vec<String> = vec![];
+    let mut bare_mods: HashSet<String> = HashSet::new();
     let mut bad = vec![];
     let mut seen = PackageCars::load();
     for (m, pkg) in &pkgs {
         // ⚠ one unreadable package must not empty the whole list
         match seen.of(pkg, refresh) {
-            Ok(ids) => {
+            Ok((ids, bare)) => {
+                let stock = Path::new(pkg).file_name().is_some_and(|n| n.eq_ignore_ascii_case("content.kspkg"));
                 for id in ids {
                     if !found.contains_key(&id) {
+                        if !stock && bare.contains(&id) {
+                            bare_mods.insert(id.clone());
+                        }
                         order.push(id.clone());
                         found.insert(id, (m.clone(), pkg.clone()));
                     }
@@ -263,7 +279,7 @@ fn index_now(refresh: bool) -> Value {
             Some(v) if !v.is_null() && !v.is_string() => v.clone(),
             _ => json!(pretty(id)),
         };
-        json!({"id": id, "label": label, "mod": !m.is_empty(), "pkg": pkg})
+        json!({"id": id, "label": label, "mod": !m.is_empty(), "pkg": pkg, "bare": bare_mods.contains(id)})
     }).collect();
     cars.sort_by(|a, b| {
         let k = |c: &Value| (c["mod"].as_bool().unwrap_or(false), c["label"].as_str().unwrap_or("").to_string());
@@ -272,6 +288,12 @@ fn index_now(refresh: bool) -> Value {
     let _ = std::fs::write(&cache, serde_json::to_vec(&json!({"stamp": st, "cars": cars})).unwrap_or_default());
     mark(&mut cars);
     json!({"cars": cars, "cached": false, "unreadable": bad})
+}
+
+/// The car mods the game closes over when an opponent gets one (cars_in).
+pub fn no_opponents() -> Vec<String> {
+    index(false)["cars"].as_array().into_iter().flatten().filter(|c| c["bare"] == true)
+        .filter_map(|c| c["id"].as_str().map(str::to_lowercase)).collect()
 }
 
 // ----------------------------------------------------------- the viewer --
