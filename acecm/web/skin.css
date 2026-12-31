@@ -393,3 +393,27 @@ details > summary:hover{color:var(--fg)}
 .gs-fold summary b{flex:1;font-weight:600}
 .gs-fold summary span{color:var(--dim);font-size:12px}
 @media (max-width:900px){.gs-page{grid-template-columns:minmax(0,1fr)}.gs-nav{position:static;flex-flow:row wrap;margin-bottom:16px}.gs-row{grid-template-columns:minmax(0,1fr) 230px}}
+
+/* ---- your own grid ---------------------------------------------------- */
+.pk-grid{height:86vh}
+.grid-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 370px}
+.grid-lib{overflow:auto;padding:6px 10px}
+.grid-car{width:100%;min-height:52px;justify-content:flex-start;border-width:0 0 1px;border-radius:0;background:none;font-weight:400;text-align:left}
+.grid-car[hidden],.grid-lib .empty[hidden]{display:none}
+.grid-car .grow > span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grid-n{min-width:32px;color:var(--fg);text-align:right;font-variant-numeric:tabular-nums}
+.grid-side{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line)}
+.grid-head{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;font-variant-numeric:tabular-nums}
+.grid-list{flex:1;min-height:0;overflow:auto}
+.grid-r{display:flex;align-items:center;gap:6px;padding:5px 16px}
+.grid-r img{width:54px;height:30px;flex:none;object-fit:cover;border-radius:3px}
+.grid-r .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grid-r .n{min-width:20px;text-align:center;font-variant-numeric:tabular-nums}
+.grid-r .mini{width:26px;min-height:26px;padding:0;justify-content:center}
+.grid-foot{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border-top:1px solid var(--line)}
+.grid-foot input[type=number]{width:70px}
+.grid-foot .primary{justify-content:center}
+.grid-mix{display:flex;align-items:center;gap:9px}
+.grid-mix input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.grid-sum{width:100%;height:34px;justify-content:flex-start;font-weight:500;text-align:left}
+@media (max-width:900px){.grid-body{grid-template-columns:minmax(0,1fr) 300px}}

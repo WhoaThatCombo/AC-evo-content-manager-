@@ -107,7 +107,10 @@ async function drivePage() {
     skill_min: pick.skill_min ?? 80,
     skill_max: pick.skill_max ?? 95,
     aggressiveness: pick.aggressiveness || 'Safe',
-    single_make: pick.single_make !== false,
+    // (a pick from before there were grids has single_make alone)
+    grid_mode: pick.grid_mode || (pick.single_make === false ? 'auto' : 'same'),
+    grid: Array.isArray(pick.grid) ? pick.grid : [],
+    grid_shuffle: !!pick.grid_shuffle,
     duration_min: pick.duration_min ?? 90,
     practice_min: pick.practice_min ?? 10,
     quali_min: pick.quali_min ?? 15,
@@ -1263,6 +1266,15 @@ async function drivePage() {
     };
     return n;
   }
+  function editGrid() {
+    openGrid({ cars: d.cars || [], grid: sel.grid, shuffle: sel.grid_shuffle, fill: sel.num_opponents,
+      done: (grid, shuffle) => {
+        sel.grid = grid;
+        sel.grid_shuffle = shuffle;
+        if (grid.length) sel.num_opponents = gridTotal(grid);
+        paintExtras();
+      } });
+  }
   function paintExtras() {
     extras.innerHTML = '';
     const m = sel.game_mode;
@@ -1294,16 +1306,28 @@ async function drivePage() {
     if (aiModes.includes(m)) {
       extras.append(
         // the game's slider is min=1 max=32
-        mkf(uiText('AI cars'), numInp('num_opponents', 1, 32)),
-        mkf(uiText('Same car as you'), (() => {
+        sel.grid_mode === 'custom'
+          ? mkf(uiText('AI cars'), (() => {
+            const b = el('button', 'grid-sum', esc(gridWords(sel.grid)));
+            b.type = 'button';
+            b.title = uiText('Choose the cars');
+            b.onclick = editGrid;
+            return b;
+          })())
+          : mkf(uiText('AI cars'), numInp('num_opponents', 1, 32)),
+        mkf(uiText('Opponents drive'), (() => {
           const c = el('select');
-          [['true', uiText('Yes')], ['false', uiText('No')]].forEach(([v, lab]) => {
+          [['same', uiText('The same car as you')], ['auto', uiText('Cars of a similar level')], ['custom', uiText('Your own grid')]].forEach(([v, lab]) => {
             const o = el('option', null, lab);
             o.value = v;
-            if (String(sel.single_make) === v) o.selected = true;
+            if (sel.grid_mode === v) o.selected = true;
             c.append(o);
           });
-          c.onchange = () => { sel.single_make = c.value === 'true'; };
+          c.onchange = () => {
+            sel.grid_mode = c.value;
+            paintExtras();
+            if (c.value === 'custom' && !sel.grid.length) editGrid();
+          };
           return c;
         })()),
         // ⚠ the game's skill slider starts at 80, not 0 - anything lower has
@@ -2266,6 +2290,14 @@ async function drivePage() {
         ? uiText('Pick a public server and an allowed car, then Join.')
         : (sel.via === 'roam' ? uiText('Pick a car and a start place, then Drive.')
           : uiText('Pick a car and track, then Drive.')));
+    // (the own grid, as the game took it)
+    if (phase === 'launched' && r.grid && drivePage._gridSaid !== r.started) {
+      drivePage._gridSaid = r.started;
+      const out = r.grid.missing || [];
+      const name = m => { const c = (d.cars || []).find(c => c.model === m); return c ? c.base_label || c.label : m; };
+      if (out.length) toast(uiText('Left out of the grid, the AI cannot drive them: {0}', out.map(name).join(', ')), true);
+      else if (r.grid.cut) toast(uiText('This track takes fewer cars: {0} left out of the grid', r.grid.cut), true);
+    }
     // a finished list capture brings new servers: rebuild once for it
     if (r.kind === 'capture' && phase === 'launched' && (r.captured || 0) > 0
         && drivePage._reloadedFor !== r.started) {
@@ -2314,6 +2346,9 @@ async function drivePage() {
       toast(uiText('Pick a public server first'), true); return;
     }
     const via = sel.via;
+    if (via === 'sp' && !sel.roam && aiModes.includes(sel.game_mode) && sel.grid_mode === 'custom' && !sel.grid.length) {
+      editGrid(); return;
+    }
     if (via === 'local' && !sel.local_id) {
       toast(uiText('Pick one of your ACECM servers first'), true); return;
     }
@@ -2344,7 +2379,9 @@ async function drivePage() {
       skill_min: sel.skill_min,
       skill_max: sel.skill_max,
       aggressiveness: sel.aggressiveness,
-      single_make: sel.single_make,
+      grid_mode: sel.grid_mode,
+      grid: sel.grid,
+      grid_shuffle: sel.grid_shuffle,
       duration_min: sel.duration_min,
       practice_min: sel.practice_min,
       quali_min: sel.quali_min,

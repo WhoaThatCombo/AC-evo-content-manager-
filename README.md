@@ -61,6 +61,7 @@ Home screen, same idea as Content Manager’s Drive:
 - Pick a car (stock presets and installed mods, with thumbnails).
 - Pick a stock layout or a custom track you installed.
 - Single-player writes a session the client already understands and launches into it. EVO has no `-car` / `-track` launch flags; ACECM does not pretend otherwise.
+- Choose what the opponents drive: the same car as you, cars of a similar level, or your own grid, car by car.
 - **My server** starts a saved dedicated-server profile and waits until TCP 9700 is actually open before joining.
 - Join a listed host, a favourite, or a pasted address. Join does not fire until the server port responds.
 
