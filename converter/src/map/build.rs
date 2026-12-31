@@ -45,6 +45,10 @@ pub struct Options {
     /// for trying a map while making it: no baked light, smaller pictures,
     /// thinner grass; the shapes and all one drives on are the same
     pub quick: bool,
+    /// only what is to be seen, for the editor to show: a quick build without
+    /// what only the game needs (menu pictures, maps, colliders under the
+    /// ground, the rows that make it a track), and at the heights as drawn
+    pub look: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,7 +72,7 @@ pub fn build_with(project: &Path, out_root: &Path, opt: &Options, progress: Prog
     let p = Project::read(project)?;
     let content = opt.content.clone().unwrap_or_else(crate::io::gamedir::evo_content);
     let pkg = shelf::archive(&content);
-    if p.from_track() { super::change::build(p, out_root, opt, pkg.as_ref(), progress) } else { fresh(p, out_root, opt.quick, pkg.as_ref().map(|k| (k, content.as_path())), progress) }
+    if p.from_track() { super::change::build(p, out_root, opt, pkg.as_ref(), progress) } else { fresh(p, out_root, opt.quick || opt.look, opt.look, pkg.as_ref().map(|k| (k, content.as_path())), progress) }
 }
 
 /// What cars feel on each surface the builder uses, as an AC1-style
@@ -230,7 +234,7 @@ pub fn lap(t: &mut std::time::Instant, what: &str) {
     *t = std::time::Instant::now();
 }
 
-fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path)>, progress: Progress) -> Result<Built> {
+fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<(&Pkg, &Path)>, progress: Progress) -> Result<Built> {
     let t0 = std::time::Instant::now();
     let pkg = game.map(|g| g.0);
     let id = p.track_id();
@@ -238,12 +242,17 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
         bail!("the map needs a short name of small letters, digits and _ (3 to 16)");
     }
     let out = out_root.join(&id);
-    crate::track::build::clean_out(&out)?;
+    if look {
+        // (the pictures every map has stay from the last time)
+        let _ = std::fs::remove_dir_all(out.join("static_mesh"));
+    } else {
+        crate::track::build::clean_out(&out)?;
+    }
     std::fs::create_dir_all(out.join("static_mesh"))?;
     let mut report: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     // before anything looks at a height
-    let lifted = super::lift::above_zero(&mut p);
+    let lifted = if look { None } else { super::lift::above_zero(&mut p) };
     if let Some(by) = lifted {
         notes.push(format!("the map goes deep below height 0, where the game shows a black sky and no light from it: all of it is built {by:.0} m higher"));
     }
@@ -288,9 +297,9 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     let mut tris = drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(tunnels.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")])));
     let g = Ground::from_triangles(tris.clone(), flags.clone());
     lap(&mut t, "triangles");
-    let under = gaps::under(&ix);
+    let under = if look { Vec::new() } else { gaps::under(&ix) };
     tris.extend(drive_on(under.iter().map(|u| (&u.2, u.1))));
-    let bad = gaps::find(&p, &land, &Ground::from_triangles(tris, flags.clone()));
+    let bad = if look { Vec::new() } else { gaps::find(&p, &land, &Ground::from_triangles(tris, flags.clone())) };
     if bad.len() > 5 {
         notes.push(format!("{} holes or steps in the ground, the first five:", bad.len()));
     }
@@ -354,6 +363,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     progress(0.13, "Putting the things in place");
     let mut store = Store::new(&id, &out, pkg);
     store.quick = quick;
+    store.look = look;
     let mut shapes = Shapes::new(&p.dir);
     shapes.game = pkg;
     let clear = |x: f32, z: f32| ix.near(x, z).iter().map(|n| n.out).fold(land.pads.out(x, z), f32::min);
@@ -515,6 +525,9 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
         report.push(format!("{real} trees and bushes are the game's own"));
     }
     let things = props::write(&puts, &shapes, &store, &mut b, &[lstem.clone()])?;
+    if look {
+        write_file(&out, "ui\\look.json", serde_json::to_string(&props::stand_ins(&shapes, &id))?.as_bytes())?;
+    }
     notes.extend(shapes.notes.iter().cloned());
     let life = roam::add(&p, &rs, None, &g, game.map(|x| x.0), &mut b);
     notes.extend(life.notes.iter().cloned());
@@ -653,6 +666,10 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, game: Option<(&Pkg, &Path
     std::fs::write(out.join(format!("{id}.track")), tr.encode())?;
 
     lap(&mut t, "tarmac");
+    if look {
+        progress(1.0, "Done");
+        return Ok(Built { id, name, dir: out, report, notes });
+    }
     // ---- pictures for the menus, the rows that make it a track
     progress(0.90, "Taking the map's picture");
     std::fs::create_dir_all(out.join("ui"))?;

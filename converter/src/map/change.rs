@@ -268,6 +268,87 @@ fn ground_of(scenes: &[(&Scene, Xf)], main: &Scene, read: &dyn Fn(&str) -> Optio
     tris
 }
 
+/// Where the map has something of its own: squares seen from above, (from, to).
+fn busy(p: &Project) -> Vec<([f32; 2], [f32; 2])> {
+    let around = |a: V3, b: V3, m: f32| ([a[0].min(b[0]) - m, a[2].min(b[2]) - m], [a[0].max(b[0]) + m, a[2].max(b[2]) + m]);
+    let mut out = Vec::new();
+    for r in &p.roads {
+        let n = &r.nodes;
+        // (a curve swings out beside the straight way from point to point)
+        out.extend(n.windows(2).map(|w| around(w[0].pos, w[1].pos, 50.0 + 0.3 * v::flat(w[0].pos, w[1].pos))));
+        if let (true, Some(a), Some(b)) = (r.closed, n.first(), n.last()) {
+            out.push(around(a.pos, b.pos, 50.0 + 0.3 * v::flat(a.pos, b.pos)));
+        }
+    }
+    for o in p.objects.iter().filter(|o| o.kind != "flyover_camera") {
+        let l = o.points("points");
+        let (lo, hi) = l.iter().fold((o.pos, o.pos), |(a, b), q| ([0, 1, 2].map(|k| a[k].min(q[k])), [0, 1, 2].map(|k| b[k].max(q[k]))));
+        out.push(around(lo, hi, 20.0));
+    }
+    out
+}
+
+/// The ground a track draws and names no surface for: the lawns of the
+/// game's own tracks. Without it a road over one hung between its points or
+/// lay under the grass. Of what stands about only what lies on the ground
+/// counts: nothing half a metre over a named surface, nor over another piece.
+fn lawns(scenes: &[(&Scene, Xf)], named: &Ground, near: &[([f32; 2], [f32; 2])], known: &mut crate::det::HashMap<String, [f32; 6]>, read: &(dyn Fn(&str) -> Option<Vec<u8>> + Sync)) -> Vec<Tri> {
+    use rayon::prelude::*;
+    let met = |lo: [f32; 2], hi: [f32; 2]| near.iter().any(|n| lo[0] <= n.1[0] && hi[0] >= n.0[0] && lo[1] <= n.1[1] && hi[1] >= n.0[1]);
+    let bare: Vec<(String, Xf)> = scenes.iter().flat_map(|(s, x)| s.entities().into_iter().map(move |e| (e, *x))).filter_map(|(e, within)| {
+        let d = e.sub(50)?.sub(100)?;
+        let named = d.str(2).map_or(false, |s| !s.is_empty()) || d.varint(3) == Some(1);
+        (!named).then_some((d.str(1)?, within.then(&xf_of(&e))))
+    }).collect();
+    let had = &*known;
+    let made: Vec<(Option<[f32; 6]>, Vec<Tri>)> = bare.par_iter().map(|(mesh, at)| {
+        let mut out = Vec::new();
+        let open = || read(mesh).and_then(|b| Msg::parse(&b).ok());
+        let (c6, top) = match had.get(mesh) {
+            Some(c) => (*c, None),
+            None => {
+                let Some(top) = open() else { return (None, out) };
+                let c = |f: u32| top.sub(f).map(|q| [1, 2, 3].map(|k| q.f32(k).unwrap_or(0.0)));
+                let (Some(a), Some(b)) = (c(6), c(7)) else { return (None, out) };
+                ([a[0], a[1], a[2], b[0], b[1], b[2]], Some(top))
+            }
+        };
+        let (a, b) = ([c6[0], c6[1], c6[2]], [c6[3], c6[4], c6[5]]);
+        let corners = (0..8).map(|k| at.at([if k & 1 == 0 { a[0] } else { b[0] }, if k & 2 == 0 { a[1] } else { b[1] }, if k & 4 == 0 { a[2] } else { b[2] }]));
+        let (lo, hi) = corners.fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[2])], [h[0].max(q[0]), h[1].max(q[2])]));
+        if !met(lo, hi) {
+            return (Some(c6), out);
+        }
+        let Some(l) = top.or_else(open).and_then(|t| t.sub(5)) else { return (Some(c6), out) };
+        let p: Vec<V3> = l.bytes(5).unwrap_or(&[]).chunks_exact(12).map(|c| [0, 1, 2].map(|k| f32::from_le_bytes([c[k * 4], c[k * 4 + 1], c[k * 4 + 2], c[k * 4 + 3]]))).map(|p| at.at(p)).collect();
+        for t in l.bytes(11).map(pb::varints).unwrap_or_default().chunks_exact(3) {
+            let (Some(a), Some(b), Some(c)) = (p.get(t[0] as usize), p.get(t[1] as usize), p.get(t[2] as usize)) else { continue };
+            let n = v::cross(v::sub(*b, *a), v::sub(*c, *a));
+            let e = |k: usize| (a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k]));
+            let (x, z) = (e(0), e(2));
+            if n[1].abs() > 0.55 * v::len(n) && met([x.0, z.0], [x.1, z.1]) {
+                out.push(Tri { v: [*a, *b, *c], surface: 0 });
+            }
+        }
+        (Some(c6), out)
+    }).collect();
+    let mut tris: Vec<Tri> = Vec::new();
+    for ((mesh, _), (c, t)) in bare.into_iter().zip(made) {
+        if let Some(c) = c {
+            known.insert(mesh, c);
+        }
+        tris.extend(t);
+    }
+    let all = Ground::from_triangles(tris.clone(), vec![true; 9]);
+    tris.into_iter().filter(|t| {
+        let m = [0, 1, 2].map(|k| (t.v[0][k] + t.v[1][k] + t.v[2][k]) / 3.0);
+        match named.below(m[0], m[1], m[2]) {
+            Some(h) => m[1] - h.y < 0.5,
+            None => all.below(m[0], m[1] - 0.3, m[2]).map_or(true, |h| m[1] - h.y > 60.0),
+        }
+    }).collect()
+}
+
 fn slot_of(e: &Msg) -> i64 {
     e.sub(50).and_then(|a| a.sub(104)).and_then(|s| s.varint(2)).unwrap_or(0) as i64
 }
@@ -307,7 +388,15 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
         bail!("{} has no {main_file}: not a track of the game", src.display());
     }
     let out = out_root.join(&id);
-    crate::track::build::clean_out(&out)?;
+    // (to look at: only what the map adds, as a track of its own; its base is
+    // on the screen already)
+    let look = opt.look;
+    if look {
+        let _ = std::fs::remove_dir_all(out.join("static_mesh"));
+        let _ = std::fs::remove_dir_all(out.join("containers"));
+    } else {
+        crate::track::build::clean_out(&out)?;
+    }
     std::fs::create_dir_all(&out)?;
     let (mut report, mut notes): (Vec<String>, Vec<String>) = Default::default();
     // ---- the copy
@@ -327,7 +416,8 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     };
     // a path of the base to the new track's, for what is copied of a track of
     // the game; everything else goes on being the game's
-    let copied: BTreeSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
+    let copied: BTreeSet<String> = files.iter().filter(|_| !look).map(|f| f.to_lowercase()).collect();
+    let mut line_file: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let folders: BTreeSet<String> = copied.iter().filter_map(|f| f.rsplit_once('\\').map(|x| x.0.to_string())).collect();
     let path_re = regex::bytes::Regex::new(&format!(r"(?i-u)(content[\\/]tracks[\\/]){}([\\/][^\x00-\x1f\x22<>|*?]*)?", regex::escape(&old)))?;
     let point = |b: &[u8]| -> Vec<u8> {
@@ -360,6 +450,21 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
             continue;
         }
         let to = rename(f);
+        if look {
+            if !low.ends_with(".scene") && !low.ends_with(".ideal_line.aisplinedata") {
+                continue;
+            }
+            let b = match (stored, pkg) {
+                (Some(e), Some(k)) => k.read(e).with_context(|| format!("read {}", e.path))?,
+                _ => std::fs::read(src.join(f.replace('\\', "/")))?,
+            };
+            if low.ends_with(".scene") {
+                scenes.insert(to.to_lowercase(), Scene::parse(&b).with_context(|| format!("{f} is not a scene"))?);
+            } else {
+                line_file.insert(low, b);
+            }
+            continue;
+        }
         have.insert(to.to_lowercase());
         let from = src.join(f.replace('\\', "/"));
         let dst = out.join(to.replace('\\', "/"));
@@ -466,10 +571,14 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     let read = |path: &str| -> Option<Vec<u8>> {
         let pre = format!("content\\tracks\\{id}\\").to_lowercase();
         let l = path.to_lowercase();
+        // (nothing was copied: the base's own files)
+        if let (true, Some(r)) = (look && matches!(base, Base::Folder(_)), l.strip_prefix(&format!("content\\tracks\\{}\\", old.to_lowercase()))) {
+            return std::fs::read(src.join(r.replace('\\', "/"))).ok();
+        }
         l.strip_prefix(&pre).and_then(|_| std::fs::read(out.join(path[pre.len()..].replace('\\', "/"))).ok()).or_else(|| pkg.and_then(|k| k.find(path).and_then(|e| k.read(e).ok())))
     };
     let lc = lays[li].decl.layout_container.clone();
-    let line = std::fs::read(out.join("layouts").join(format!("{lc}.ideal_line.aisplinedata"))).ok().and_then(|b| line_of(&b));
+    let line = if look { line_file.get(&format!("layouts\\{lc}.ideal_line.aisplinedata").to_lowercase()).cloned() } else { std::fs::read(out.join("layouts").join(format!("{lc}.ideal_line.aisplinedata"))).ok() }.and_then(|b| line_of(&b));
     let needs = !p.roads.is_empty() || p.objects.iter().any(|o| o.kind != "flyover_camera");
     let own_tris = if needs {
         let mut from: Vec<(&Scene, Xf)> = vec![(&scenes[&mk], Xf::ONE)];
@@ -477,12 +586,24 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
             Some(m) => from.extend(m.iter().filter(|k| **k != mk).filter_map(|k| Some((scenes.get(k)?, within(k))))),
             None => from.extend(scenes.get(&key(&lc)).map(|s| (s, within(&key(&lc))))),
         }
-        ground_of(&from, &scenes[&mk], &read)
+        let mut t = ground_of(&from, &scenes[&mk], &read);
+        let named = Ground::from_triangles(t.clone(), vec![true; 9]);
+        // (the game's meshes are the same next time, a mod's may not be)
+        let content = opt.content.clone().unwrap_or_else(crate::io::gamedir::evo_content);
+        let game = matches!(base, Base::Game(_));
+        let mut known = if game { super::shelf::corners(&content) } else { Default::default() };
+        let had = known.len();
+        t.extend(lawns(&from, &named, &busy(&p), &mut known, &read));
+        if game && known.len() > had {
+            super::shelf::keep_corners(&content, &known);
+        }
+        t
     } else {
         Vec::new()
     };
     let g = Ground::from_triangles(own_tris.clone(), vec![true; 9]);
     let mut store = Store::new(&id, &out, pkg);
+    (store.quick, store.look) = (opt.quick || look, look);
     let mut shapes = Shapes::new(&p.dir);
     shapes.game = pkg;
     // ---- new roads, and the ground with them
@@ -491,7 +612,7 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     // where a new road lies
     let mut q = p.clone();
     q.objects.extend(over::mown(&rs));
-    if scenery::wanted(&q) {
+    if !look && scenery::wanted(&q) {
         // the big containers of a track of the game, when something in them goes
         let mut big: Vec<(String, String)> = Vec::new();
         if let (Base::Game(s), Some(k)) = (&base, pkg) {
@@ -704,6 +825,14 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
             // (made for nothing)
             let _ = std::fs::remove_dir(out.join(d));
         }
+    }
+    if look {
+        build::write_file(&out, "ui\\look.json", serde_json::to_string(&props::stand_ins(&shapes, &id))?.as_bytes())?;
+        for (rel, bytes) in b.finish() {
+            build::write_file(&out, &rel, &bytes)?;
+        }
+        progress(1.0, "Done");
+        return Ok(Built { id, name: p.name.clone(), dir: out, report, notes });
     }
     let walls = puts.iter().any(|q| q.solid) || life.walls;
     for (rel, bytes) in &extra_files {
@@ -957,5 +1086,42 @@ fn geo_of(p: &Project, decl: Option<&serde_json::Value>, main: &Scene) -> Geo {
     Geo {
         country: g["country"].as_str().and_then(crate::track::geo::find_country), nation: g["nation"].as_str().unwrap_or("").into(), continent: g["continent"].as_str().unwrap_or("").into(),
         timezone: info.varint(5).unwrap_or(0) as u32, latitude: f(2), longitude: f(1), located: g["located"].as_bool().unwrap_or(true), source: Source::Geotags,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::meshout::{self, Buf, Flags, Level};
+
+    /// A lawn without a surface's name is ground; a roof over it, one over a
+    /// named surface and what is far from the map's own things are not.
+    #[test]
+    fn a_lawn_without_a_name_is_ground() {
+        let sheet = |x: f32, y: f32, w: f32| {
+            let mut b = Buf::default();
+            b.face(&[[x, y, 0.0], [x, y, w], [x + w, y, w], [x + w, y, 0.0]], 1.0);
+            meshout::encode("m", &[Level { from: 0.0, parts: vec![("x".into(), b)] }], Flags::default()).unwrap()
+        };
+        let files: BTreeMap<&str, _> = [("lawn", sheet(0.0, 5.0, 40.0)), ("roof", sheet(5.0, 9.0, 8.0)), ("named", sheet(100.0, 5.0, 40.0)), ("grass", sheet(100.0, 5.1, 40.0)), ("shed", sheet(110.0, 8.0, 8.0)), ("far", sheet(900.0, 5.0, 40.0))].into_iter().collect();
+        let mut b = SceneBuilder::new("t");
+        for (n, (_, lo, hi)) in &files {
+            b.add(None, meshout::smesh(n, n, *lo, *hi, (*n == "named").then_some("ROAD"), false));
+        }
+        let (_, bytes) = b.finish().pop().unwrap();
+        let s = Scene::parse(&bytes).unwrap();
+        let read = |p: &str| files.get(p).map(|f| f.0.clone());
+        let from = [(&s, Xf::ONE)];
+        let named = Ground::from_triangles(ground_of(&from, &s, &read), vec![true; 9]);
+        assert!(named.below(120.0, 20.0, 20.0).is_some() && named.below(20.0, 20.0, 20.0).is_none());
+        let mut known = Default::default();
+        let near = [([-10.0, -10.0], [200.0, 60.0])];
+        for _ in 0..2 {
+            // (the second time the sheets' sizes are known)
+            let g = Ground::from_triangles(lawns(&from, &named, &near, &mut known, &read), vec![true; 9]);
+            let y = |x: f32, z: f32| g.below(x, 50.0, z).map(|h| (h.y * 10.0).round() / 10.0);
+            assert_eq!((y(20.0, 20.0), y(7.0, 5.0), y(130.0, 30.0), y(113.0, 4.0), y(920.0, 20.0)), (Some(5.0), Some(5.0), Some(5.1), Some(5.1), None));
+            assert_eq!(known.len(), 5);
+        }
     }
 }

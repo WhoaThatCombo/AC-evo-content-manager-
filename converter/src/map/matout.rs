@@ -53,6 +53,9 @@ pub struct Store {
     pub bytes: usize,
     /// a build to try things with: smaller pictures, quicker formats
     pub quick: bool,
+    /// a build to look at only: pictures every map has are left as they are
+    /// when the folder has them from the last time
+    pub look: bool,
 }
 
 /// Leaves the way the game's own trees are made: its shader and render state
@@ -92,7 +95,7 @@ impl Store {
     pub fn new(id: &str, out: &Path, pkg: Option<&crate::io::kspkg::Pkg>) -> Store {
         Store {
             id: id.into(), out: out.into(), tpl: Templates::load(pkg), pics: HashMap::default(), jobs: Vec::new(), fresh: Vec::new(), kept: Vec::new(), mats: Vec::new(), have: HashMap::default(),
-            info: HashMap::default(), textures: 0, bytes: 0, quick: false,
+            info: HashMap::default(), textures: 0, bytes: 0, quick: false, look: false,
         }
     }
 
@@ -342,8 +345,13 @@ impl Store {
         for (n, h, m) in std::mem::take(&mut self.kept) {
             self.bytes += m.len();
             self.textures += 1;
-            std::fs::write(d.join(format!("{n}.texture")), h)?;
-            std::fs::write(d.join(format!("{n}.texturemips")), m)?;
+            let (hp, mp) = (d.join(format!("{n}.texture")), d.join(format!("{n}.texturemips")));
+            // (the header last: a picture cut short has none)
+            if self.look && std::fs::read(&hp).is_ok_and(|b| b == h) && std::fs::metadata(&mp).is_ok_and(|x| x.len() == m.len() as u64) {
+                continue;
+            }
+            std::fs::write(mp, m)?;
+            std::fs::write(hp, h)?;
         }
         for part in jobs.chunks(rayon::current_num_threads().clamp(1, 4)) {
             let enc: Vec<(&String, texture::Encoded)> = part.par_iter().map(|(n, img, f, s)| (n, texture::encode(img, *f, *s, &format!("texture/{n}.png")))).collect();

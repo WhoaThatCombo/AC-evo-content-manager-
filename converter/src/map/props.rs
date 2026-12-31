@@ -262,6 +262,13 @@ pub fn row(out: &mut Vec<Put>, id: &str, pts: &[V3], spacing: Option<f32>, solid
     }
 }
 
+/// Every square of a wood has dice of its own: one long stream went on with
+/// what stood where, and a hill raised in one corner shuffled all the trees.
+/// (The editor strews by the same rule: its src/edit/things.rs `wood`.)
+fn spot_dice(seed: u64, i: usize, j: usize) -> Rng {
+    Rng::new(seed ^ (((j as u64) << 32 | i as u64) + 1).wrapping_mul(0xd6e8_feb8_6659_fd93))
+}
+
 fn scatter(out: &mut Vec<Put>, o: &Object, shapes: &mut Shapes, store: &mut Store, g: &Ground, clear: &dyn Fn(f32, f32) -> f32) {
     let poly = o.points("points");
     let mut ids = o.strings("assets");
@@ -282,12 +289,13 @@ fn scatter(out: &mut Vec<Put>, o: &Object, shapes: &mut Shapes, store: &mut Stor
         side *= 1.3;
     }
     let seed = o.f("seed").unwrap_or(1.0) as u64;
-    let mut r = Rng::new(seed ^ crate::ids::fnv1a64(&o.id));
+    let seed = seed ^ crate::ids::fnv1a64(&o.id);
     let top = g.bounds().1[1] + 5.0;
     let (nx, nz) = (((hi[0] - lo[0]) / side).ceil() as usize, ((hi[1] - lo[1]) / side).ceil() as usize);
     let mut n = 0;
     for j in 0..nz {
         for i in 0..nx {
+            let mut r = spot_dice(seed, i, j);
             let (x, z) = (lo[0] + (i as f32 + r.f()) * side, lo[1] + (j as f32 + r.f()) * side);
             let (k, yaw, size) = (r.below(ids.len()), r.range(0.0, 360.0), r.range(0.78, 1.22));
             if n >= SCATTER_MAX || !v::inside(&poly, x, z) || clear(x, z) < 1.8 + info[k].2 {
@@ -441,6 +449,25 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
     Ok(w)
 }
 
+/// For the editor: which meshes stand for a thing of the library, and how
+/// they become its shape: path, turn (degrees), size, shift. Of a tree the
+/// game's in the order `real_trees` rolls for them ("" = not on this map).
+pub fn stand_ins(shapes: &Shapes, track: &str) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    let one = |id: &str| match shapes.have.get(id)?.as_ref()? {
+        Shape { stock: Some(k), .. } => Some(serde_json::json!([k.path, k.turn, k.size, k.shift[0], k.shift[1], k.shift[2]])),
+        _ => Some(serde_json::json!([format!("content\\tracks\\{track}\\static_mesh\\lib_{}.mesh", crate::track::materials::safe(id)), 0.0, 1.0, 0.0, 0.0, 0.0])),
+    };
+    for id in shapes.have.keys().filter(|k| !k.contains('#')) {
+        let l: Vec<serde_json::Value> = match gamethings::trees(id) {
+            Some(kinds) if shapes.game.is_some() => kinds.iter().map(|m| one(&format!("{id}#{m}")).unwrap_or(serde_json::json!(["", 0.0, 1.0, 0.0, 0.0, 0.0]))).collect(),
+            _ => one(id).into_iter().collect(),
+        };
+        out.insert(id.clone(), l.into());
+    }
+    out.into()
+}
+
 /// One copy as the game places it.
 fn inst(p: &Put, s: &Shape) -> Inst {
     let Some(k) = &s.stock else { return Inst { pos: p.pos, rot: euler_of(p.fwd, p.up), scale: p.scale } };
@@ -562,6 +589,30 @@ mod tests {
         assert!(t.fwd[1] < 0.0);
         let e = crate::track::scene::matrix_of([10.0, 0.0, 0.0]);
         assert!(e[1][2] < 0.0);
+    }
+
+    /// (the same numbers as in the editor's src/edit/things.rs
+    /// a_wood_stands_as_the_builder_sets_it)
+    #[test]
+    fn a_wood_stands_as_the_editor_shows_it() {
+        let flat = |h: f32| Ground::from_triangles(vec![crate::track::ground::Tri { v: [[-500.0, 0.0, -500.0], [-500.0, 0.0, 500.0], [500.0, 0.0, 500.0]], surface: 0 }, crate::track::ground::Tri { v: [[-500.0, 0.0, -500.0], [500.0, 0.0, 500.0], [500.0, 0.0, -500.0]], surface: 0 },
+            // (a steep roof over one corner: nothing stands on it)
+            crate::track::ground::Tri { v: [[-1.0, h, -1.0], [-1.0, h, 12.0], [12.0, h * 40.0, 12.0]], surface: 0 }], vec![true]);
+        let dir = std::env::temp_dir();
+        let o: Object = serde_json::from_value(serde_json::json!({"id": "w1", "kind": "scatter", "pos": [0, 0, 0], "yaw": 0, "assets": ["tree_oak", "bush"], "points": [[0, 0, 0], [40, 0, 0], [40, 0, 40], [0, 0, 40]], "per_100m2": 2.0, "seed": 1})).unwrap();
+        let at = |g: &Ground| {
+            let (mut sh, mut st, mut out) = (Shapes::new(&dir), Store::new("t", &dir, None), Vec::new());
+            scatter(&mut out, &o, &mut sh, &mut st, g, &|_, _| 1.0e6);
+            out.iter().map(|p| (p.pos[0], p.pos[2], p.asset.clone())).collect::<Vec<_>>()
+        };
+        let l = at(&flat(-9.0));
+        assert_eq!(l.len(), 33);
+        for (g, w) in l.iter().zip([(1.166, 2.519, "bush"), (13.745, 5.607, "bush"), (16.254, 6.669, "tree_oak"), (22.432, 0.377, "bush")]) {
+            assert!((g.0 - w.0).abs() < 2e-3 && (g.1 - w.1).abs() < 2e-3 && g.2 == w.2, "{g:?} {w:?}");
+        }
+        // what changes in one corner moves nothing elsewhere
+        let k = at(&flat(1.0));
+        assert!(k.len() < 33 && k.iter().all(|p| l.contains(p)), "{} left", k.len());
     }
 
     #[test]

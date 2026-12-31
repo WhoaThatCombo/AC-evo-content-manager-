@@ -139,6 +139,20 @@ pub fn archive(content: &Path) -> Option<Pkg> {
     Some(p)
 }
 
+/// How far the game's meshes reach (from the corner to the corner), as far as
+/// they have been looked at: reading thousands to find the few at a place
+/// took seconds each time.
+pub fn corners(content: &Path) -> crate::det::HashMap<String, [f32; 6]> {
+    dir(stamp(content)).and_then(|d| std::fs::read(d.join("corners.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn keep_corners(content: &Path, c: &crate::det::HashMap<String, [f32; 6]>) {
+    let l: std::collections::BTreeMap<_, _> = c.iter().collect();
+    if let (Some(d), Ok(b)) = (dir(stamp(content)), serde_json::to_vec(&l)) {
+        save(&d.join("corners.json"), &b);
+    }
+}
+
 /// The game's plants.
 pub fn plants(content: &Path, pkg: &Pkg) -> Catalogue {
     let f = dir(stamp(content)).map(|d| d.join("plants.json"));
