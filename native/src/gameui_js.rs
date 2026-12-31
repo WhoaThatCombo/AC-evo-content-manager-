@@ -634,7 +634,6 @@ pub const GRID: &str = r###"
       catch (e) { end({response: String(e && e.message || e)}); }
     });
   }
-  function good(r){ return /_OK$/.test(String(r && r.response || '')); }
   function say(o){ return JSON.stringify(o); }
   function arr(l){ return Array.isArray(l) ? l : Object.keys(l || {}).map(function(k){ return l[k]; }); }
   /* ⚠ The page's own lists are bound to its view: they are filled again, not
@@ -662,6 +661,7 @@ pub const GRID: &str = r###"
 
   /* model name -> the liveries seen of it */
   var cars = {}, seen = {}, drivers = [], pool = [], last = '';
+  function skill(d){ return Math.round((d.overall_strength || 0) * 100); }
   function learn(list){
     arr(list).forEach(function(m){
       if (!m || !m.name) return;
@@ -673,27 +673,21 @@ pub const GRID: &str = r###"
       (cars[k] = cars[k] || []).push(m);
     });
   }
-  function short(){
-    var need = {};
-    if (auto) return false;
-    places.forEach(function(p){ var k = p.toLowerCase(); need[k] = (need[k] || 0) + 1; });
-    return Object.keys(need).some(function(k){ return (cars[k] || []).length < Math.min(need[k], 4); });
-  }
-  for (var i = 0; i < 5; i++) {
+  /* ⚠ Asked for no opponents at all ("no cars available", and both lists): for
+     any number the game first draws that many from every car there is, loads
+     them, and closes when one of them is a mod it cannot load. */
+  for (var i = 0; i < 3 && !(pool.length && Object.keys(cars).length); i++) {
     at = 'asking for opponents';
     var r = await req('Opponents', {
-      num_opponents: Math.max(places.length, 1), single_make: false,
+      num_opponents: 0, single_make: true,
       class_filter: [true, true, true, true, true, true, true, true, true],
       aggressivness_category: want.aggressiveness || 'Safe',
       min_strength: want.min_strength | 0, max_strength: want.max_strength | 0,
       min_pi: Math.floor(s0.min_evo_pi || 0), max_pi: Math.ceil(s0.max_evo_pi || 1000)
     });
     last = String(r.response || '');
-    learn(r.all_ai_models); learn(r.models);
-    var now = arr(r.opponents);
-    if (now.length > drivers.length) drivers = now.slice();
-    if (arr(r.all_opponents).length) pool = arr(r.all_opponents);
-    if (good(r) && !short()) break;
+    learn(r.all_ai_models);
+    pool = arr(r.all_opponents);
   }
   var known = Object.keys(cars).length;
   if (!known) return say({ok: false, error: 'no list of opponents (' + (last || 'no answer') + ')'});
@@ -729,14 +723,14 @@ pub const GRID: &str = r###"
   if (!models.length) return say({ok: false, error: 'the AI cannot drive any of these cars', missing: missing, known: known});
 
   var ids = {};
-  drivers.forEach(function(d){ ids[d.int_id] = true; });
-  /* (of the skill asked for; with too few of those, any) */
+  /* (of the skill asked for; with too few of those, any; the best in front) */
   for (var j = 0; j < pool.length * 2 && drivers.length < models.length; j++) {
-    var d = pool[j % pool.length], st = Math.round((d.overall_strength || 0) * 100);
+    var d = pool[j % pool.length], st = skill(d);
     if (ids[d.int_id] || (j < pool.length && (st < want.min_strength || st > want.max_strength))) continue;
     ids[d.int_id] = true;
     drivers.push(d);
   }
+  drivers.sort(function(x, y){ return skill(y) - skill(x); });
   if (drivers.length < models.length)
     return say({ok: false, error: 'only ' + drivers.length + ' drivers for ' + models.length + ' cars'});
   at = 'setting the cars';
