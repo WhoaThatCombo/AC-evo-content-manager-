@@ -44,6 +44,9 @@ it, run `ACECM.exe`, then choose **More info -> Run anyway**.
 ```powershell
 Get-FileHash .\ACECM.exe -Algorithm SHA256
 ```
+
+ACECM is free. If it helps you, you can
+[support it on Patreon](https://www.patreon.com/c/ACECM).
 """
 
 

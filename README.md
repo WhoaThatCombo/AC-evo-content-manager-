@@ -6,6 +6,9 @@ Runs on Windows 10/11 with Edge WebView2 (included with Windows 11). The
 latest version is on the [Releases](https://github.com/WhoaThatCombo/AC-evo-content-manager-/releases/latest)
 page. There is no Linux download at the moment - see [Linux](#linux).
 
+ACECM is free and open source. If it helps you, you can
+[support it on Patreon](https://www.patreon.com/c/ACECM).
+
 ## What it is
 
 AC EVO does not expose a usable direct-connect. Joining a session goes through the game’s online lobby. ACECM runs that lobby on your machine (proxying Kunos so your account, garage, and public list stay real), installs mods where the dedicated server can actually load them, and launches the game with the session you picked.
