@@ -251,6 +251,16 @@ fn gates(p: &Project, path: &Path, g: &Ground) -> Vec<Gate> {
     out
 }
 
+/// Metres from the edge of the road raced on, outwards.
+fn beside_track(roads: &Roads, q: V3) -> f32 {
+    roads.roads.iter().filter(|r| !r.pit).map(|r| {
+        let (s, u) = r.nearest(q);
+        let st = r.at(s);
+        // (a road over or under the lane is no neighbour)
+        if (st.pos[1] - q[1]).abs() > 4.0 { f32::INFINITY } else { v::flat(st.pos, q).max(u.abs()) - st.half }
+    }).fold(f32::INFINITY, f32::min)
+}
+
 /// The pit lane: its AI line and its zones. `ideal` is the racing line.
 pub fn pit_lane(p: &Project, roads: &Roads, ideal: &Line, g: &Ground, kinds: &[crate::track::classes::Kind], grid: &[V3], notes: &mut Vec<String>) -> (Option<Line>, Option<pits::Zones>) {
     let mut zones = None;
@@ -273,7 +283,8 @@ pub fn pit_lane(p: &Project, roads: &Roads, ideal: &Line, g: &Ground, kinds: &[c
             if ends.0 > 20.0 || ends.1 > 20.0 {
                 notes.push(format!("the pit lane does not join the track (its ends are {:.0} and {:.0} m away): the AI will not use it", ends.0, ends.1));
             } else {
-                zones = Some(pits::zones(&mut l, ideal, kinds, grid));
+                let edge = |q: V3| beside_track(roads, q);
+                zones = Some(pits::zones_beside(&mut l, ideal, kinds, grid, Some(&edge)));
                 line = Some(l);
             }
         }
@@ -410,13 +421,16 @@ mod tests {
             let d = std::env::temp_dir().join(format!("aceconv_map_race_{t}"));
             let _ = std::fs::remove_dir_all(&d);
             crate::map::templates::new(&d, name, t, None).unwrap();
-            let (line, zones, grid) = crate::map::build::race_of(Project::read(&d).unwrap()).unwrap();
+            let (line, zones, grid, track) = crate::map::build::race_of(Project::read(&d).unwrap()).unwrap();
             let _ = std::fs::remove_dir_all(&d);
             lanes += zones.iter().filter(|z| z.0 == "pitlane_main").count();
             for (z, poly) in &zones {
                 assert!(poly.len() >= 4, "{t} {z}");
                 assert!(pits::inside(poly, &line).is_empty(), "{t}: the line runs through {z}");
                 assert!(pits::inside(poly, &grid).is_empty(), "{t}: a grid place in {z}");
+                // nor is anybody who uses all of the track
+                let on = pits::inside(poly, &track);
+                assert!(on.is_empty(), "{t}: {z} reaches onto the track at {} places, first {:?}", on.len(), track[on[0]]);
             }
         }
         assert!(lanes >= 1);

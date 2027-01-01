@@ -226,6 +226,13 @@ pub fn strip(line: &Line, a: usize, b: usize, width: &dyn Fn(&ai::Sample) -> [f3
 /// the racing line and of the places on the `grid`. `main` = the lane's
 /// samples under the limiter.
 pub fn outlines(pit: &Line, ideal: &Line, main: (usize, usize), grid: &[[f32; 3]]) -> Vec<(String, Vec<[f32; 3]>)> {
+    outlines_beside(pit, ideal, main, grid, None)
+}
+
+/// How far a place lies outside the edge of the track (m), where that is known.
+pub type Beside<'a> = &'a dyn Fn([f32; 3]) -> f32;
+
+fn outlines_beside(pit: &Line, ideal: &Line, main: (usize, usize), grid: &[[f32; 3]], track: Option<Beside>) -> Vec<(String, Vec<[f32; 3]>)> {
     let n = pit.samples.len();
     let mut best: (f32, Vec<(String, Vec<[f32; 3]>)>) = (-1.0, Vec::new());
     for clear in [2.6f32, 3.6, 5.0] {
@@ -255,6 +262,9 @@ pub fn outlines(pit: &Line, ideal: &Line, main: (usize, usize), grid: &[[f32; 3]
             let edge = q.sides[if y[0] * to[0] + y[2] * to[2] < 0.0 { 0 } else { 1 }];
             let gap = d - edge;
             w[side] = w[side].min(if gap >= 1.2 { gap.min(d - clear) } else { d - clear });
+            if let Some(t) = track {
+                w[side] = w[side].min(t(s.pos) - 0.3);
+            }
             (w[0].min(w[1]) >= 0.8).then_some(w)
         };
         let ok: Vec<bool> = pit.samples.iter().map(|s| reach(s).is_some()).collect();
@@ -317,6 +327,14 @@ pub fn under(pit: &Line, main: &[[f32; 3]]) -> Option<(usize, usize)> {
 
 /// Mark the pit samples of the main zone and lay out the polygons.
 pub fn zones(pit: &mut Line, ideal: &Line, kinds: &[Kind], grid: &[[f32; 3]]) -> Zones {
+    zones_beside(pit, ideal, kinds, grid, None)
+}
+
+/// ... with the track's edge known. Where a lane leaves the track both are
+/// tarmac and the ground does not tell where the one ends: the main zone
+/// began on the track, and who drove past there at speed was punished for
+/// speeding in the pits.
+pub fn zones_beside(pit: &mut Line, ideal: &Line, kinds: &[Kind], grid: &[[f32; 3]], track: Option<Beside>) -> Zones {
     let n = pit.samples.len();
     let mut z = Zones::default();
     if n < 4 {
@@ -340,6 +358,14 @@ pub fn zones(pit: &mut Line, ideal: &Line, kinds: &[Kind], grid: &[[f32; 3]]) ->
             _ => (n / 4, 3 * n / 4),
         }
     };
+    let (ms, me) = match track {
+        // the lane's middle is well off the track there
+        Some(t) => {
+            let off = |i: &usize| t(pit.samples[*i].pos) >= 1.5;
+            match ((ms..=me).find(off), (ms..=me).rev().find(off)) { (Some(a), Some(b)) if a < b => (a, b), _ => (ms, me) }
+        }
+        None => (ms, me),
+    };
     let ms = ms.clamp(1, n - 3);
     let me = me.clamp(ms + 1, n - 2);
     z.entry = (0, ms);
@@ -347,7 +373,7 @@ pub fn zones(pit: &mut Line, ideal: &Line, kinds: &[Kind], grid: &[[f32; 3]]) ->
     z.exit = (me, n - 1);
     z.main_length = pit.samples[me].dist - pit.samples[ms].dist;
     limit(pit, z.main);
-    z.polygons = outlines(pit, ideal, z.main, grid);
+    z.polygons = outlines_beside(pit, ideal, z.main, grid, track);
     // safety-car line 2 where the pit lane rejoins the ideal line
     let (k, _) = ideal.nearest(pit.samples[n - 1].pos);
     let s = &ideal.samples[k];

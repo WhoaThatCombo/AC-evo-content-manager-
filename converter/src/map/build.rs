@@ -187,10 +187,11 @@ pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> 
 }
 
 /// The racing line, the pit lane's zones and the grid of a map, without
-/// building it: (points of the line, zones, places).
+/// building it: (points of the line, zones, places, points all over the
+/// track).
 #[allow(clippy::type_complexity)]
 #[cfg(test)]
-pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V3>)> {
+pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V3>, Vec<V3>)> {
     auto::pits(&mut p);
     auto::roundabouts(&mut p);
     let rs = roads::build(&p);
@@ -213,7 +214,8 @@ pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V
     let sp = starts::make(&p, Some(&q), &rs, &g);
     let grid: Vec<V3> = sp.grid.iter().map(|s| s.pos).collect();
     let (_, zones) = starts::pit_lane(&p, &rs, &ideal, &g, &ks, &grid, &mut Vec::new());
-    Ok((ideal.samples.iter().map(|s| s.pos).collect(), zones.map(|z| z.polygons).unwrap_or_default(), grid))
+    let track = (0..q.pos.len()).flat_map(|i| (-4..=4).map(move |k| (i, k))).map(|(i, k)| v::mad(q.pos[i], q.left[i], q.half[i] * 0.98 * k as f32 / 4.0)).collect();
+    Ok((ideal.samples.iter().map(|s| s.pos).collect(), zones.map(|z| z.polygons).unwrap_or_default(), grid, track))
 }
 
 pub(super) struct Mesh {
