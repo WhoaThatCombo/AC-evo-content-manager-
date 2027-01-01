@@ -52,6 +52,7 @@ pub mod lobbybackend;
 pub mod lobbyproxy;
 pub mod lobby;
 pub mod mapeditor;
+pub mod realplace;
 pub mod lobbyfetch;
 pub mod logs;
 pub mod misc;

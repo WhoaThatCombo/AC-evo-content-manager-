@@ -87,7 +87,7 @@ Its own tab under Play: free roam servers in a list of their own, your own free 
 
 ### Track editor
 
-Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change one of the game's own tracks or one you have installed, or bring in a real place from a height map and an OpenStreetMap file. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic. Over 350 things to put down, 256 of them the game's own models: tyre walls, start lights, pit gear, tents, vehicles, street lamps. Trees and bushes are the game's own too.
+Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change one of the game's own tracks or one you have installed, or pick a real place on a world map: its roads, houses, woods and hills are fetched (OpenStreetMap and public height maps) and laid out for you. Your own height map and OpenStreetMap file work too. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic. Over 350 things to put down, 256 of them the game's own models: tyre walls, start lights, pit gear, tents, vehicles, street lamps. Trees and bushes are the game's own too.
 
 - A map made from one of the game's tracks is a new track with its own name; the game's stays as it is. Its trees, barriers, stands and signs can be moved, copied and deleted, whole areas cleared, and roads laid over it. It is shared as a project, which holds only your changes.
 - **Test** drives the map at once in the editor, in any car you have (F6 changes it), **Build** makes the track and puts it in the game, also while the game is open.
@@ -97,7 +97,7 @@ Draw a map from nothing or from a template (circuit, mountain road, drift lot, c
 
 ### Content
 
-Drop a car mod or a track pack onto **any** page.
+Drop a car mod or a track pack onto **any** page (`.acemod`, `.zip`, `.7z`, `.tar`).
 
 **Cars** install to the user profile (`Saved Games\ACE` / `ACE-Server\mods`), not into the Steam server folder. A selectable car needs both the `.kspkg` and its `.json`. The Content library flags a missing sidecar so that failure is not confused with a bad package.
 
@@ -114,6 +114,7 @@ Turns cars and tracks from the original Assetto Corsa installed on your PC into 
 - Every conversion is checked before anything is installed, and the result (errors / warnings) is shown. Nothing that fails the check is put in the game.
 - Nothing from either game is shipped: the base car and the material / sound templates are built once from **your own** AC EVO install, the first time you convert.
 - **Queue**: the + on a picture, **Add to queue** or **Queue all shown** line up as many cars and tracks as you like. They are converted one after another whatever page is open, each checked and installed as usual; one that fails is named and the rest go on.
+- **Updates**: cars and tracks an older ACECM converted are marked, with what converting again brings, and one press does all of them. They keep their id, their layouts and their place on your server.
 - Converting again replaces the earlier version, and earlier conversions of the same car or track are offered for replacement. Replacing a car also resets the game's saved cameras and mirrors for it (the settings files are backed up first).
 - A track is added to the game's track list only when you ask, using the same backed-up and verified writer as track deploy. That needs the game closed, or the switch for new cars and tracks in the open game.
 - Tracks converted with an earlier version are looked at: known faults (pit lanes, solid grass) are repaired in place with one press.

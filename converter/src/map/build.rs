@@ -183,7 +183,7 @@ pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> 
     let all = ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(under.iter().map(|u| (&u.2, u.1)))
         .chain(tunnels.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")]));
     let g = Ground::from_triangles(drive_on(all), kinds().iter().map(|k| k.track()).collect());
-    gaps::find(p, land, &g)
+    gaps::find(p, land, &g, &gaps::Fences::default())
 }
 
 /// The racing line, the pit lane's zones and the grid of a map, without
@@ -299,18 +299,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     lap(&mut t, "triangles");
     let under = if look { Vec::new() } else { gaps::under(&ix) };
     tris.extend(drive_on(under.iter().map(|u| (&u.2, u.1))));
-    let bad = if look { Vec::new() } else { gaps::find(&p, &land, &Ground::from_triangles(tris, flags.clone())) };
-    if bad.len() > 5 {
-        notes.push(format!("{} holes or steps in the ground, the first five:", bad.len()));
-    }
-    if std::env::var_os("ACECONV_TIMES").is_some() {
-        bad.iter().for_each(|b| eprintln!("  hole or step {b:?}"));
-    }
-    for (h, d) in bad.iter().take(5) {
-        let what = d.map_or("a hole in the ground".to_string(), |d| format!("a step of {d:.1} m"));
-        notes.push(format!("{what} at {:.0}, {:.0}, {:.0}: a car driving over it can stop the game", h[0], h[1], h[2]));
-    }
-    lap(&mut t, "holes");
+    let all = Ground::from_triangles(tris, flags.clone());
     report.push(format!("ground {} x {} m, {} meshes; {} road(s), {:.1} km, {} junction(s); {} triangles to drive on", land.ground.hi()[0] - land.ground.x0, land.ground.hi()[1] - land.ground.z0,
         ground.len(), rs.roads.len(), rs.roads.iter().map(|r| r.length).sum::<f32>() / 1000.0, rs.joints.len(), g.triangle_count()));
 
@@ -376,6 +365,20 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     if n > 0 {
         report.push(format!("{n} rails, posts and signs along the country roads"));
     }
+    // (now that the rails stand)
+    let bad = if look { Vec::new() } else { gaps::find(&p, &land, &all, &gaps::Fences::of(&puts, &mut shapes, &mut store)) };
+    drop(all);
+    if bad.len() > 5 {
+        notes.push(format!("{} holes or steps in the ground, the first five:", bad.len()));
+    }
+    if std::env::var_os("ACECONV_TIMES").is_some() {
+        bad.iter().for_each(|b| eprintln!("  hole or step {b:?}"));
+    }
+    for (h, d) in bad.iter().take(5) {
+        let what = d.map_or("a hole in the ground".to_string(), |d| format!("a step of {d:.1} m"));
+        notes.push(format!("{what} at {:.0}, {:.0}, {:.0}: a car driving over it can stop the game", h[0], h[1], h[2]));
+    }
+    lap(&mut t, "holes");
     let n = roadside::thickets(&rs, &land, &mut puts, &mut shapes, &mut store, &g);
     if n > 0 {
         report.push(format!("{n} bushes along the country roads"));

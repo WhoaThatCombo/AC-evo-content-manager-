@@ -134,6 +134,13 @@ fn bores(r: &super::roads::BuiltRoad, g: &Ground) -> Vec<(f32, f32)> {
     out
 }
 
+/// How much more the nearer one of two roads counts that lie side by side at
+/// different heights (the legs of a hairpin): on its own tarmac a road has
+/// the ground to itself. 1 from the end of its strip on.
+fn nearer(out: f32) -> f32 {
+    (APRON / (out.max(0.0) + 0.1).min(APRON)).powi(4)
+}
+
 impl<'a> Land<'a> {
     pub fn new(ground: Ground, roads: &'a Index<'a>) -> Land<'a> {
         let decks = roads.roads.roads.iter().map(|r| decks(r, &ground)).collect();
@@ -159,7 +166,7 @@ impl<'a> Land<'a> {
     fn mouth(&self, x: f32, z: f32) -> f32 {
         self.mouths.iter().map(|m| (m.3[0] - x).hypot(m.3[2] - z)).fold(f32::INFINITY, f32::min)
     }
-    fn deck(&self, n: &Near) -> Option<(f32, f32)> {
+    pub(super) fn deck(&self, n: &Near) -> Option<(f32, f32)> {
         let i = n.road?;
         self.on_deck(i, n.s).map(|(d, e)| (d, self.roads.roads.roads[i].at(e).pos[1]))
     }
@@ -228,7 +235,7 @@ impl<'a> Land<'a> {
                 continue;
             }
             keep *= 1.0 - w;
-            let k = w * w / (1.0001 - w) + 1e-4;
+            let k = (w * w / (1.0001 - w) + 1e-4) * nearer(n.out);
             sum += k * edge;
             tot += k;
         }

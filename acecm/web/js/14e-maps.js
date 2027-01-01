@@ -29,7 +29,11 @@ async function mapsPage() {
     uiText('Draw a new map, or change one you have: roads, pits, cameras, scenery, people. Build puts it in the game. Somebody sent you a map (.acemap)? Drop it on this window.')));
   const add = el('button', 'primary', uiText('New map'));
   add.onclick = () => mapsNew(d);
-  row.append(txt, add);
+  const real = el('button', null, uiText('Map of a real place'));
+  real.title = uiText('Pick a town, a mountain pass or your own street on a world map');
+  real.hidden = !d.places;
+  real.onclick = () => mapsPlace(d);
+  row.append(txt, real, add);
   head.append(row);
   if (!d.editor) {
     head.append(el('div', 'tiny dim', uiText('The editor comes with the next evoview; until then maps can be made but not opened.')));
@@ -156,6 +160,247 @@ async function mapsOpen(m, replace) {
     return;
   }
   toast(r && r.ok ? uiText('The editor is starting') : ((r && r.error) || uiText('the editor could not start')), !(r && r.ok));
+}
+
+/* A map of a real place: a world map to pick a square on. ACECM fetches the
+   streets, houses, woods and heights of it and the editor makes a map of them
+   (realplace.rs). The pictures come from OpenStreetMap through ACECM, which
+   keeps them. */
+const PLACE = { lat: 50.3830, lon: 6.9300, z: 13, half: 1500 };
+
+function placeMap(box, onMove) {
+  const TILE = 256, CAP = 17;
+  const M = el('div', 'pm-map');
+  const layer = el('div', 'pm-tiles'), square = el('div', 'pm-square');
+  const by = el('div', 'pm-by', '© OpenStreetMap contributors');
+  const plus = el('button', 'sm', '+'), minus = el('button', 'sm', '−');
+  plus.setAttribute('aria-label', uiText('Closer'));
+  minus.setAttribute('aria-label', uiText('Further away'));
+  const zoomBox = el('div', 'pm-zoom');
+  zoomBox.append(plus, minus);
+  M.append(layer, square, zoomBox, by);
+  box.append(M);
+  // the world is 1 wide: x to the east, y to the south
+  const toX = lon => lon / 360 + .5;
+  const toY = lat => .5 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / (2 * Math.PI);
+  let x = toX(PLACE.lon), y = toY(PLACE.lat);
+  const lat = () => (2 * Math.atan(Math.exp((.5 - y) * 2 * Math.PI)) - Math.PI / 2) * 180 / Math.PI;
+  const pics = new Map();
+  function draw() {
+    const w = M.clientWidth, h = M.clientHeight, n = 2 ** PLACE.z, px = TILE * n;
+    y = Math.min(Math.max(y, .02), .98);
+    x -= Math.floor(x);
+    const left = x * px - w / 2, top = y * px - h / 2;
+    const want = new Set();
+    for (let i = Math.floor(left / TILE); i * TILE < left + w; i++) {
+      for (let j = Math.max(0, Math.floor(top / TILE)); j < n && j * TILE < top + h; j++) {
+        const k = PLACE.z + '/' + i + '/' + j;
+        want.add(k);
+        let p = pics.get(k);
+        if (!p) {
+          p = new Image(TILE, TILE);
+          p.alt = '';
+          p.draggable = false;
+          p.src = '/api/maps/place/tile?z=' + PLACE.z + '&x=' + ((i % n) + n) % n + '&y=' + j;
+          p.onerror = () => { p.style.visibility = 'hidden'; };
+          pics.set(k, p);
+          layer.append(p);
+        }
+        p.style.transform = 'translate(' + Math.round(i * TILE - left) + 'px,' + Math.round(j * TILE - top) + 'px)';
+      }
+    }
+    for (const [k, p] of pics) if (!want.has(k)) { p.remove(); pics.delete(k); }
+    PLACE.lat = lat();
+    PLACE.lon = (x - .5) * 360;
+    const side = PLACE.half * 2 / (40075016.686 * Math.cos(PLACE.lat * Math.PI / 180)) * px;
+    square.style.width = square.style.height = side + 'px';
+    square.style.display = side < 6 ? 'none' : '';
+    onMove();
+  }
+  function zoom(d, ex, ey) {
+    const z = Math.min(Math.max(PLACE.z + d, 2), CAP);
+    if (z === PLACE.z) return;
+    // what is under the pointer stays there
+    const was = TILE * 2 ** PLACE.z, px = TILE * 2 ** z;
+    const ox = ex === undefined ? 0 : ex - M.clientWidth / 2, oy = ey === undefined ? 0 : ey - M.clientHeight / 2;
+    x += ox / was - ox / px;
+    y += oy / was - oy / px;
+    PLACE.z = z;
+    draw();
+  }
+  let from = null, turned = 0;
+  M.onpointerdown = e => { if (e.button || e.target.closest('button')) return; from = [e.clientX, e.clientY]; M.setPointerCapture(e.pointerId); };
+  M.onpointermove = e => {
+    if (!from) return;
+    const px = TILE * 2 ** PLACE.z;
+    x -= (e.clientX - from[0]) / px;
+    y -= (e.clientY - from[1]) / px;
+    from = [e.clientX, e.clientY];
+    draw();
+  };
+  M.onpointerup = M.onpointercancel = () => { from = null; };
+  M.ondblclick = e => { if (e.target.closest('button')) return; const r = M.getBoundingClientRect(); zoom(1, e.clientX - r.left, e.clientY - r.top); };
+  M.addEventListener('wheel', e => {
+    e.preventDefault();
+    // (a touchpad sends many small steps)
+    turned += e.deltaY * (e.deltaMode ? 33 : 1);
+    if (Math.abs(turned) < 60) return;
+    const r = M.getBoundingClientRect();
+    zoom(turned < 0 ? 1 : -1, e.clientX - r.left, e.clientY - r.top);
+    turned = 0;
+  }, { passive: false });
+  plus.onclick = () => zoom(1);
+  minus.onclick = () => zoom(-1);
+  // as close as the whole square allows
+  const fit = () => {
+    const room = Math.min(M.clientWidth, M.clientHeight) * .8;
+    const world = PLACE.half * 2 / (40075016.686 * Math.cos(PLACE.lat * Math.PI / 180));
+    PLACE.z = Math.min(Math.max(Math.floor(Math.log2(room / world / TILE)), 2), CAP);
+    draw();
+  };
+  return { draw, fit, go(a, o) { x = toX(o); y = toY(a); PLACE.lat = a; fit(); } };
+}
+
+function placeCss() {
+  if (document.getElementById('pm-css')) return;
+  const s = document.createElement('style');
+  s.id = 'pm-css';
+  s.textContent = `
+  .pk-box.pm-box{width:min(920px,94vw);max-width:none}
+  .pm-map{position:relative;height:min(46vh,430px);overflow:hidden;border-radius:8px;border:1px solid var(--line);background:#aad3df;cursor:grab;touch-action:none;user-select:none}
+  .pm-map:active{cursor:grabbing}
+  .pm-tiles img{position:absolute;left:0;top:0;max-width:none;pointer-events:none}
+  .pm-square{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border:2px solid var(--accent);box-shadow:0 0 0 2000px #0005;pointer-events:none;box-sizing:border-box}
+  .pm-zoom{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:4px}
+  .pm-zoom button{width:30px;height:30px;padding:0;font-size:17px;background:#1b2028;color:#fff}
+  .pm-by{position:absolute;right:0;bottom:0;padding:2px 6px;font-size:10.5px;background:#fffc;color:#222}
+  .pm-found{display:flex;flex-direction:column;gap:2px;margin:6px 0 0}
+  .pm-found button{text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pm-row{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-top:12px}
+  .pm-row label{display:inline-flex;align-items:center;gap:6px}
+  .pm-row input[type=checkbox]{width:auto;margin:0;accent-color:var(--accent)}
+  .pm-row select{width:auto}
+  `;
+  document.head.append(s);
+}
+
+const placeStep = s => ({ place: uiText('Looking the place up'), roads: uiText('Getting roads, houses and woods'), heights: uiText('Getting the hills'),
+  map: uiText('Laying the roads on the land') }[s] || uiText('Starting'));
+
+function mapsPlace(d) {
+  placeCss();
+  const veil = el('div', 'pk-veil');
+  const box = el('div', 'pk-box ask-box pm-box');
+  const head = el('div', 'pk-head');
+  const shut = el('button', 'pk-x', '×');
+  head.append(el('h3', null, uiText('A map of a real place')), shut);
+  const body = el('div', 'pk-body pk-pad');
+  body.append(el('div', 'tiny dim', uiText('Move the map until the place you want is in the square. Its roads, houses, woods and hills become a map you can drive and change.')));
+  // ---- search
+  const sr = el('div', 'row');
+  sr.style.margin = '10px 0';
+  const q = el('input');
+  q.placeholder = uiText('Town, pass, circuit… and Enter');
+  q.style.flex = '1';
+  const find = el('button', 'sm', uiText('Search'));
+  sr.append(q, find);
+  const found = el('div', 'pm-found');
+  body.append(sr, found);
+  const where = el('span', 'tiny dim');
+  const map = placeMap(body, () => { where.textContent = PLACE.lat.toFixed(4) + ', ' + PLACE.lon.toFixed(4); });
+  // what was searched for names the map while it is still in the square
+  let picked = null;
+  const nameIt = () => {
+    if (name.value.trim() || !picked) return name.value;
+    const up = Math.abs(picked.lat - PLACE.lat) * 111320, over = Math.abs(picked.lon - PLACE.lon) * 111320 * Math.cos(PLACE.lat * Math.PI / 180);
+    return Math.max(up, over) < PLACE.half && !/^[-\d.]+$/.test(picked.name.split(',')[0]) ? picked.name.split(',')[0] : '';
+  };
+  const look = async () => {
+    if (!q.value.trim()) return;
+    find.disabled = true;
+    const r = await apiLong('maps/place/search?q=' + encodeURIComponent(q.value.trim()));
+    find.disabled = false;
+    found.innerHTML = '';
+    if (!r.ok) { toast(r.error || uiText('could not search'), true); return; }
+    if (!r.places.length) { found.append(el('div', 'tiny dim', uiText('Nothing found.'))); return; }
+    const go = p => { picked = p; map.go(p.lat, p.lon); };
+    go(r.places[0]);
+    if (r.places.length > 1) {
+      for (const p of r.places.slice(0, 4)) {
+        const b = el('button', 'sm', esc(p.name));
+        b.title = p.name;
+        b.onclick = () => go(p);
+        found.append(b);
+      }
+      found.style.marginBottom = '10px';
+    }
+  };
+  find.onclick = look;
+  q.onkeydown = e => { if (e.key === 'Enter') look(); };
+  // ---- how much of it
+  const row = el('div', 'pm-row');
+  const size = el('select');
+  for (const h of [1000, 1500, 2000, 3000]) {
+    const o = el('option', null, uiText('{0} × {0} km', h / 500));
+    o.value = h;
+    size.append(o);
+  }
+  size.value = PLACE.half;
+  size.onchange = () => { PLACE.half = +size.value; map.fit(); };
+  const roads = el('select');
+  [uiText('Main roads'), uiText('All roads'), uiText('Also yards and field tracks')].forEach((t, k) => { const o = el('option', null, t); o.value = k; roads.append(o); });
+  roads.value = 1;
+  const tick = t => { const l = el('label', 'tiny', '<input type="checkbox" checked> ' + t); return [l, l.querySelector('input')]; };
+  const [hl, houses] = tick(uiText('Houses')), [wl, woods] = tick(uiText('Woods'));
+  const lab = (t, n) => { const l = el('label', 'tiny', '<span>' + t + '</span>'); l.append(n); return l; };
+  row.append(lab(uiText('Size'), size), lab(uiText('Roads'), roads), hl, wl, where);
+  const row2 = el('div', 'pm-row');
+  const name = el('input');
+  name.maxLength = 34;
+  name.placeholder = uiText('Name (empty: the name of the place)');
+  name.style.flex = '1';
+  const goB = el('button', 'primary', uiText('Make the map'));
+  row2.append(name, goB);
+  const say = el('div', 'tiny dim');
+  say.style.marginTop = '10px';
+  say.textContent = uiText('The place is asked from OpenStreetMap and public height maps. It usually takes a few seconds.');
+  body.append(row, row2, say);
+  box.append(head, body);
+  veil.append(box);
+  document.body.append(veil);
+  let busy = false;
+  const close = () => { if (busy) api('maps/place/stop', {}); veil.remove(); };
+  shut.onclick = close;
+  veil.onpointerdown = e => { if (e.target === veil && !busy) close(); };
+  const wait = async () => {
+    while (veil.isConnected) {
+      const s = await api('maps/place');
+      if (s.state === 'done') return s;
+      if (s.state === 'error' || s.state === 'idle') return s;
+      say.textContent = placeStep(s.step) + '…';
+      await new Promise(r => setTimeout(r, 400));
+    }
+    return null;
+  };
+  goB.onclick = async () => {
+    const r = await api('maps/place/new', { lat: PLACE.lat, lon: PLACE.lon, half: PLACE.half, name: nameIt(), roads: +roads.value, houses: houses.checked, woods: woods.checked });
+    if (!r.ok) { toast(r.error || uiText('could not make the map'), true); return; }
+    busy = goB.disabled = true;
+    const s = await wait();
+    busy = goB.disabled = false;
+    if (!s) return;
+    if (s.state !== 'done') {
+      say.textContent = s.error || uiText('could not make the map');
+      if (s.error !== 'stopped') toast(say.textContent, true);
+      return;
+    }
+    veil.remove();
+    await mapsPage();
+    toast(uiText('The map is there. The editor opens it.'));
+    if (d.editor) mapsOpen({ folder: s.folder }, false);
+  };
+  map.fit();
+  q.focus();
 }
 
 function mapsNew(d) {

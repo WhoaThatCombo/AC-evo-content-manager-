@@ -1,5 +1,5 @@
 //! What stands along a country road by itself: guard rails where the ground
-//! falls away, reflector posts, boards and warnings at tight bends,
+//! falls away (along every road, behind a pavement a low wall), reflector posts, boards and warnings at tight bends,
 //! kilometre posts; and the wires between power poles.
 //!
 //! Bushes stand in the meadows behind them (`thickets`), along every country
@@ -19,6 +19,16 @@ use crate::track::ground::Ground;
 
 /// A fall of this much within 9 m of the edge wants a rail.
 const FALL: f32 = 2.6;
+/// Along a quiet road or a street it takes more.
+const FALL_QUIET: f32 = 3.2;
+/// What stands behind a pavement, and how far from the road.
+const WALL: &str = "garden_wall";
+const PAVEMENT: f32 = 1.9;
+
+/// A road a car must not fall off (a race track has its own barriers).
+fn guarded(r: &BuiltRoad) -> bool {
+    !r.race && !r.pit && r.def.shape_terrain != Some(0.0) && r.def.extra.get("roadside").and_then(|x| x.as_str()) != Some("none")
+}
 
 fn wants(r: &BuiltRoad) -> bool {
     !r.race && !r.pit && !r.paving.loose() && r.def.shape_terrain != Some(0.0) && r.def.lanes.speed_kmh >= 55.0 && r.def.markings != "none"
@@ -46,23 +56,25 @@ pub fn add(p: &Project, rs: &Roads, land: &Land, puts: &mut Vec<Put>, shapes: &m
     let first = puts.len();
     let _ = p;
     for (ri, r) in rs.roads.iter().enumerate() {
-        if !wants(r) {
+        if !guarded(r) {
             continue;
         }
+        let country = wants(r);
         let st = |s: f32| r.at(s);
         // a place beside the road that nothing else needs
-        let free = |s: f32, left: bool, d: f32| -> bool {
+        let free_at = |s: f32, left: bool, d: f32, paved: bool, rail: bool| -> bool {
             let t = st(s);
             let e = r.edge(&t, left);
             if land.on_deck(ri, s).is_some() || land.in_bore(ri, s).is_some() {
                 return false;
             }
-            if matches!(e, Edge::Barrier | Edge::Wall | Edge::Concrete) || rs.open(ri, left, s) {
+            if matches!(e, Edge::Barrier | Edge::Wall) || (e == Edge::Concrete) != paved || rs.open(ri, left, s) {
                 return false;
             }
             let q = beside(r, s, left, d);
-            land.pads.out(q[0], q[2]) > 1.0 && land.roads.near(q[0], q[2]).iter().all(|n| n.road == Some(ri) && n.out > d - 0.4)
+            land.pads.out(q[0], q[2]) > 1.0 && land.roads.near(q[0], q[2]).iter().all(|n| (n.road == Some(ri) || (rail && n.out > 1.5)) && n.out > d - 0.4)
         };
+        let free = |s: f32, left: bool, d: f32| free_at(s, left, d, false, false);
         // ---- rails
         let mut rail: [Vec<(f32, f32)>; 2] = [Vec::new(), Vec::new()];
         for (k, left) in [true, false].into_iter().enumerate() {
@@ -73,24 +85,27 @@ pub fn add(p: &Project, rs: &Roads, land: &Land, puts: &mut Vec<Put>, shapes: &m
                 let fall = [6.0f32, 9.0].iter().map(|d| { let q = beside(r, s, left, *d); y - land.height(q[0], q[2]) }).fold(0.0, f32::max);
                 // more so on the outside of a bend
                 let c = st(s).curv * if left { -1.0 } else { 1.0 };
-                (s, fall > if c > 1.0 / 120.0 { FALL * 0.7 } else { FALL })
+                let least = if country { FALL } else { FALL_QUIET };
+                (s, fall > if c > 1.0 / 120.0 { least * 0.7 } else { least })
             }).collect();
-            for (a, b) in runs(&on, 8.0, 14.0, r.length) {
+            let (grow, least) = if country { (8.0, 14.0) } else { (4.0, 7.0) };
+            for (a, b, paved) in runs(&on, grow, least, r.length).into_iter().flat_map(|(a, b)| [(a, b, false), (a, b, true)]) {
+                let d = if paved { PAVEMENT } else { 1.1 };
                 // only where the edge is free
                 let (mut run, mut from): (Vec<V3>, f32) = (Vec::new(), a);
                 let mut s = a;
                 loop {
-                    let ok = s <= b && free(s, left, 1.1);
+                    let ok = s <= b && free_at(s, left, d, paved, true);
                     if ok {
                         if run.is_empty() { from = s; }
-                        run.push(beside(r, s, left, 1.1));
+                        run.push(beside(r, s, left, d));
                     }
                     if !ok || s >= b {
-                        if s - from > 16.0 && run.len() > 3 {
+                        if s - from > least + 2.0 && run.len() > 2 {
                             let mut l = std::mem::take(&mut run);
                             for q in &mut l { q[1] = land.height(q[0], q[2]).max(q[1] - 0.3); }
                             if left { l.reverse(); }
-                            props::row(puts, "armco", &l, None, Some(true), shapes, store, g);
+                            props::row(puts, if paved && shapes.get(WALL, store).is_some() { WALL } else { "armco" }, &l, None, Some(true), shapes, store, g);
                             rail[k].push((from, s));
                         }
                         run.clear();
@@ -99,6 +114,9 @@ pub fn add(p: &Project, rs: &Roads, land: &Land, puts: &mut Vec<Put>, shapes: &m
                     s = (s + 4.0).min(b.max(s + 0.01));
                 }
             }
+        }
+        if !country {
+            continue;
         }
         let railed = |s: f32, left: bool| rail[if left { 0 } else { 1 }].iter().any(|x| s > x.0 - 1.0 && s < x.1 + 1.0);
         let mut put = |id: &str, s: f32, left: bool, d: f32, yaw: f32| {

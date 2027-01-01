@@ -95,7 +95,7 @@ pub fn list() -> Value {
     let bases: Vec<Value> = trackimport::track_map(false).iter()
         .filter(|(_, f)| f.as_str().is_some_and(|f| Path::new(&trackimport::tracks_dir()).join(f).join(format!("{f}.scene")).is_file()))
         .map(|(n, f)| json!({"name": n, "folder": f})).collect();
-    json!({"ok": true, "game": procs::game_running(), "root": root().to_string_lossy(), "maps": maps, "bases": bases, "stock": stock(), "editor": editor, "builder": builder,
+    json!({"ok": true, "game": procs::game_running(), "root": root().to_string_lossy(), "maps": maps, "bases": bases, "stock": stock(), "editor": editor, "builder": builder, "places": editor && crate::realplace::able(),
            "templates": [["empty", "Empty land"], ["small_circuit", "Small circuit"], ["touge", "Mountain road"], ["drift_lot", "Drift lot"],
                          ["city_block", "City block"], ["island", "Island to drive around"]]})
 }

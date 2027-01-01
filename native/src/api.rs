@@ -332,7 +332,7 @@ fn known(m: &Method, path: &str) -> bool {
             | "/api/trackdeploy" | "/api/tracks/missing" | "/api/splines"
             | "/api/share/auto" | "/api/browser/local" | "/api/lobby"
             | "/api/profiles" | "/api/server/status" | "/api/server/log"
-            | "/api/startmods" | "/api/liveadd" | "/api/freeroam/map" | "/api/maps" | "/api/maps/preview" | "/api/backend" | "/api/backend/log" 
+            | "/api/startmods" | "/api/liveadd" | "/api/freeroam/map" | "/api/maps" | "/api/maps/preview" | "/api/maps/place" | "/api/maps/place/search" | "/api/maps/place/tile" | "/api/backend" | "/api/backend/log" 
             | "/api/browser" | "/api/drive/status"
             | "/api/registry/list" | "/api/registry/manifest" | "/api/registry/file" | "/api/registry/pack" | "/api/registry/acemod"
             | "/api/browser/status" | "/api/browser/discover" | "/api/browser/tag" 
@@ -373,7 +373,7 @@ fn known(m: &Method, path: &str) -> bool {
             | "/api/install/run" | "/api/install/remove" | "/api/update/apply" | "/api/app/restart"
             | "/api/app/show" 
             | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/queue" | "/api/convert/uninstall" | "/api/convert/cleanup"
-            | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/remove"
+            | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/remove" | "/api/maps/place/new" | "/api/maps/place/stop"
             | "/api/convert/track_start" | "/api/convert/repair" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
             | "/api/evoview/profile" | "/api/evoview/launch" | "/api/evoview/stop" | "/api/evoview/bind"
             | "/api/evoview/ffb" | "/api/evoview/wheel_setup" | "/api/evoview/host" | "/api/evoview/host_stop"
@@ -515,6 +515,19 @@ pub async fn handle(peer: IpAddr, req: Request) -> Response {
                 None => json_resp(404, &json!({"ok": false})),
             }
         }
+        // a map of a real place
+        (false, "/api/maps/place") => json_resp(200, &blocking(crate::realplace::state).await),
+        (false, "/api/maps/place/search") => { let q = q_get(&query, "q").unwrap_or_default(); json_resp(200, &blocking(move || crate::realplace::search(&q)).await) }
+        (false, "/api/maps/place/tile") => {
+            let n = |k: &str| q_get(&query, k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(u32::MAX);
+            let (z, x, y) = (n("z"), n("x"), n("y"));
+            match tokio::task::spawn_blocking(move || crate::realplace::picture(z, x, y)).await.ok().flatten() {
+                Some(p) => png(&p),
+                None => json_resp(404, &json!({"ok": false})),
+            }
+        }
+        (true, "/api/maps/place/new") => { let b = body.clone(); json_resp(200, &blocking(move || crate::realplace::start(&b)).await) }
+        (true, "/api/maps/place/stop") => json_resp(200, &crate::realplace::stop()),
         (true, "/api/maps/new") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::create(&b)).await) }
         (true, "/api/maps/open") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::open(&b)).await) }
         (true, "/api/maps/build") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::build(&b)).await) }
