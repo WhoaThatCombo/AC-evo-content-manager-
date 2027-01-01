@@ -1723,6 +1723,7 @@ uiCatalogs['zh-CN'] = {
   "Build": "构建",
   "Make the map and put it in the game": "生成地图并安装到游戏",
   "The new version goes into the open game. If you are on this map, it goes back to the garage first.": "新版本会进入已打开的游戏。如果你正在此地图中，会先返回车库。",
+  "Free roam with traffic, with the car you drove last": "使用上次驾驶的车辆进行有交通的自由驾驶",
   "A practice session on it, with the car you drove last": "使用上次驾驶的车辆在此地图进行练习",
   "Host as free roam": "以自由驾驶模式开服",
   "Remove the project \"{0}\"?\n\nIt is moved to the folder _removed beside your maps, and the built map stays in the game (Convert, or Content, takes it out).": "移除项目“{0}”？\n\n项目会移到地图旁的 _removed 文件夹，已构建的地图仍会保留在游戏中（可通过转换或内容页面移除）。",

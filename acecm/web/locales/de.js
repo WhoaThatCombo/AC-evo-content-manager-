@@ -1723,6 +1723,7 @@ uiCatalogs['de'] = {
   "Build": "Erstellen",
   "Make the map and put it in the game": "Karte erstellen und ins Spiel übernehmen",
   "The new version goes into the open game. If you are on this map, it goes back to the garage first.": "Die neue Version wird ins laufende Spiel übernommen. Falls du auf dieser Karte bist, geht es zuerst zurück in die Garage.",
+  "Free roam with traffic, with the car you drove last": "Freies Fahren mit Verkehr, mit dem zuletzt gefahrenen Fahrzeug",
   "A practice session on it, with the car you drove last": "Eine Trainingssession darauf mit dem zuletzt gefahrenen Fahrzeug",
   "Host as free roam": "Für freies Fahren hosten",
   "Remove the project \"{0}\"?\n\nIt is moved to the folder _removed beside your maps, and the built map stays in the game (Convert, or Content, takes it out).": "Projekt „{0}“ entfernen?\n\nEs wird in den Ordner _removed neben deinen Karten verschoben; die erstellte Karte bleibt im Spiel (über Konvertieren oder Inhalte lässt sie sich entfernen).",

@@ -1723,6 +1723,7 @@ uiCatalogs['ru'] = {
   "Build": "Собрать",
   "Make the map and put it in the game": "Создать карту и установить её в игру",
   "The new version goes into the open game. If you are on this map, it goes back to the garage first.": "Новая версия появится в открытой игре. Если вы находитесь на этой карте, сначала произойдёт возврат в гараж.",
+  "Free roam with traffic, with the car you drove last": "Свободный заезд с трафиком на последнем использованном автомобиле",
   "A practice session on it, with the car you drove last": "Практика на этой карте с последним использованным автомобилем",
   "Host as free roam": "Создать сервер свободного заезда",
   "Remove the project \"{0}\"?\n\nIt is moved to the folder _removed beside your maps, and the built map stays in the game (Convert, or Content, takes it out).": "Удалить проект «{0}»?\n\nОн будет перемещён в папку _removed рядом с вашими картами, а собранная карта останется в игре (удалить её можно в разделе «Конвертация» или «Контент»).",

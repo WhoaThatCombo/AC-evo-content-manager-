@@ -83,10 +83,12 @@ async function mapsPage() {
     acts.append(edit, build);
     if (m.installed) {
       const drive = el('button', 'sm', uiText('Drive'));
-      drive.title = uiText('A practice session on it, with the car you drove last');
+      drive.title = m.roam
+        ? uiText('Free roam with traffic, with the car you drove last')
+        : uiText('A practice session on it, with the car you drove last');
       drive.disabled = running;
       drive.onclick = async () => {
-        const x = await api('drive', { via: 'sp', custom_track: m.name, game_mode: 'PRACTICE' });
+        const x = await api('maps/drive', { id: m.id });
         if (!x.ok) { toast(x.error || uiText('could not start'), true); return; }
         go('drive');
       };

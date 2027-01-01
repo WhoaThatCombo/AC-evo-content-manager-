@@ -1723,6 +1723,7 @@ uiCatalogs['zh-TW'] = {
   "Build": "建置",
   "Make the map and put it in the game": "製作地圖並加入遊戲",
   "The new version goes into the open game. If you are on this map, it goes back to the garage first.": "新版本會加入執行中的遊戲。如果你正在此地圖上，會先返回車庫。",
+  "Free roam with traffic, with the car you drove last": "使用上次駕駛的車輛進行有車流的自由駕駛",
   "A practice session on it, with the car you drove last": "使用上次駕駛的車輛，在此地圖進行練習",
   "Host as free roam": "架設為自由駕駛",
   "Remove the project \"{0}\"?\n\nIt is moved to the folder _removed beside your maps, and the built map stays in the game (Convert, or Content, takes it out).": "要移除專案「{0}」嗎？\n\n專案會移至地圖旁的 _removed 資料夾，已建置的地圖則保留在遊戲中（可透過轉換或內容頁面移除）。",

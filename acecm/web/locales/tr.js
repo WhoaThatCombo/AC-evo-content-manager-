@@ -1723,6 +1723,7 @@ uiCatalogs['tr'] = {
   "Build": "Oluştur",
   "Make the map and put it in the game": "Haritayı oluştur ve oyuna ekle",
   "The new version goes into the open game. If you are on this map, it goes back to the garage first.": "Yeni sürüm açık oyuna eklenir. Bu haritadaysanız önce garaja döner.",
+  "Free roam with traffic, with the car you drove last": "Son sürdüğünüz araçla trafikli serbest sürüş",
   "A practice session on it, with the car you drove last": "Son sürdüğünüz araçla burada antrenman oturumu",
   "Host as free roam": "Serbest sürüş sunucusu aç",
   "Remove the project \"{0}\"?\n\nIt is moved to the folder _removed beside your maps, and the built map stays in the game (Convert, or Content, takes it out).": "\"{0}\" projesi kaldırılsın mı?\n\nHaritalarınızın yanındaki _removed klasörüne taşınır ve oluşturulmuş harita oyunda kalır (Dönüştür veya İçerik bölümünden çıkarılabilir).",

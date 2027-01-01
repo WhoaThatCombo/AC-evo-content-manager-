@@ -373,7 +373,7 @@ fn known(m: &Method, path: &str) -> bool {
             | "/api/install/run" | "/api/install/remove" | "/api/update/apply" | "/api/app/restart"
             | "/api/app/show" 
             | "/api/convert/settings" | "/api/pick_folder" | "/api/convert/import" | "/api/convert/start" | "/api/convert/cancel" | "/api/convert/queue" | "/api/convert/uninstall" | "/api/convert/cleanup"
-            | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/remove" | "/api/maps/place/new" | "/api/maps/place/stop"
+            | "/api/maps/new" | "/api/maps/open" | "/api/maps/build" | "/api/maps/drive" | "/api/maps/remove" | "/api/maps/place/new" | "/api/maps/place/stop"
             | "/api/convert/track_start" | "/api/convert/repair" | "/api/convert/track_uninstall" | "/api/convert/track_open" | "/api/convert/track_install"
             | "/api/evoview/profile" | "/api/evoview/launch" | "/api/evoview/stop" | "/api/evoview/bind"
             | "/api/evoview/ffb" | "/api/evoview/wheel_setup" | "/api/evoview/host" | "/api/evoview/host_stop"
@@ -531,6 +531,7 @@ pub async fn handle(peer: IpAddr, req: Request) -> Response {
         (true, "/api/maps/new") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::create(&b)).await) }
         (true, "/api/maps/open") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::open(&b)).await) }
         (true, "/api/maps/build") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::build(&b)).await) }
+        (true, "/api/maps/drive") => { let id = body["id"].as_str().unwrap_or("").to_string(); json_resp(200, &blocking(move || crate::mapeditor::drive(&id)).await) }
         (true, "/api/maps/remove") => { let b = body.clone(); json_resp(200, &blocking(move || crate::mapeditor::remove(&b)).await) }
         (true, "/api/convert/track_install") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::install_api(&b)).await) }
         (true, "/api/convert/track_uninstall") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::uninstall(&b)).await) }

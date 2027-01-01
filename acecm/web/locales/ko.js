@@ -1723,6 +1723,7 @@ uiCatalogs['ko'] = {
   "Build": "빌드",
   "Make the map and put it in the game": "맵을 빌드하고 게임에 설치",
   "The new version goes into the open game. If you are on this map, it goes back to the garage first.": "실행 중인 게임에 새 버전이 반영됩니다. 이 맵에 있다면 먼저 차고로 돌아갑니다.",
+  "Free roam with traffic, with the car you drove last": "마지막으로 주행한 차량으로 교통이 있는 자유 주행 시작",
   "A practice session on it, with the car you drove last": "마지막으로 주행한 차량으로 이 맵에서 연습 세션 시작",
   "Host as free roam": "자유 주행 서버 열기",
   "Remove the project \"{0}\"?\n\nIt is moved to the folder _removed beside your maps, and the built map stays in the game (Convert, or Content, takes it out).": "프로젝트 \"{0}\"을 제거할까요?\n\n맵 옆의 _removed 폴더로 이동하며 빌드된 맵은 게임에 남습니다 (변환 또는 콘텐츠 메뉴에서 제거할 수 있습니다).",

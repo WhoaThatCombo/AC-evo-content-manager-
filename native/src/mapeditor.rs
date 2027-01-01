@@ -86,7 +86,7 @@ pub fn list() -> Value {
                     "base": if h["base"]["kind"] == "track" { h["base"]["folder"].clone() } else { json!("") },
                     "roads": n("roads"), "objects": n("objects"), "edited": edited,
                     "built": built.is_file(), "stale": built.is_file() && secs(&built) < edited,
-                    "installed": !id.is_empty() && converted_here(&id).is_some(),
+                    "installed": !id.is_empty() && converted_here(&id).is_some(), "roam": !id.is_empty() && roams(&id),
                     "preview": d.join("preview.png").is_file()}))
     }).collect();
     maps.sort_by_key(|m| std::cmp::Reverse(m["edited"].as_u64()));
@@ -329,11 +329,8 @@ pub fn from_editor(what: &str, body: &Value) -> Value {
             }
         }
         "drive" => {
-            let Some(name) = crate::converttrack::decl_of(&id).and_then(|d| d["display_name"].as_str().map(String::from)) else {
-                return no("the map is not in the game yet - build it first".into());
-            };
             let open = procs::game_running();
-            let r = crate::drive::start(&json!({"via": "sp", "custom_track": name, "game_mode": "PRACTICE"}));
+            let r = drive(&id);
             if r["ok"] != true {
                 let e = r["error"].as_str().unwrap_or("could not start");
                 return no(if e == "pick a car first" { "choose a car in ACECM first (Play)".into() } else { e.into() });
@@ -342,6 +339,24 @@ pub fn from_editor(what: &str, body: &Value) -> Value {
         }
         _ => no("this ACECM does not know that request".into()),
     }
+}
+
+/// Is the built map one to roam, streets with traffic and no race track
+/// (the builder says so), and can the game take it as that?
+fn to_roam(decl: &Value, can: bool) -> bool {
+    can && decl["freeroam"] == true
+}
+pub fn roams(id: &str) -> bool {
+    crate::converttrack::decl_of(id).is_some_and(|d| to_roam(&d, crate::startpatch::has(crate::startpatch::Mod::Live)))
+}
+
+/// Drive a built map: free roam with traffic on one with streets, which in a
+/// practice session would have a lap timer and a wrong direction.
+pub fn drive(id: &str) -> Value {
+    let Some(name) = crate::converttrack::decl_of(id).and_then(|d| d["display_name"].as_str().map(String::from)) else {
+        return json!({"ok": false, "error": "the map is not in the game yet - build it first"});
+    };
+    crate::drive::start(&if roams(id) { json!({"via": "roam", "fr_map": name, "fr_place": ""}) } else { json!({"via": "sp", "custom_track": name, "game_mode": "PRACTICE"}) })
 }
 
 /// POST /api/maps/build {folder, install}: a job of the converter's kind
@@ -479,6 +494,16 @@ mod tests {
         assert_eq!((v["base"]["kind"].as_str(), v["base"]["folder"].as_str(), v["layout"]["id"].as_str()), (Some("track"), Some("imola"), Some("imola")));
         let v = bare("m", "M", "", "", "touge");
         assert!(v["base"]["kind"] == "new" && v.get("layout").is_none() && v["template"] == "touge");
+    }
+
+    /// Streets with traffic are driven in free roam, a race track and a map
+    /// that the builder says nothing about in a practice session.
+    #[test]
+    fn maps_with_streets_are_for_roaming() {
+        assert!(to_roam(&json!({"freeroam": true}), true));
+        assert!(!to_roam(&json!({"freeroam": true}), false));
+        assert!(!to_roam(&json!({"freeroam": false}), true) && !to_roam(&json!({}), true));
+        assert!(drive("no_such_map")["error"].as_str().unwrap().contains("build it first"));
     }
 
     #[test]

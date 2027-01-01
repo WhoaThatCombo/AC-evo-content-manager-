@@ -1723,6 +1723,7 @@ uiCatalogs['ja'] = {
   "Build": "ビルド",
   "Make the map and put it in the game": "マップを作成してゲームに追加",
   "The new version goes into the open game. If you are on this map, it goes back to the garage first.": "新バージョンは起動中のゲームに追加されます。このマップを走行中の場合は、先にガレージへ戻ります。",
+  "Free roam with traffic, with the car you drove last": "前回運転した車両で交通ありのフリー走行を開始",
   "A practice session on it, with the car you drove last": "前回運転した車両でこのマップのプラクティスを開始",
   "Host as free roam": "フリー走行サーバーを開催",
   "Remove the project \"{0}\"?\n\nIt is moved to the folder _removed beside your maps, and the built map stays in the game (Convert, or Content, takes it out).": "プロジェクト「{0}」を削除しますか？\n\nマップの隣にある_removedフォルダーに移動します。ビルド済みマップはゲーム内に残ります（「変換」または「コンテンツ」で削除できます）。",
