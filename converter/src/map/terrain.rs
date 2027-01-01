@@ -756,6 +756,21 @@ pub fn waters(land: &Land, w: &Water) -> (Vec<(String, Buf)>, Vec<(usize, V3)>) 
     (sheets, low.into_inner().unwrap().into_iter().collect())
 }
 
+/// So deep a car goes into the water.
+pub const WADE: f32 = 0.45;
+
+/// What a car stands on in the water, never drawn. The bed itself has to lie
+/// deeper, or it shows through the water from far away; but down there the
+/// driver's eyes are under the sheet, which has no other side: the river
+/// turned into a desert. Beside the shore the bank lies higher than this.
+pub fn wading(sheet: &Buf) -> Buf {
+    let mut b = sheet.clone();
+    for p in &mut b.pos {
+        p[1] -= WADE;
+    }
+    b
+}
+
 /// The water: a flat sheet out to the horizon, textured in metres.
 pub fn sea(land: &Land, y: f32) -> Buf {
     let (lo, hi) = ([land.ground.x0 - BEYOND, land.ground.z0 - BEYOND], land.ground.hi().map(|x| x + BEYOND));
@@ -1115,6 +1130,14 @@ mod tests {
         let (sheets, low) = waters(&l, &w);
         assert!(low.is_empty(), "{low:?}");
         assert!(sheets.iter().any(|s| s.0 == "water_r") && sheets.iter().any(|s| s.0 == "water_s") && sheets.iter().any(|s| s.0 == "water_beyond"));
+        // what a car wades on: over the bed in the middle, under the ground at the shore
+        let floor = wading(&sheets.iter().find(|s| s.0 == "water_r").unwrap().1);
+        let at = |x: f32, z: f32| {
+            let t = floor.idx.chunks_exact(3).map(|t| crate::track::ground::Tri { v: [0, 1, 2].map(|k| floor.pos[t[k] as usize]), surface: 0 }).collect();
+            crate::track::Ground::from_triangles(t, vec![true]).below(x, 50.0, z).map(|h| h.y)
+        };
+        assert!((at(0.0, 0.0).unwrap() - (1.5 - WADE)).abs() < 0.02 && at(0.0, 0.0).unwrap() > l.height(0.0, 0.0) + 1.0);
+        assert!(at(0.0, 20.5).map_or(true, |y| y < l.height(0.0, 20.5)), "{:?} {}", at(0.0, 20.5), l.height(0.0, 20.5));
         // no road lies under a sheet, no sheet over dry land
         let tris = |b: &Buf| b.idx.chunks_exact(3).map(|t| crate::track::ground::Tri { v: [0, 1, 2].map(|k| b.pos[t[k] as usize]), surface: 0 }).collect::<Vec<_>>();
         let g = crate::track::Ground::from_triangles(sheets.iter().flat_map(|s| tris(&s.1)).collect(), vec![true]);

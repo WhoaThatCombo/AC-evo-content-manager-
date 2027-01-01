@@ -183,7 +183,7 @@ pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> 
     let all = ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(under.iter().map(|u| (&u.2, u.1)))
         .chain(tunnels.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")]));
     let g = Ground::from_triangles(drive_on(all), kinds().iter().map(|k| k.track()).collect());
-    gaps::find(p, land, &g, &gaps::Fences::default())
+    gaps::find(p, land, &g, &gaps::Fences::default(), false).0
 }
 
 /// The racing line, the pit lane's zones and the grid of a map, without
@@ -297,7 +297,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     let mut tris = drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(tunnels.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")])));
     let g = Ground::from_triangles(tris.clone(), flags.clone());
     lap(&mut t, "triangles");
-    let under = if look { Vec::new() } else { gaps::under(&ix) };
+    let mut under = if look { Vec::new() } else { gaps::under(&ix) };
     tris.extend(drive_on(under.iter().map(|u| (&u.2, u.1))));
     let all = Ground::from_triangles(tris, flags.clone());
     report.push(format!("ground {} x {} m, {} meshes; {} road(s), {:.1} km, {} junction(s); {} triangles to drive on", land.ground.hi()[0] - land.ground.x0, land.ground.hi()[1] - land.ground.z0,
@@ -368,8 +368,12 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
         report.push(format!("{n} rails, posts and signs along the country roads"));
     }
     // (now that the rails stand)
-    let bad = if look { Vec::new() } else { gaps::find(&p, &land, &all, &gaps::Fences::of(&puts, &mut shapes, &mut store)) };
+    let (bad, mend) = if look { Default::default() } else { gaps::find(&p, &land, &all, &gaps::Fences::of(&puts, &mut shapes, &mut store), true) };
     drop(all);
+    if std::env::var_os("ACECONV_TIMES").is_some() {
+        eprintln!("  {:?} points with a step, and edges with a barrier", mend.count());
+    }
+    under.extend(mend.meshes());
     if bad.len() > 5 {
         notes.push(format!("{} holes or steps in the ground, the first five:", bad.len()));
     }
@@ -481,6 +485,10 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
             notes.push(format!("{} runs lower than the water at {:.0}, {:.0}: there is none on the road, but it stands over it beside it. Lift the road there", rs.roads[*r].def.name, q[0], q[2]));
         }
         for (name, buf) in sheets {
+            // (the water of the land beyond the map is out of reach)
+            if name != "water_beyond" && !look {
+                under.push((format!("wade_{}", &name[6..]), "SAND", terrain::wading(&buf)));
+            }
             meshes.push(Mesh { name, material: m.clone(), surface: None, buf, cast: false, lod: false });
         }
     }

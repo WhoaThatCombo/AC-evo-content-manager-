@@ -77,9 +77,83 @@ pub fn under(ix: &Index) -> Vec<(String, &'static str, Buf)> {
 /// drives up there.
 const CLIMB: f32 = 0.9;
 
-/// Rows of `w` points: what lies under each. With `fences` a row lies across
+/// A ledge no higher than this gets steps at its foot. ⚠ Not a higher one over
+/// another road: at the edge of a bridge the steps would stand in its way.
+const LOW: f32 = 1.6;
+const HIGH: f32 = 3.2;
+/// So far under the ledge lies its step, and the next one under that.
+const FOOT: f32 = 0.42;
+
+/// What makes ledges harmless, none of it drawn.
+#[derive(Default)]
+pub struct Mend {
+    /// points that want a step
+    steps: Vec<V3>,
+    /// points just beyond an edge nobody may get over, at the edge's height
+    edges: Vec<V3>,
+}
+
+impl Mend {
+    pub fn count(&self) -> (usize, usize) {
+        (self.steps.len(), self.edges.len())
+    }
+    pub fn meshes(&self) -> Vec<(String, &'static str, Buf)> {
+        let mut all = steps(&self.steps);
+        all.extend(edges(&self.edges));
+        all
+    }
+}
+
+/// A barrier at each point: from the edge up, nothing under it, where
+/// another road may lie.
+fn edges(at: &[V3]) -> Vec<(String, &'static str, Buf)> {
+    let mut tiles: std::collections::BTreeMap<(i32, i32), Buf> = Default::default();
+    let mut been: rustc_hash::FxHashSet<(i32, i32, i32)> = Default::default();
+    for p in at {
+        if !been.insert(((p[0] / 0.16).floor() as i32, (p[1] / 0.5).floor() as i32, (p[2] / 0.16).floor() as i32)) {
+            continue;
+        }
+        let b = tiles.entry(((p[0] / 256.0).floor() as i32, (p[2] / 256.0).floor() as i32)).or_default();
+        let h = STEP * 0.62;
+        let c = [[-h, -h], [-h, h], [h, h], [h, -h]];
+        for k in 0..4 {
+            let (q, r) = (c[k], c[(k + 1) % 4]);
+            let out = v::norm([q[0] + r[0], 0.0, q[1] + r[1]]);
+            let n = b.pos.len() as u32;
+            for (x, y) in [(q, 0.0), (r, 0.0), (r, 0.9), (q, 0.9)] {
+                b.vert([p[0] + x[0], p[1] + y, p[2] + x[1]], out, [0.0, 0.0]);
+            }
+            b.tri(n, n + 1, n + 2);
+            b.tri(n, n + 2, n + 3);
+        }
+    }
+    tiles.into_iter().map(|((x, z), b)| (format!("edges_{x}_{z}"), super::props::WALL, b)).collect()
+}
+
+/// The steps themselves: a square for each point, one per place.
+fn steps(at: &[V3]) -> Vec<(String, &'static str, Buf)> {
+    let mut tiles: std::collections::BTreeMap<(i32, i32), Buf> = Default::default();
+    let mut been: rustc_hash::FxHashSet<(i32, i32, i32)> = Default::default();
+    for p in at {
+        if !been.insert(((p[0] / 0.14).floor() as i32, (p[1] / 0.2).floor() as i32, (p[2] / 0.14).floor() as i32)) {
+            continue;
+        }
+        let b = tiles.entry(((p[0] / 256.0).floor() as i32, (p[2] / 256.0).floor() as i32)).or_default();
+        let n = b.pos.len() as u32;
+        let h = STEP * 0.78;
+        for (x, z) in [(-h, -h), (-h, h), (h, h), (h, -h)] {
+            b.vert([p[0] + x, p[1], p[2] + z], [0.0, 1.0, 0.0], [0.0, 0.0]);
+        }
+        b.tri(n, n + 1, n + 2);
+        b.tri(n, n + 2, n + 3);
+    }
+    tiles.into_iter().map(|((x, z), b)| (format!("steps_{x}_{z}"), "ROAD", b)).collect()
+}
+
+/// Rows of `w` points: what lies under each. With `mend` the low ledges get
+/// steps, which are put there, and only what is left is a hole. With `fences` a row lies across
 /// a road, and only what a car can get to from its middle is looked at.
-fn holes(g: &Ground, wall: usize, w: usize, pts: &[(V3, f32)], fences: Option<&Fences>) -> Vec<(V3, Option<f32>)> {
+fn holes(g: &Ground, wall: usize, w: usize, pts: &[(V3, f32)], fences: Option<&Fences>, mend: Option<(&mut Mend, &dyn Fn(V3) -> bool)>) -> Vec<(V3, Option<f32>)> {
     // (height, stands on something cars cannot reach) (NaN: not to be looked at)
     let mut y: Vec<Option<(f32, bool)>> = pts.iter().map(|(p, from)| if p[0].is_nan() { None } else { g.below(p[0], *from, p[2]).map(|h| (h.y, h.surface == wall)) }).collect();
     let mut off: Vec<bool> = pts.iter().map(|p| p.0[0].is_nan()).collect();
@@ -106,35 +180,63 @@ fn holes(g: &Ground, wall: usize, w: usize, pts: &[(V3, f32)], fences: Option<&F
             }
         }
     }
-    let mut bad = Vec::new();
-    for (k, (p, _)) in pts.iter().enumerate() {
-        if off[k] {
-            continue;
-        }
-        let (i, j) = (k % w, k / w);
-        // (the hub over what the wheel touches, and that place's height)
-        let (mut top, mut on) = (f32::NEG_INFINITY, 0.0);
-        for b in j.saturating_sub(WHEEL)..=(j + WHEEL).min(pts.len() / w - 1) {
-            for a in i.saturating_sub(WHEEL)..=(i + WHEEL).min(w - 1) {
-                // (a wheel is round)
-                let d = a.abs_diff(i).pow(2) + b.abs_diff(j).pow(2);
-                if d > WHEEL * WHEEL {
-                    continue;
-                }
-                if let Some((h, false)) = y[b * w + a] {
-                    let up = h + hub((d as f32).sqrt() * STEP);
-                    if up > top {
-                        (top, on) = (up, h);
+    let look = |y: &[Option<(f32, bool)>], off: &[bool]| {
+        let mut bad = Vec::new();
+        for (k, (p, _)) in pts.iter().enumerate() {
+            if off[k] {
+                continue;
+            }
+            let (i, j) = (k % w, k / w);
+            // (the hub over what the wheel touches, and that place's height)
+            let (mut top, mut on, mut of) = (f32::NEG_INFINITY, 0.0, k);
+            for b in j.saturating_sub(WHEEL)..=(j + WHEEL).min(pts.len() / w - 1) {
+                for a in i.saturating_sub(WHEEL)..=(i + WHEEL).min(w - 1) {
+                    // (a wheel is round)
+                    let d = a.abs_diff(i).pow(2) + b.abs_diff(j).pow(2);
+                    if d > WHEEL * WHEEL {
+                        continue;
+                    }
+                    if let Some((h, false)) = y[b * w + a] {
+                        let up = h + hub((d as f32).sqrt() * STEP);
+                        if up > top {
+                            (top, on, of) = (up, h, b * w + a);
+                        }
                     }
                 }
             }
+            // (nothing near: outside the map)
+            if top.is_finite() && y[k].map_or(true, |h| h.0 < top - DEEP) {
+                bad.push((k, of, [p[0], on, p[2]], y[k].map(|h| on - h.0)));
+            }
         }
-        // (nothing near: outside the map)
-        if top.is_finite() && y[k].map_or(true, |h| h.0 < top - DEEP) {
-            bad.push(([p[0], on, p[2]], y[k].map(|h| on - h.0)));
+        bad
+    };
+    let mut bad: Vec<(usize, usize, V3, Option<f32>)> = look(&y, &off);
+    if let Some((out, road_under)) = mend {
+        let most = |q: V3| if road_under(q) { LOW } else { HIGH };
+        // nobody gets over a high one
+        for b in bad.iter().filter(|b| b.3.is_some_and(|d| d > most(b.2))) {
+            out.edges.push(b.2);
+            off[b.0] = true;
         }
+        // (the height the ledge began at, for what hangs on its steps)
+        let mut from: Vec<f32> = y.iter().map(|h| h.map_or(0.0, |h| h.0)).collect();
+        for round in 0..8 {
+            bad.retain(|b| !off[b.0]);
+            let low: Vec<(usize, usize, V3)> = bad.iter().filter(|b| y[b.0].map_or(round < 2, |h| from[b.1] - h.0 <= most(b.2))).map(|b| (b.0, b.1, b.2)).collect();
+            if low.is_empty() {
+                break;
+            }
+            for (k, of, q) in low {
+                y[k] = Some((q[1] - FOOT, false));
+                from[k] = from[of];
+                out.steps.push([q[0], q[1] - FOOT, q[2]]);
+            }
+            bad = look(&y, &off);
+        }
+        bad.retain(|b| !off[b.0]);
     }
-    bad
+    bad.into_iter().map(|b| (b.2, b.3)).collect()
 }
 
 /// Where a rail, a wall or a fence keeps cars from going on, in squares.
@@ -171,7 +273,8 @@ impl Fences {
 /// how far down it goes (None = no ground at all).
 /// `g` holds all collision, the hidden ground included. What lies behind a
 /// fence, seen from the road, is not looked at.
-pub fn find(p: &Project, land: &Land, g: &Ground, fences: &Fences) -> Vec<(V3, Option<f32>)> {
+/// With `mend` what it takes to make them harmless; the rest is told.
+pub fn find(p: &Project, land: &Land, g: &Ground, fences: &Fences, mend: bool) -> (Vec<(V3, Option<f32>)>, Mend) {
     let ix = land.roads;
     let wall = surface_index(super::props::WALL) as usize;
     let mut jobs: Vec<(usize, f32, f32)> = Vec::new();
@@ -182,7 +285,18 @@ pub fn find(p: &Project, land: &Land, g: &Ground, fences: &Fences) -> Vec<(V3, O
             s += 20.0;
         }
     }
-    let mut bad: Vec<(V3, Option<f32>)> = jobs.par_iter().flat_map_iter(|&(ri, a, e)| {
+    let feet: std::sync::Mutex<std::collections::BTreeMap<usize, Mend>> = Default::default();
+    // (a road that much lower, there or close by)
+    let road_under = |q: V3| ix.near(q[0], q[2]).iter().any(|n| n.road.is_some() && n.out < 1.5 && n.y < q[1] - 0.8);
+    let holes_of = |job: usize, w: usize, pts: &[(V3, f32)], f: Option<&Fences>| {
+        let mut up = Mend::default();
+        let bad = holes(g, wall, w, pts, f, mend.then_some((&mut up, &road_under as &dyn Fn(V3) -> bool)));
+        if up.count() != (0, 0) {
+            feet.lock().unwrap().insert(job, up);
+        }
+        bad
+    };
+    let mut bad: Vec<(V3, Option<f32>)> = jobs.par_iter().enumerate().flat_map_iter(|(job, &(ri, a, e))| {
         let r = &ix.roads.roads[ri];
         let wide = r.at(a).half.max(r.at(e).half) + BESIDE;
         let w = (2.0 * wide / STEP) as usize + 1;
@@ -212,17 +326,17 @@ pub fn find(p: &Project, land: &Land, g: &Ground, fences: &Fences) -> Vec<(V3, O
                 pts.push((q, up + 0.9));
             }
         }
-        holes(g, wall, w, &pts, Some(fences))
+        holes_of(job, w, &pts, Some(fences))
     }).collect();
     let spots: Vec<V3> = p.objects.iter().filter(|o| matches!(o.kind.as_str(), "freeroam_place" | "pit_spot" | "grid_spot" | "hotlap_start")).flat_map(|o| o.spots()).map(|s| s.0).collect();
-    bad.par_extend(spots.par_iter().flat_map_iter(|c| {
+    bad.par_extend(spots.par_iter().enumerate().flat_map_iter(|(job, c)| {
         let w = (18.0 / STEP) as usize;
         let pts: Vec<(V3, f32)> = (0..w * w).map(|k| {
             let (x, z) = (c[0] - 9.0 + (k % w) as f32 * STEP, c[2] - 9.0 + (k / w) as f32 * STEP + 0.0137 * (k % 7) as f32);
             let y = land.height(x, z);
             ([x, y, z], y.max(if (y - c[1]).abs() < 3.0 { c[1] } else { y }) + 0.9)
         }).collect();
-        holes(g, wall, w, &pts, None)
+        holes_of(jobs.len() + job, w, &pts, None)
     }));
     let mut one: Vec<(V3, Option<f32>)> = Vec::new();
     let most = if std::env::var_os("ACECONV_TIMES").is_some() { 5000 } else { MOST };
@@ -231,7 +345,12 @@ pub fn find(p: &Project, land: &Land, g: &Ground, fences: &Fences) -> Vec<(V3, O
             one.push(q);
         }
     }
-    one
+    let mut all = Mend::default();
+    for m in feet.into_inner().unwrap().into_values() {
+        all.steps.extend(m.steps);
+        all.edges.extend(m.edges);
+    }
+    (one, all)
 }
 
 #[cfg(test)]
@@ -268,7 +387,7 @@ mod tests {
                     t.push(crate::track::ground::Tri { v, surface: 0 });
                 }
             }
-            holes(&Ground::from_triangles(t, vec![true]), 99, w, &pts, None).len()
+            holes(&Ground::from_triangles(t, vec![true]), 99, w, &pts, None, None).len()
         };
         assert_eq!(look(&|x| -1.5 * (x - 3.0).clamp(0.0, 3.0)), 0, "a bank of 56 degrees");
         assert!(look(&|x| -2.6 * (x - 3.0).clamp(0.0, 3.0)) > 0, "69 degrees");
@@ -303,6 +422,39 @@ mod tests {
         }
     }
 
+    /// A low ledge has a step at its foot, which is ground enough. At a high
+    /// one there is a barrier on top, and nothing in the road under it.
+    #[test]
+    fn ledges_are_made_harmless() {
+        let w = 40;
+        let pts: Vec<(V3, f32)> = (0..w * 12).map(|k| ([(k % w) as f32 * STEP, 0.0, (k / w) as f32 * STEP], 50.0)).collect();
+        let tri = |p: [V3; 4]| [[p[0], p[1], p[2]], [p[0], p[2], p[3]]].map(|v| crate::track::ground::Tri { v, surface: 0 });
+        for (drop, road, low) in [(0.7f32, true, true), (1.5, true, true), (2.5, true, false), (6.0, true, false), (1.5, false, true), (3.0, false, true), (4.0, false, false)] {
+            let mut t: Vec<_> = tri([[-2.0, 0.0, -2.0], [-2.0, 0.0, 6.0], [4.0, 0.0, 6.0], [4.0, 0.0, -2.0]]).into();
+            t.extend(tri([[4.0, -drop, -2.0], [4.0, -drop, 6.0], [12.0, -drop, 6.0], [12.0, -drop, -2.0]]));
+            let g = Ground::from_triangles(t.clone(), vec![true]);
+            let mut up = Mend::default();
+            assert!(!holes(&g, 99, w, &pts, None, None).is_empty());
+            assert!(holes(&g, 99, w, &pts, None, Some((&mut up, &|_| road))).is_empty(), "{drop} m");
+            assert_eq!((up.steps.is_empty(), up.edges.is_empty()), (!low, low), "{drop} m");
+            for (_, surface, b) in up.meshes() {
+                if low {
+                    // as the game finds it: the steps laid as meshes, looked at anew
+                    t.extend(b.idx.chunks_exact(3).map(|i| crate::track::ground::Tri { v: [0, 1, 2].map(|k| b.pos[i[k] as usize]), surface: 0 }));
+                } else {
+                    // beyond the edge, all along it, from its height up
+                    assert_eq!(surface, "WALL");
+                    assert!(b.pos.iter().all(|p| p[0] > 3.8 && p[0] < 4.7 && (0.0..=0.9).contains(&p[1])));
+                    assert!((0..10).all(|k| b.pos.iter().any(|p| (p[2] - k as f32 * 0.2).abs() < 0.15)));
+                }
+            }
+            if low {
+                assert!(holes(&Ground::from_triangles(t, vec![true]), 99, w, &pts, None, None).is_empty(), "{drop} m, laid");
+                assert!(up.steps.iter().all(|p| p[0] < 4.0 + (drop / FOOT).floor() * 2.0 * STEP + STEP && p[1] > -drop));
+            }
+        }
+    }
+
     #[test]
     fn a_missing_piece_is_found() {
         use crate::map::project::{Ground as Painted, Node, Road};
@@ -315,9 +467,9 @@ mod tests {
         let mut t: Vec<Tri> = quad(-40.0, -90.0, 40.0, 10.0).into();
         t.extend(quad(-40.0, 10.5, 40.0, 90.0));
         let g = Ground::from_triangles(t.clone(), vec![true]);
-        assert!(!find(&p, &land, &g, &Fences::default()).is_empty());
+        assert!(!find(&p, &land, &g, &Fences::default(), false).0.is_empty());
         t.extend(quad(-40.0, 9.0, 40.0, 11.0));
-        assert!(find(&p, &land, &Ground::from_triangles(t, vec![true]), &Fences::default()).is_empty());
+        assert!(find(&p, &land, &Ground::from_triangles(t, vec![true]), &Fences::default(), false).0.is_empty());
     }
 
     /// A road on a bridge over another one in a cutting-free plain: the lower
@@ -414,7 +566,7 @@ mod tests {
                 }
             }
             tris.extend(build::drive_on(under(&ix).iter().map(|u| (&u.2, u.1))));
-            let h = find(&p, &land, &Ground::from_triangles(tris, vec![true; 32]), &Fences::default());
+            let h = find(&p, &land, &Ground::from_triangles(tris, vec![true; 32]), &Fences::default(), false).0;
             assert!(h.is_empty(), "skew {skew}: {:?}", &h[..h.len().min(6)]);
         }
     }

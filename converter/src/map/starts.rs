@@ -173,6 +173,38 @@ pub fn pit_places(roads: &Roads, g: &Ground) -> Vec<Spot> {
     out
 }
 
+/// The point within `reach` of `k` where the track bends the least (the
+/// nearest of those alike).
+fn calm(path: &Path, k: usize, reach: usize) -> usize {
+    let n = path.pos.len();
+    let ds = path.length / n as f32;
+    let a = ((20.0 / ds) as usize).max(1);
+    let bend = |i: usize| {
+        let (f, h) = (path.fwd((i + n - a) % n), path.fwd((i + a) % n));
+        (v::dot(f, h).clamp(-1.0, 1.0)).acos()
+    };
+    // (from the wanted point outwards: 2 degrees less are worth going there)
+    (1..=2 * reach).map(|d| if d % 2 == 0 { (k + d / 2) % n } else { (k + n - d.div_ceil(2)) % n }).fold(k, |b, i| if bend(i) < bend(b) - 0.035 { i } else { b })
+}
+
+/// Across the track and the run-off beside it: whoever misses a sector's gate
+/// loses the whole lap (the game's own are 26 to 110 m wide). Not where
+/// another part of the track lies beside it.
+fn wide(path: &Path, k: usize) -> [V3; 2] {
+    const MORE: f32 = 7.0;
+    let n = path.pos.len();
+    let ds = path.length / n as f32;
+    let side = |u: f32| {
+        let e = v::mad(path.pos[k], path.left[k], u * (path.half[k] + MORE + 3.0));
+        let other = (0..n).any(|i| {
+            let d = i.abs_diff(k);
+            d.min(n - d) as f32 * ds > 60.0 && v::flat(path.pos[i], e) < path.half[i] + 4.0
+        });
+        v::mad(path.pos[k], path.left[k], u * (path.half[k] + if other { 0.0 } else { MORE }))
+    };
+    [side(1.0), side(-1.0)]
+}
+
 fn gates(p: &Project, path: &Path, g: &Ground) -> Vec<Gate> {
     let mut out: Vec<Gate> = Vec::new();
     let at = |[a, b]: [V3; 2]| { let i = path.nearest(v::lerp3(a, b, 0.5)).0; (i, path.fwd(i)) };
@@ -185,7 +217,8 @@ fn gates(p: &Project, path: &Path, g: &Ground) -> Vec<Gate> {
     if sectors.is_empty() && path.closed && path.length > 900.0 {
         // three sectors, as most of the game's circuits
         for k in [n / 3, 2 * n / 3] {
-            sectors.push((k, across(k), path.fwd(k)));
+            let k = calm(path, k, n / 14);
+            sectors.push((k, wide(path, k), path.fwd(k)));
         }
     }
     let s0 = start.or(if path.closed { finish } else { None }).unwrap_or_else(|| across(first));
@@ -388,5 +421,28 @@ mod tests {
         let g = Ground::from_triangles(t, vec![true]);
         assert!((spot(&g, [1.0, 4.6, 2.0], 0.0).pos[1] - 5.0 - CLEARANCE).abs() < 0.05);
         assert!((spot(&g, [1.0, 10.6, 2.0], 0.0).pos[1] - 11.0 - CLEARANCE).abs() < 0.05);
+    }
+
+    /// A circuit's own sector gates lie where the track is straight, and are
+    /// wide enough for whoever runs wide.
+    #[test]
+    fn sector_gates_are_hard_to_miss() {
+        let d = std::env::temp_dir().join("aceconv_map_sector_gates");
+        let _ = std::fs::remove_dir_all(&d);
+        let p = crate::map::templates::new(&d, "Gates", "small_circuit", None).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        let rs = roads::build(&p);
+        let path = lines::path(&p, &rs).unwrap();
+        let t = vec![Tri { v: [[-2000.0, 0.0, -2000.0], [2000.0, 0.0, -2000.0], [2000.0, 0.0, 2000.0]], surface: 0 }, Tri { v: [[-2000.0, 0.0, -2000.0], [2000.0, 0.0, 2000.0], [-2000.0, 0.0, 2000.0]], surface: 0 }];
+        let gs = gates(&p, &path, &Ground::from_triangles(t, vec![true]));
+        assert_eq!(gs.len(), 3);
+        for g in &gs[..2] {
+            assert!(v::flat(g.corners[0], g.corners[1]) > 26.0);
+            let k = path.nearest(v::lerp3(g.corners[0], g.corners[1], 0.5)).0;
+            let n = path.pos.len();
+            let a = (20.0 / (path.length / n as f32)) as usize;
+            let turn = v::dot(path.fwd((k + n - a) % n), path.fwd((k + a) % n)).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!(turn < 25.0, "{turn} degrees");
+        }
     }
 }
