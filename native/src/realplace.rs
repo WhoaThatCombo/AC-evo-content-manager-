@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 
 use crate::{logs, mapeditor, procs, viewer};
 
-/// What these services are told is asking.
-const AGENT: &str = "TrackEditor/1.0";
+/// What these services are told is asking: their rules want the app's name and where to reach who makes it.
+const AGENT: &str = concat!("ACECM/", env!("CARGO_PKG_VERSION"), " (+https://github.com/WhoaThatCombo/AC-evo-content-manager-)");
 /// Two servers with the same data: one of them is often busy.
 const OVERPASS: [&str; 2] = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
 const HEIGHTS: &str = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
