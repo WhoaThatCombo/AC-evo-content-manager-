@@ -20,11 +20,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 
-use crate::{autoshare, content, damage, detect, lobby, logs, paths, procs, profiles, servers,
+use crate::{autoshare, content, damage, detect, drivers, lobby, logs, paths, procs, profiles, servers,
             splines, trackdeploy, trackimport, tracktables};
 
 pub fn template() -> Map<String, Value> {
-    match serde_json::from_str::<Value>(r#"{"name": "New server", "track_index": 18, "game_mode": "PRACTICE", "session_type": "UNRANKED", "ai": 0, "skill_min": 70, "skill_max": 95, "max_players": 90, "tcp_port": 9700, "http_port": 8080, "tod_hour": 13, "tod_minute": 0, "time_mult": 0, "weather": "CLEAR", "weather_behaviour": "STATIC", "grip": "OPTIMUM", "tuning": "TuningAllowed", "pi_min": 0.0, "pi_max": 0.0, "practice_duration": 9999, "cycle": false, "driver_password": "", "spectator_password": "", "admin_password": "", "cars": [], "allow_kunos": true, "mods": "", "entry_list_path": "", "results_path": "", "entry_list_url": "", "results_post_url": "", "tcp_internal_port": 0, "udp_internal_port": 0, "overtime_wait": 10, "max_wait_to_box": 10, "track_label": "", "custom_track": "", "fr_map": "", "penalties": false, "damage_pct": 100, "car_cut_tyres_out": 4, "warning_trigger_countdown": 3, "time_penalty_ms": 5000, "tod_year": 2024, "tod_month": 8, "tod_day": 15, "tod_second": 0, "no_lobby": false, "write_results": false, "export_json": false, "car_handicaps": "", "telemetry": true, "log": "vai_server.log"}"#) {
+    match serde_json::from_str::<Value>(r#"{"name": "New server", "track_index": 18, "game_mode": "PRACTICE", "session_type": "UNRANKED", "ai": 0, "skill_min": 70, "skill_max": 95, "max_players": 90, "tcp_port": 9700, "http_port": 8080, "tod_hour": 13, "tod_minute": 0, "time_mult": 0, "weather": "CLEAR", "weather_behaviour": "STATIC", "grip": "OPTIMUM", "tuning": "TuningAllowed", "pi_min": 0.0, "pi_max": 0.0, "practice_duration": 9999, "cycle": false, "driver_password": "", "spectator_password": "", "admin_password": "", "cars": [], "allow_kunos": true, "mods": "", "entry_list_path": "", "results_path": "", "entry_list_url": "", "results_post_url": "", "tcp_internal_port": 0, "udp_internal_port": 0, "overtime_wait": 10, "max_wait_to_box": 10, "track_label": "", "custom_track": "", "fr_map": "", "penalties": false, "damage_pct": 100, "car_cut_tyres_out": 4, "warning_trigger_countdown": 3, "time_penalty_ms": 5000, "tod_year": 2024, "tod_month": 8, "tod_day": 15, "tod_second": 0, "no_lobby": false, "write_results": false, "export_json": false, "car_handicaps": "", "telemetry": true, "log": "vai_server.log", "allow_only": false, "refuse_no_id": false, "qualify_duration": 600, "warmup_duration": 300, "race_by": "TIME", "race_duration": 1200, "race_laps": 10, "pit_stop": false, "pit_window": 600, "pit_tyres": true, "pit_refuel": true}"#) {
         Ok(Value::Object(m)) => m,
         _ => Map::new(),
     }
@@ -235,26 +235,35 @@ pub fn port_busy(port: i64) -> bool {
 }
 
 /// Live state for one profile, tied to ITS process where possible.
-/// Players on a server by its log, which is read on from where the last call
-/// stopped. None: no log.
+/// Players on a server by its log. None: no log.
 fn players_in_log(log: &Path) -> Option<usize> {
+    read_log(log, |n, _| n)
+}
+
+#[derive(Default)]
+struct LogRead { at: u64, rest: Vec<u8>, on: HashSet<String>, who: drivers::Log }
+static SEEN: Mutex<Option<HashMap<PathBuf, LogRead>>> = Mutex::new(None);
+
+/// How many players a server's log has on, and who they are. It is read on from
+/// where the last call stopped.
+pub fn read_log<T>(log: &Path, f_: impl FnOnce(usize, &drivers::Log) -> T) -> Option<T> {
     use std::io::{Read, Seek, SeekFrom};
-    struct Seen { at: u64, rest: Vec<u8>, on: HashSet<String> }
-    static SEEN: Mutex<Option<HashMap<PathBuf, Seen>>> = Mutex::new(None);
     let mut f = std::fs::File::open(log).ok()?;
     let len = f.metadata().ok()?.len();
     let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let s = g.get_or_insert_with(HashMap::new).entry(log.to_path_buf()).or_insert(Seen { at: 0, rest: vec![], on: HashSet::new() });
+    let s = g.get_or_insert_with(HashMap::new).entry(log.to_path_buf()).or_default();
     if len < s.at {
-        *s = Seen { at: 0, rest: vec![], on: HashSet::new() }; // started again
+        *s = LogRead::default(); // started again
     }
     f.seek(SeekFrom::Start(s.at)).ok()?;
     let mut b = std::mem::take(&mut s.rest);
     s.at += (&mut f).take(len - s.at).read_to_end(&mut b).ok()? as u64;
     let end = b.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
     s.rest = b.split_off(end);
-    note_players(&String::from_utf8_lossy(&b), &mut s.on);
-    Some(s.on.len())
+    let text = String::from_utf8_lossy(&b);
+    note_players(&text, &mut s.on);
+    s.who.read(&text);
+    Some(f_(s.on.len(), &s.who))
 }
 
 /// "assigning pit slot 0 competitor_id X car_number 1" came,
@@ -474,6 +483,63 @@ pub fn encode_blob(v: &Value) -> String {
     base64::engine::general_purpose::STANDARD.encode(raw)
 }
 
+/// "weekend" or "race" for the modes that have a race, once the profile has a
+/// length for it. ⚠ A profile without one is left as it was; the server
+/// refuses it ("selected but required data is missing").
+fn race_mode(profile: &Value) -> Option<&'static str> {
+    if profile.get("race_duration").is_none_or(Value::is_null) {
+        return None;
+    }
+    match sv(profile, "game_mode").to_uppercase().trim_start_matches("GAMEMODETYPE_") {
+        "RACE_WEEKEND" => Some("weekend"),
+        "INSTANT_RACE" => Some("race"),
+        _ => None,
+    }
+}
+
+/// Lengths and pit stop of a race, as the server's SimpleGameConfig has them.
+/// Read from the server's code (December 2026):
+///   - every length is in SECONDS; race_duration is laps with ..._LAPS
+///   - ⚠ the pit stop is ONE window of pit_window seconds in the MIDDLE of the
+///     race, worked out from race_duration as seconds: with laps it is nonsense.
+///     A stop counts inside it, with fuel taken and all four tyres changed if
+///     asked for. Whoever has none at the finish is DISQUALIFIED
+///   - Kunos's launcher offers it from 20 minutes on; so does ACECM
+fn race_config(p: &Value, mode: &str, when: &Value) -> Map<String, Value> {
+    let secs = |k: &str, d: i64| iv(p, k, d).clamp(60, 86400);
+    let mut c = Map::new();
+    let mut session = |name: &str, secs: i64| {
+        c.insert(format!("{name}_duration"), json!(secs));
+        c.insert(format!("{name}_time_of_day"), when.clone());
+        c.insert(format!("{name}_overtime_waiting_next_session"), json!(iv(p, "overtime_wait", 10)));
+        c.insert(format!("{name}_max_wait_to_box"), json!(iv(p, "max_wait_to_box", 10)));
+    };
+    if mode == "weekend" {
+        session("qualify", secs("qualify_duration", 600));
+        session("warmup", secs("warmup_duration", 300));
+    }
+    let (laps, len) = (sv(p, "race_by") == "LAPS", secs("race_duration", 1200));
+    session("race", if laps { iv(p, "race_laps", 10).clamp(1, 999) } else { len });
+    c.insert("race_duration_type".into(), json!(if laps { "GameModeSelectionDuration_LAPS" } else { "GameModeSelectionDuration_TIME" }));
+    if truthy(p.get("pit_stop")) && !laps && len >= 1200 {
+        let yes = |k: &str| p.get(k).is_none_or(|v| truthy(Some(v)));
+        c.insert("mandatory_pit_stop".into(), json!(true));
+        c.insert("requires_tyre_change".into(), json!(yes("pit_tyres")));
+        c.insert("requires_refuelling".into(), json!(yes("pit_refuel")));
+        c.insert("pit_window".into(), json!(iv(p, "pit_window", 600).clamp(60, len)));
+    }
+    c
+}
+
+/// The race on the track that was picked. ⚠ track_index counts through the
+/// practice list; the race list misses a track, so the same number is another
+/// one there.
+fn race_event(practice: &[Value], races: &[Value], idx: usize) -> Result<Value, String> {
+    let Some(want) = practice.get(idx).or_else(|| practice.first()) else { return Err("events_practice.json lists no events".into()) };
+    races.iter().find(|e| e["track"] == want["track"] && e["layout"] == want["layout"]).cloned()
+        .ok_or_else(|| format!("{} {} has no race in EVO - pick another track", sv(want, "track"), sv(want, "layout")))
+}
+
 /// The two blobs the exe is launched with (start_vai_server.main).
 pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
     let profile = &with_real_track(profile.clone());
@@ -497,6 +563,13 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
     let mut ev = if map.is_empty() { evs[idx as usize].clone() } else {
         crate::freeroam::find_event(&evs, &map).ok_or_else(|| format!("'{map}' is not set up for free roam on this server"))?
     };
+    let race = race_mode(profile);
+    if race.is_some() && sv(profile, "custom_track").trim().is_empty() {
+        let practice = std::fs::read(content::catalog_path("events_practice.json")).ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v.get("events").and_then(|e| e.as_array()).cloned()).ok_or("missing events_practice.json")?;
+        ev = race_event(&practice, &evs, usize::try_from(iv(profile, "track_index", 0)).unwrap_or(0))?;
+    }
     if let Some(c) = (!freeroam).then(|| custom_event(profile)).flatten() {
         if let (Some(e), Value::Object(w)) = (ev.as_object_mut(), c) {
             e.extend(w);
@@ -537,7 +610,7 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
         "type": enum_("MultiplayerServerListSessionType_", &{ let s = sv(profile, "session_type"); if s.is_empty() { "UNRANKED".into() } else { s } }),
         "tuning_type": ({ let t = sv(profile, "tuning"); if t.is_empty() { "TuningAllowed".into() } else { t } }),
         "pi_min": f("pi_min", 0.0), "pi_max": f("pi_max", 0.0),
-        "entry_list_path": sv(profile, "entry_list_path"), "results_path": crate::results::path_for_server(profile),
+        "entry_list_path": drivers::path_for_server(profile), "results_path": crate::results::path_for_server(profile),
         "entry_list_server_url": sv(profile, "entry_list_url"), "results_post_url": sv(profile, "results_post_url"),
     });
     let tl = match ev.get("track_length") {
@@ -573,6 +646,10 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
         "initial_grip": enum_("InitialGrip_", &{ let g = sv(profile, "grip"); if g.is_empty() { "OPTIMUM".into() } else { g } }),
     });
     let mut season = season;
+    if let (Some(mode), Some(gc)) = (race, season.get_mut("game_config").and_then(|g| g.as_object_mut())) {
+        let when = gc.get("practice_time_of_day").cloned().unwrap_or(json!({}));
+        gc.extend(race_config(profile, mode, &when));
+    }
     if freeroam {
         let spawns = ev.get("spawns").and_then(|x| x.as_array()).map_or(0, |a| a.len()) as i64;
         let pick = |k: &str, all: &[&str], d: &str| -> String {
@@ -771,6 +848,15 @@ fn start_inner(profile: Value) -> Value {
         Ok(b) => b,
         Err(e) => return json!({"ok": false, "error": e}),
     };
+    // (this also keeps who was on: the start empties the log)
+    match drivers::prepare(&profile) {
+        Ok(w) if w.is_empty() => {}
+        Ok(w) => {
+            crate::logs::warn(format!("server start: {w}"));
+            warning = [warning, w].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
+        }
+        Err(e) => return json!({"ok": false, "error": e}),
+    }
     // claim the ports BEFORE launching: nothing listens for ~30 s
     LAUNCHING.lock().unwrap().get_or_insert_with(HashMap::new).extend([(tcp, (Instant::now(), 0)), (http, (Instant::now(), 0))]);
     let mut args = vec![format!("-serverconfig={}", encode_blob(&cfg)), format!("-seasondefinition={}", encode_blob(&season))];
@@ -792,6 +878,9 @@ fn start_inner(profile: Value) -> Value {
             return json!({"ok": false, "error": format!("could not start the server: {e}")});
         }
     };
+    if let Some(m) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(&log); // a new log from here on
+    }
     if let Some(m) = LAUNCHING.lock().unwrap().as_mut() {
         for p in [tcp, http] {
             if let Some(e) = m.get_mut(&p) {
@@ -1018,7 +1107,7 @@ pub fn log_tail(profile: &Value, lines: usize, since: u64) -> Value {
     // python str.splitlines (\n, \r\n, \r), dropping the vAI time spam
     let mut keep: Vec<String> = text.split_inclusive(['\n', '\r']).collect::<Vec<_>>()
         .join("").replace("\r\n", "\n").replace('\r', "\n").lines()
-        .filter(|l| !l.contains("ServerWorldTime")).map(String::from).collect();
+        .filter(|l| !l.contains("ServerWorldTime") && !drivers::private_line(l)).map(String::from).collect();
     if since == 0 || reset {
         let n = keep.len().saturating_sub(lines);
         keep = keep.split_off(n);
@@ -1029,6 +1118,71 @@ pub fn log_tail(profile: &Value, lines: usize, since: u64) -> Value {
 #[cfg(test)]
 mod fix_tests {
     use super::*;
+
+    fn decoded(blob: &str) -> Value {
+        use std::io::Read;
+        let raw = base64::engine::general_purpose::STANDARD.decode(blob).unwrap();
+        let mut j = String::new();
+        flate2::read::ZlibDecoder::new(&raw[4..]).read_to_string(&mut j).unwrap();
+        assert_eq!(u32::from_be_bytes(raw[..4].try_into().unwrap()) as usize, j.len());
+        serde_json::from_str(&j).unwrap()
+    }
+
+    #[test]
+    fn a_race_and_its_pit_stop() {
+        let when = json!({"hour": 13});
+        let c = |p: Value, mode: &str| decoded(&encode_blob(&Value::Object(race_config(&p, mode, &when))));
+        let r = c(json!({"race_duration": 3600, "pit_stop": true, "pit_window": 900, "pit_refuel": false, "qualify_duration": 720, "overtime_wait": 30}), "weekend");
+        assert_eq!(r, json!({
+            "qualify_duration": 720, "qualify_time_of_day": {"hour": 13}, "qualify_overtime_waiting_next_session": 30, "qualify_max_wait_to_box": 10,
+            "warmup_duration": 300, "warmup_time_of_day": {"hour": 13}, "warmup_overtime_waiting_next_session": 30, "warmup_max_wait_to_box": 10,
+            "race_duration": 3600, "race_time_of_day": {"hour": 13}, "race_overtime_waiting_next_session": 30, "race_max_wait_to_box": 10,
+            "race_duration_type": "GameModeSelectionDuration_TIME",
+            "mandatory_pit_stop": true, "requires_tyre_change": true, "requires_refuelling": false, "pit_window": 900}));
+        // off, over laps, too short: no word of it
+        for p in [json!({"race_duration": 3600, "pit_stop": false}), json!({"race_duration": 3600, "race_by": "LAPS", "pit_stop": true}), json!({"race_duration": 1199, "pit_stop": true})] {
+            let r = c(p.clone(), "race");
+            assert!(!r.as_object().unwrap().keys().any(|k| k.contains("pit_") || k.contains("requires") || k.contains("qualify") || k.contains("warmup")), "{p}: {r}");
+        }
+        assert_eq!(c(json!({"race_by": "LAPS", "race_laps": 0}), "race")["race_duration"], 1);
+        // odd values stay inside the race
+        assert_eq!(c(json!({"race_duration": "1500", "pit_stop": true, "pit_window": 99999}), "race")["pit_window"], 1500);
+        assert_eq!(c(json!({"race_duration": -5, "pit_stop": true}), "race")["race_duration"], 60);
+    }
+
+    #[test]
+    fn only_race_modes_with_a_length() {
+        let m = |p: Value| race_mode(&p);
+        assert_eq!(m(json!({"game_mode": "RACE_WEEKEND", "race_duration": 20})), Some("weekend"));
+        assert_eq!(m(json!({"game_mode": "GameModeType_INSTANT_RACE", "race_duration": 20})), Some("race"));
+        for p in [json!({"game_mode": "RACE_WEEKEND"}), json!({"game_mode": "RACE_WEEKEND", "race_duration": null}), json!({"game_mode": "PRACTICE", "race_duration": 20}), json!({"race_duration": 20})] {
+            assert_eq!(m(p), None);
+        }
+    }
+
+    #[test]
+    fn the_race_is_on_the_track_that_was_picked() {
+        let e = |t: &str, l: &str, n: &str| json!({"track": t, "layout": l, "event_name": n});
+        let practice = [e("A", "GP", "GP Time Attack"), e("N", "Tour", "x"), e("O", "Int", "y")];
+        let races = [e("A", "GP", "GP Race"), e("O", "Int", "Int Race")];
+        assert_eq!(race_event(&practice, &races, 2).unwrap()["event_name"], "Int Race");
+        assert_eq!(race_event(&practice, &races, 99).unwrap()["event_name"], "GP Race");
+        assert!(race_event(&practice, &races, 1).unwrap_err().contains("N Tour"));
+        assert!(race_event(&[], &races, 0).is_err());
+    }
+
+    /// ACECM_TEST_PROFILES=<a list of profiles>, ACECM_TEST_OUT=<file>: the
+    /// start options of each, to compare two versions of ACECM.
+    #[test]
+    fn blobs_of_these_profiles() {
+        let (Ok(p), Ok(o)) = (std::env::var("ACECM_TEST_PROFILES"), std::env::var("ACECM_TEST_OUT")) else { return };
+        let l: Vec<Value> = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+        let out: Vec<String> = l.iter().map(|p| match build_blobs(p) {
+            Ok((c, s)) => format!("{} {}", encode_blob(&c), encode_blob(&s)),
+            Err(e) => format!("error: {e}"),
+        }).collect();
+        std::fs::write(o, out.join("\n")).unwrap();
+    }
 
     #[test]
     fn players_are_counted_in_the_log() {

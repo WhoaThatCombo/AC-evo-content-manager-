@@ -342,7 +342,7 @@ fn known(m: &Method, path: &str) -> bool {
             | "/api/thumbs/status" | "/api/viewer/job" | "/api/viewer/status" | "/api/viewer/liveries" | "/api/compress" | "/api/compress/status"
             | "/api/drive" | "/api/drive/servers" | "/api/evoshare/manifest" | "/api/evoshare/plan" 
             | "/api/events" | "/api/events/snapshot" | "/api/livery" | "/api/car/specs" 
-            | "/api/results" | "/api/results/session" | "/api/championships" | "/api/championships/one"
+            | "/api/drivers" | "/api/results" | "/api/results/session" | "/api/championships" | "/api/championships/one"
 
             | "/api/state" | "/api/install" | "/api/overview" | "/api/update/check" | "/api/update/status"
             | "/api/convert" | "/api/convert/cars" | "/api/convert/status" | "/api/convert/tracks"
@@ -369,6 +369,7 @@ fn known(m: &Method, path: &str) -> bool {
             | "/api/thumbs/build" | "/api/thumbs/covers" | "/api/viewer/open" | "/api/viewer/open_track"
             | "/api/compress/start" | "/api/evoshare/start" 
             | "/api/livery/apply" | "/api/livery/populate"
+            | "/api/drivers/add" | "/api/drivers/remove" | "/api/drivers/server" | "/api/drivers/forget"
             | "/api/results/export" | "/api/results/delete" | "/api/results/server" | "/api/championships/save" | "/api/championships/delete" | "/api/championships/share"
             | "/api/pit/go" | "/api/pit/capture" | "/api/pit/bind" | "/api/hud/mph"
             
@@ -508,6 +509,12 @@ pub async fn handle(peer: IpAddr, req: Request) -> Response {
         (true, "/api/convert/track_open") if !auth::is_loopback(&peer) => json_resp(403, &json!({"ok": false, "error": "only on the PC running ACECM"})),
         (true, "/api/convert/track_open") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::open(&b)).await) }
         (true, "/api/convert/track_start") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::start(&b)).await) }
+        // who was on your servers, the bans and the allow list
+        (false, "/api/drivers") => json_resp(200, &blocking(crate::drivers::list).await),
+        (true, "/api/drivers/add") => { let b = body.clone(); json_resp(200, &blocking(move || crate::drivers::add(&b)).await) }
+        (true, "/api/drivers/remove") => { let b = body.clone(); json_resp(200, &blocking(move || crate::drivers::remove(&b)).await) }
+        (true, "/api/drivers/server") => { let b = body.clone(); json_resp(200, &blocking(move || crate::drivers::set_server(&b)).await) }
+        (true, "/api/drivers/forget") => json_resp(200, &blocking(crate::drivers::forget).await),
         // results and championships
         (false, "/api/results") => json_resp(200, &blocking(crate::results::list).await),
         (false, "/api/results/session") => { let id = q_get(&query, "id").unwrap_or_default(); json_resp(200, &blocking(move || crate::results::one(&id)).await) }

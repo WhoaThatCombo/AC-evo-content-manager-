@@ -26,6 +26,7 @@ pub mod damage;
 pub mod detect;
 pub mod directstart;
 pub mod drive;
+pub mod drivers;
 pub mod events;
 pub mod freeroam;
 pub mod freeroamwalls;

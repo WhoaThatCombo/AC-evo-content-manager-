@@ -366,7 +366,11 @@ async function serversPage() {
     extra.style.marginTop = '8px';
     extra.append(logs, capture, packBtn, del);
     more.append(extra, pre);
-    row.append(start, stop, edit);
+    const who = el('button', 'sm', uiText('Drivers'));
+    who.onclick = () => { DRV.server = prof.id; go('drivers'); };
+    row.append(start, stop, edit, who);
+    if (raceMode(prof) && prof.race_duration == null)
+      card.append(el('div', null, '<span class="tiny warn-text">' + uiText('This race has no length yet, and EVO does not run it like that. Open Edit, choose the lengths and save.') + '</span>'));
     card.append(row, more);
     p.append(card);
 
@@ -404,6 +408,12 @@ function paintServerPills(list) {
   }
 }
 
+/* The modes that have a race in them: the others do nothing with its settings. */
+function raceMode(p) {
+  return { RACE_WEEKEND: 'weekend', INSTANT_RACE: 'race' }[String(p.game_mode || '').toUpperCase()] || '';
+}
+const RACE_DEFAULTS = { qualify_duration: 600, warmup_duration: 300, race_by: 'TIME', race_duration: 1200, race_laps: 10, pit_stop: false, pit_window: 600, pit_tyres: true, pit_refuel: true };
+
 function editor(prof, trk, opts, extra) {
   const c = el('div', 'card');
   c.innerHTML = `<h2>${prof.id ? uiText('Edit server') : uiText('New server')}</h2>`;
@@ -435,6 +445,18 @@ function editor(prof, trk, opts, extra) {
       l.append(inp, el('span', null, esc(label)));
       parent.append(l);
       return;
+    } else if (kind === 'minutes') {
+      /* ⚠ EVO counts every length in seconds (its results file and log say so).
+         An empty field keeps what was there. */
+      inp = el('input');
+      inp.type = 'number';
+      inp.min = 1;
+      inp.step = 'any';
+      inp.value = Number(prof[key]) > 0 ? +(prof[key] / 60).toFixed(2) : '';
+      inp.oninput = () => {
+        const s = Math.round(Number(inp.value) * 60);
+        if (s > 0) prof[key] = s;
+      };
     } else {
       inp = el('input');
       inp.type = kind === 'number' ? 'number' : (kind === 'password' ? 'password' : 'text');
@@ -580,12 +602,62 @@ function editor(prof, trk, opts, extra) {
   g.lastChild.querySelector('select').addEventListener('change', e => {
     const f = c.querySelector('details.fr-fold');
     if (f && e.target.value === 'FREEROAM') f.open = true;
+    // a new server starts with a practice of nearly three hours: too long before a race
+    if (!prof.id && raceMode(prof) === 'weekend' && Number(prof.practice_duration) === 9999) {
+      prof.practice_duration = 900;
+      practice.value = 15;
+    }
+    paintRace();
   });
   mk(g, 'session_type', uiText('Listing type'), 'select', opts.session_type);
   g.lastChild.querySelector('select').className = 'session-type';
-  mk(g, 'practice_duration', uiText('Session duration (min)'), 'number');
+  mk(g, 'practice_duration', uiText('Session duration (min)'), 'minutes');
+  const practice = g.lastChild.querySelector('input');
   mk(g, 'max_players', uiText('Player slots'), 'number');
   mk(g, 'cycle', uiText('Cycle sessions'), 'bool');
+
+  /* A race. The server takes the lengths of every session, or refuses the whole
+     event; the pit stop is one window in the middle of a race over a time
+     (serverproc.rs). Shown only for the modes that have a race. */
+  for (const k in RACE_DEFAULTS) if (prof[k] == null) prof[k] = RACE_DEFAULTS[k];
+  const raceGrid = section(uiText('Race'), uiText('a race weekend runs the practice above, then these'));
+  const raceHead = raceGrid.previousElementSibling;
+  mk(raceGrid, 'qualify_duration', uiText('Qualifying (min)'), 'minutes');
+  mk(raceGrid, 'warmup_duration', uiText('Warm-up (min)'), 'minutes');
+  const before = [...raceGrid.children];
+  mk(raceGrid, 'race_by', uiText('Race type'), 'select', [{ value: 'TIME', label: uiText('Minutes') }, { value: 'LAPS', label: uiText('Laps') }]);
+  mk(raceGrid, 'race_duration', uiText('Race (minutes)'), 'minutes');
+  const byTime = raceGrid.lastChild;
+  mk(raceGrid, 'race_laps', uiText('Race (laps)'), 'number', { min: 1, max: 999 });
+  const byLaps = raceGrid.lastChild;
+  mk(raceGrid, 'pit_stop', uiText('Mandatory pit stop'), 'bool');
+  const pitOn = raceGrid.lastChild;
+  pitOn.style.gridColumn = '1/-1';
+  mk(raceGrid, 'pit_window', uiText('Pit window (min)'), 'minutes');
+  const pitWin = raceGrid.lastChild;
+  const pitMore = el('div');
+  mk(pitMore, 'pit_tyres', uiText('All four tyres must be changed'), 'bool');
+  mk(pitMore, 'pit_refuel', uiText('The car must be refuelled'), 'bool');
+  const pitNote = el('div', 'tiny dim pit-note');
+  pitNote.style.gridColumn = '1/-1';
+  raceGrid.append(pitMore, pitNote);
+  function paintRace() {
+    const mode = raceMode(prof), timed = prof.race_by !== 'LAPS', len = (Number(prof.race_duration) || 0) / 60;
+    const show = (x, yes) => { x.style.display = yes ? '' : 'none'; };
+    show(raceHead, mode); show(raceGrid, mode);
+    before.forEach(x => show(x, mode === 'weekend'));
+    show(byTime, timed); show(byLaps, !timed);
+    const can = timed && len >= 20, pit = can && prof.pit_stop;
+    show(pitOn, can); show(pitWin, pit); show(pitMore, pit);
+    const win = Math.min(len, Math.max(1, (Number(prof.pit_window) || 0) / 60)), at = n => n.toLocaleString(document.documentElement.lang, { maximumFractionDigits: 1 });
+    pitNote.textContent = !timed ? uiText('A mandatory pit stop needs a race over minutes: EVO places its window by the length of the race.')
+      : !can ? uiText('A mandatory pit stop needs a race of at least 20 minutes.')
+      : pit ? uiText('Every driver has to make one stop between minute {0} and {1} of the race. Whoever does not is disqualified at the finish.', at((len - win) / 2), at((len + win) / 2)) : '';
+    show(pitNote, pitNote.textContent);
+  }
+  raceGrid.addEventListener('input', paintRace);
+  raceGrid.addEventListener('change', paintRace);
+  paintRace();
 
   // Free roam hosts the Eifel map from events_freeroam.json; the track
   // picker above does not apply to it.
@@ -687,6 +759,28 @@ function editor(prof, trk, opts, extra) {
   mk(g, 'driver_password', uiText('Driver password'), 'password');
   mk(g, 'spectator_password', uiText('Spectator password'), 'password');
   mk(g, 'admin_password', uiText('Admin password'), 'password');
+
+  // the lists themselves are on the Drivers page (drivers.rs)
+  g = section(uiText('Who may join'), uiText('from the next start on; the lists are on the Drivers page'));
+  {
+    const say = text => { const n = el('div', 'tiny dim', esc(text)); g.lastChild.lastChild.append(n); return n; };
+    mk(g, 'allow_only', uiText('Only drivers on the allow list'), 'bool');
+    say(DRV_ALLOW());
+    const noAdmin = say(DRV_NO_ADMIN());
+    mk(g, 'refuse_no_id', uiText('Refuse drivers without a Steam ID'), 'bool');
+    say(DRV_NO_ID());
+    const web = el('div', 'tiny warn-text', esc(DRV_WEB()));
+    web.style.gridColumn = '1/-1';
+    g.append(web);
+    noAdmin.className = 'tiny warn-text';
+    const paint = () => {
+      noAdmin.style.display = prof.allow_only && !prof.admin_password ? '' : 'none';
+      web.style.display = String(prof.entry_list_url || '').trim() ? '' : 'none';
+    };
+    c.addEventListener('input', paint);
+    c.addEventListener('change', paint);
+    paint();
+  }
 
   g = section(uiText('Session pacing'), uiText('both were hardcoded to 10 before'), true);
   mk(g, 'overtime_wait', uiText('Overtime wait, next session (s)'), 'number');

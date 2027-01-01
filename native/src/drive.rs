@@ -1429,7 +1429,7 @@ fn run_local(pick: &Map<String, Value>) -> Result<(), Cancelled> {
     }
     // ⚠ never join a local server with the public pick's password/id
     let mut local_pick = pick.clone();
-    local_pick.insert("password".into(), json!(s_or(prof.get("driver_password"))));
+    local_pick.insert("password".into(), json!(crate::drivers::own_password(&prof)));
     local_pick.insert("server_id".into(), sv["server_id"].clone());
     let before = clients(&prof);
     let p2 = prof.clone();
@@ -1830,7 +1830,10 @@ fn log_says_refused(log: &str) -> Option<String> {
     let l = log.lines().rev().find(|l| l.contains("Couldn't connect to server "))?;
     let why = l.rsplit_once("(reason: ")?.1.trim_end().trim_end_matches(')');
     let w = why.to_lowercase();
-    Some(if w.contains("car") {
+    Some(if w.contains("user not allowed") || w.contains("blacklist") {
+        // (drivers.rs: a join by address sends no Steam ID)
+        "this server does not let you in: you are banned there, or it only takes the drivers on its list. ACECM joins by address, which tells the server no Steam ID - try the server list in the game".into()
+    } else if w.contains("car") {
         "the server has another version of this car, or does not have it - both sides need the same file".into()
     } else if w.contains("track") || w.contains("content") {
         "the server has another version of its track or cars than you - both sides need the same files".into()
@@ -3291,6 +3294,9 @@ mod tests {
         assert!(log_says_refused(l).unwrap().contains("this car"));
         assert_eq!(log_says_refused("[t] Couldn't connect to server 1.2.3.4:9 (reason: Something new)").unwrap(), "the server refused: Something new");
         assert!(log_says_refused("Established connection to server 1.2.3.4:9700").is_none());
+        for r in ["User not allowed", "User is not whitelisted or is blacklisted."] {
+            assert!(log_says_refused(&format!("[t] Couldn't connect to server 1.2.3.4:9 (reason: {r})")).unwrap().contains("banned"));
+        }
     }
 
     #[test]

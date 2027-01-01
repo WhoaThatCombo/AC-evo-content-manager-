@@ -47,18 +47,23 @@ fn truthy(v: Option<&Value>) -> bool {
 }
 
 // -------------------------------------------------------- where they are --
-fn safe(id: &str) -> String {
+pub fn safe(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(80).collect()
 }
 
-/// Where ACECM lets its servers write. ⚠ The server opens the path in the PC's
-/// own code page, so a user name with other letters needs another place.
 fn root() -> PathBuf {
-    let d = paths::data().join("results");
+    server_folder("results")
+}
+
+/// A folder of ACECM that its servers read or write. ⚠ The server opens the path
+/// in the PC's own code page, so a user name with other letters needs another
+/// place.
+pub fn server_folder(name: &str) -> PathBuf {
+    let d = paths::data().join(name);
     if d.to_string_lossy().is_ascii() {
         return d;
     }
-    PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join(crate::edition::ROOT).join("results")
+    PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join(crate::edition::ROOT).join(name)
 }
 
 /// The results_path a server is started with ("" = none): the folder typed in

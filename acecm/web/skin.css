@@ -449,3 +449,11 @@ details > summary:hover{color:var(--fg)}
 .res-box .list{max-height:46vh}
 .res-part{max-height:30vh;white-space:pre}
 @media (max-width:900px){.res-list .opt{display:none}}
+/* ---- drivers, bans, allow list --------------------------------------- */
+.drv-id{white-space:nowrap;font-variant-numeric:tabular-nums}
+.drv-tbl td:first-child{white-space:normal;overflow-wrap:anywhere}
+.drv-tbl td{vertical-align:top}
+.res-box textarea{width:100%;resize:vertical}
+.drv-foot{margin-top:12px;align-items:center}
+.drv-code{display:block;padding:6px 8px;border-radius:5px;background:var(--well);user-select:all}
+@media (max-width:900px){.drv-tbl .opt{display:none}}
