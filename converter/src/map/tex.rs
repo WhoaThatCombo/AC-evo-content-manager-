@@ -26,6 +26,7 @@ pub fn make(name: &str) -> Option<Canvas> {
         "edge_frayed" => edge(false),
         "edge_swept" => edge(true),
         "concrete" => concrete(),
+        "front" => front(),
         "plaster" => plaster(),
         "brick" => brick(),
         "roof_tiles" => roof_tiles(),
@@ -49,10 +50,10 @@ pub fn make(name: &str) -> Option<Canvas> {
     })
 }
 
-pub const ALL: [&str; 33] = [
+pub const ALL: [&str; 34] = [
     "road_race", "edge_frayed", "edge_swept", "det_grass", "det_soil", "det_rock", "det_asphalt", "road_asphalt", "road_old_asphalt", "road_concrete", "road_loose", "road_cobbles", "kerb", "paint_line",
     "concrete", "plaster", "brick", "roof_tiles", "metal_sheet", "metal_plain", "wood", "tyres", "chain_link", "bark", "leaves_broad", "leaves_oak", "leaves_needle",
-    "leaves_bush", "stone", "facade", "water", "signs", "boards",
+    "leaves_bush", "stone", "facade", "front", "water", "signs", "boards",
 ];
 
 /// Mean brightness of the ground and road details: the material multiplies
@@ -875,6 +876,47 @@ fn facade() -> Canvas {
         (col, h, r, 1.0)
     });
     c
+}
+
+/// Fronts of city buildings, four cells of 2 x 2, 3 m wide and high each: a
+/// wide window, all glass, a glass door, a shop under its sign.
+fn front() -> Canvas {
+    let glass = |u: f32, v: f32, s: f32| -> C3 {
+        // what stands over the street in the pane, here and there a blind
+        let sky = mix(rgb(0x1d242b), rgb(0x66798a), smooth(0.1, 1.0, 1.0 - v) * 0.75);
+        mix(sky, rgb(0xa9a697), if v < 0.35 * (0.5 + 0.5 * (s * 12.9).sin()) { 0.45 } else { 0.0 } + 0.08 * (u * 17.0 + s).sin().abs())
+    };
+    let wall = |u: f32, v: f32| scale(rgb(0xc4beb0), 1.0 + 0.04 * tfbm(u, v, [30, 30], 4, 251));
+    Canvas::new(1024, 1024, [6.0, 6.0]).fill(|u, v| {
+        let (i, j) = ((u * 2.0).floor() as u32, (v * 2.0).floor() as u32);
+        let (x, y) = ((u * 2.0).fract() * 3.0, (v * 2.0).fract() * 3.0);
+        // a pane between its bars
+        let pane = |x0: f32, y0: f32, x1: f32, y1: f32, n: f32, bar: C3, s: f32| -> Option<(C3, f32, f32)> {
+            if x < x0 || x > x1 || y < y0 || y > y1 {
+                return None;
+            }
+            let f = (x - x0) / (x1 - x0) * n;
+            let e = (f.fract().min(1.0 - f.fract()) * (x1 - x0) / n).min((y - y0).min(y1 - y));
+            Some(if e < 0.035 { (bar, -0.02, 0.5) } else { (glass(f.fract(), (y - y0) / (y1 - y0), s + f.floor()), -0.05, 0.07) })
+        };
+        let (bright, dark) = (rgb(0xd9d8d2), rgb(0x3b3f43));
+        let hit = match j * 2 + i {
+            0 => pane(0.45, 0.6, 2.55, 2.15, 2.0, bright, 1.0),
+            // from floor to floor, a closed panel before the slab
+            1 => pane(0.0, 0.55, 3.0, 3.0, 2.0, dark, 4.0).or(Some((scale(wall(u, v), if y < 0.06 || y > 0.49 { 0.5 } else { 0.86 }), -0.01, 0.55))),
+            2 => pane(0.65, 0.75, 2.35, 3.0, 2.0, dark, 7.0),
+            _ => pane(0.12, 0.8, 2.88, 2.72, 2.0, dark, 9.0).or((y > 0.18 && y < 0.68).then_some((scale(wall(u, v), 0.42), 0.02, 0.5))),
+        };
+        let sill = i + j == 0 && x > 0.4 && x < 2.6 && y > 2.15 && y < 2.23;
+        match hit {
+            Some((c, h, r)) => (c, h, r, 1.0),
+            None if sill => (rgb(0x9c9a93), 0.025, 0.8, 1.0),
+            None => {
+                let rain = if j == 0 && y > 2.23 && x > 0.45 && x < 2.55 { 0.3 * smooth(0.1, 0.7, tfbm(u, v, [70, 3], 3, 253)) * (1.0 - (y - 2.23) / 0.77) } else { 0.0 };
+                (mix(wall(u, v), rgb(0x8a8475), rain), 0.0006 * tfbm(u, v, [80, 80], 2, 252), 0.9, 1.0)
+            }
+        }
+    })
 }
 
 #[cfg(test)]

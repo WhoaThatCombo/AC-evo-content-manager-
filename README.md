@@ -87,7 +87,7 @@ Its own tab under Play: free roam servers in a list of their own, your own free 
 
 ### Track editor
 
-Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change one of the game's own tracks or one you have installed, or pick a real place on a world map: its roads, houses, woods and hills are fetched (OpenStreetMap and public height maps) and laid out for you. Your own height map and OpenStreetMap file work too. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic. Over 350 things to put down, 256 of them the game's own models: tyre walls, start lights, pit gear, tents, vehicles, street lamps. Trees and bushes are the game's own too.
+Draw a map from nothing or from a template (circuit, mountain road, drift lot, city block, island), change one of the game's own tracks or one you have installed, or pick a real place on a world map: its roads, houses, woods, rivers, lakes and hills are fetched (OpenStreetMap and public height maps) and laid out for you. City buildings stand on the outlines of the real ones, as high as those. Your own height map and OpenStreetMap file work too. Roads with kerbs, banking, bridges and tunnels, ground, pits, grid, cameras, scenery, lights, people, animals, sounds and traffic. Over 370 things to put down, 256 of them the game's own models: tyre walls, start lights, pit gear, tents, vehicles, street lamps. Trees and bushes are the game's own too.
 
 - A map made from one of the game's tracks is a new track with its own name; the game's stays as it is. Its trees, barriers, stands and signs can be moved, copied and deleted, whole areas cleared, and roads laid over it. It is shared as a project, which holds only your changes.
 - **Test** drives the map at once in the editor, in any car you have (F6 changes it), **Build** makes the track and puts it in the game, also while the game is open.
@@ -149,6 +149,12 @@ ACECM keeps a file only if it carries a valid digital signature from its maker (
 Save profiles (name, track or custom track, slots, weather, time, allowed cars) and Start / Stop them.
 
 The dedicated server is a console-subsystem binary. ACECM starts it with a hidden console and keeps a log open so the process stays up and binds its ports. There is no extra CMD window by design.
+
+Race weekends run practice, qualifying, warm-up and race with the lengths you choose, and a race of 20 minutes or more can ask for a pit stop.
+
+- **Results**: the sessions of your server with laps, best laps, gaps and penalties, as `.csv` or `.json`. The game's server writes them only when it is listed as Ranked; one switch in the server's settings does that.
+- **Championships**: sessions become rounds, with your points, drop rounds and corrections, and standings of drivers, cars and teams to paste into Discord.
+- **Drivers**: who is or was on your servers. Ban them, or let in only the drivers on a list, for every server or one. A driver who joins by address tells the server no Steam ID, so a ban does not know them; a switch refuses such joins.
 
 New profiles start with **0 AI**. Stock servers do not run AI bots. Status is based on a live process, not a leftover PID in a file.
 

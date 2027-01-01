@@ -1825,6 +1825,8 @@ fn log_says_connected(log: &str) -> bool {
     log.lines().filter_map(|l| l.split_once("Established connection to server ")).any(|(_, to)| !to.starts_with(":0"))
 }
 
+const NOT_LET_IN: &str = "this server does not let you in: you are banned there, or it only takes the drivers on its list";
+
 /// Why the server turned us away, from the game's log.
 fn log_says_refused(log: &str) -> Option<String> {
     let l = log.lines().rev().find(|l| l.contains("Couldn't connect to server "))?;
@@ -1832,7 +1834,7 @@ fn log_says_refused(log: &str) -> Option<String> {
     let w = why.to_lowercase();
     Some(if w.contains("user not allowed") || w.contains("blacklist") {
         // (drivers.rs: a join by address sends no Steam ID)
-        "this server does not let you in: you are banned there, or it only takes the drivers on its list. ACECM joins by address, which tells the server no Steam ID - try the server list in the game".into()
+        format!("{NOT_LET_IN}. ACECM joins by address, which tells the server no Steam ID - try the server list in the game")
     } else if w.contains("car") {
         "the server has another version of this car, or does not have it - both sides need the same file".into()
     } else if w.contains("track") || w.contains("content") {
@@ -1871,18 +1873,20 @@ fn await_connected(picked: Value, joined: Option<&dyn Fn() -> bool>) -> Result<V
         if log_says_connected(&txt) || txt.contains("Game Started!") {
             return Ok(json!({"ok": true, "join": picked, "connected": true}));
         }
-        if direct {
-            if let Some(why) = log_says_refused(&txt) {
-                job_put("answered", json!(true));
+        if let Some(why) = log_says_refused(&txt) {
+            job_put("answered", json!(true));
+            if direct {
                 open_menu_if_waiting(&why);
-                return Ok(json!({"ok": false, "error": why}));
             }
-            // nothing new in the log: either nobody answers, or the answer waits in it
-            if txt == before {
-                gameui::flush_log();
-            }
-            before = txt;
+            // (from the game's own list the server was told who it is)
+            let why = if !direct && why.starts_with(NOT_LET_IN) { NOT_LET_IN.to_string() } else { why };
+            return Ok(json!({"ok": false, "error": why}));
         }
+        // nothing new in the log: either nobody answers, or the answer waits in it
+        if txt == before {
+            gameui::flush_log();
+        }
+        before = txt;
         sleep(0.8)?;
     }
     // ⚠ the game answers a direct join with OK before it has tried, and says

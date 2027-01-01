@@ -170,6 +170,10 @@ pub fn collect(p: &Project, shapes: &mut Shapes, store: &mut Store, g: &Ground, 
                 }
                 let k = o.f("scale").filter(|k| *k > 0.01 && *k < 100.0).unwrap_or(1.0);
                 t.scale = o.v3("scale").unwrap_or([k; 3]);
+                // (longer, higher or deeper than its shape: houses of a real place)
+                if let Some(w) = o.v3("stretch").filter(|w| w.iter().all(|x| *x > 0.05 && *x < 20.0)) {
+                    t.scale = [0, 1, 2].map(|i| t.scale[i] * w[i]);
+                }
                 t.solid = o.b("solid").unwrap_or(hits);
                 out.push(t);
             }

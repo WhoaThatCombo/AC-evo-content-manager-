@@ -78,9 +78,21 @@ pub fn make(p: &Project, path: Option<&Path>, roads: &Roads, g: &Ground) -> Spaw
     let mut s = Spawns { grid: spots(p, "grid_spot", g), pits: spots(p, "pit_spot", g), hotlap: spots(p, "hotlap_start", g), ..Default::default() };
     let free: Vec<Spot> = p.of_kind("freeroam_place").flat_map(|o| o.spots()).map(|(q, yaw)| spot(g, q, yaw)).collect();
     if let Some(path) = path {
+        // (streets to roam and no road named to race on: the longest of them
+        // may run through a tunnel, and a grid behind its end lie anywhere)
+        if s.grid.is_empty() && p.layout.racing_line.is_none() && !path.closed {
+            // (not one that looks back along that road: to the game its car
+            // starts the wrong way round)
+            s.grid = free.iter().filter(|q| {
+                let i = path.nearest(q.pos).0;
+                v::flat(path.pos[i], q.pos) > 60.0 || v::dot(path.fwd(i), q.fwd) > 0.8
+            }).copied().collect();
+        }
         if s.grid.is_empty() {
             let n = if path.closed { 24 } else { 12 };
             s.grid = grid(path, n, g, if path.closed { 0 } else { start_at(p, path) });
+            // (a car that starts on a slope across falls over)
+            s.grid.retain(|q| q.up[1] > 0.92);
             s.notes.push(format!("{} grid places laid out behind the start line", s.grid.len()));
         }
         if s.pits.is_empty() {
@@ -380,7 +392,12 @@ mod tests {
         let s = make(&p, Some(&path), &rs, &g);
         // starts on the free roam places, a finish and a start line
         assert_eq!((s.pits.len(), s.gates.len()), (2, 2));
-        assert!(!s.grid.is_empty());
+        // streets only: the grid is there too. With a road to race on it is
+        // laid on that one
+        assert_eq!(s.grid.len(), 2);
+        p.layout.racing_line = Some(p.roads[0].id.clone());
+        let on = make(&p, Some(&path), &rs, &g).grid;
+        assert!(on.len() > 2 && on.iter().all(|q| path.nearest(q.pos).1.abs() < 3.5));
         assert!((v::yaw_of(s.pits[0].fwd) - 90.0).abs() < 0.1 && (s.pits[0].pos[1] - CLEARANCE).abs() < 1e-3);
     }
 

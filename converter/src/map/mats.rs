@@ -17,7 +17,7 @@ pub enum Look {
 /// (material, picture, tint, roughness (0 = the picture's own), metal, look)
 pub type Def = (&'static str, &'static str, u32, f32, f32, Look);
 
-pub const DEFS: [Def; 67] = [
+pub const DEFS: [Def; 72] = [
     ("concrete", "concrete", 0xffffff, 0.0, 0.0, Look::Solid),
     ("concrete_dark", "concrete", 0xb0b0b0, 0.0, 0.0, Look::Solid),
     ("steel", "metal_plain", 0xf2f4f6, 0.0, 0.55, Look::Solid),
@@ -48,6 +48,11 @@ pub const DEFS: [Def; 67] = [
     ("facade_rose", "facade", 0xdca48e, 0.0, 0.0, Look::Solid),
     ("facade_grey", "facade", 0xc6ccd0, 0.0, 0.0, Look::Solid),
     ("facade_green", "facade", 0xc3ccae, 0.0, 0.0, Look::Solid),
+    ("front_white", "front", 0xffffff, 0.0, 0.0, Look::Solid),
+    ("front_sand", "front", 0xe9d9ba, 0.0, 0.0, Look::Solid),
+    ("front_brick", "front", 0xb98672, 0.0, 0.0, Look::Solid),
+    ("front_grey", "front", 0xb9bfc4, 0.0, 0.0, Look::Solid),
+    ("front_dark", "front", 0x8b9299, 0.0, 0.0, Look::Solid),
     ("roof_brown", "roof_tiles", 0xb49684, 0.0, 0.0, Look::Solid),
     ("sheet_green", "metal_sheet", 0x88ab9c, 0.0, 0.0, Look::Solid),
     ("tarp_white", "plaster", 0xffffff, 0.7, 0.0, Look::Cut),
@@ -107,6 +112,7 @@ fn picture_colour(p: &str) -> [u8; 3] {
         "metal_sheet" => [184, 186, 186],
         "plaster" => [192, 187, 175],
         "facade" => [150, 146, 136],
+        "front" => [128, 130, 129],
         "brick" => [136, 78, 58],
         "roof_tiles" => [140, 70, 50],
         "wood" => [118, 96, 72],

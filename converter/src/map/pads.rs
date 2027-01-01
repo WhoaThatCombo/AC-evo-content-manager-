@@ -171,7 +171,9 @@ pub fn find(p: &Project, land: &Land) -> Vec<Pad> {
             continue;
         }
         let k = o.f("scale").filter(|k| *k > 0.01 && *k < 100.0).unwrap_or(1.0);
+        let w = o.v3("stretch").filter(|w| w.iter().all(|x| *x > 0.05 && *x < 20.0)).unwrap_or([1.0; 3]);
         let s = o.v3("scale").unwrap_or([k; 3]);
+        let s = [0, 1, 2].map(|i| s[i] * w[i]);
         let f = v::heading(o.yaw);
         let mut pad = Pad { c: [o.pos[0], o.pos[2]], fwd: [f[0], f[2]], half: [(hi[0] - lo[0]) * 0.5 * s[0] + ROOM, (hi[2] - lo[2]) * 0.5 * s[2] + ROOM], y: 0.0, rise: 0.0, start: -1e6, kind: None };
         pad.c = pad.point((hi[0] + lo[0]) * 0.5 * s[0], (hi[2] + lo[2]) * 0.5 * s[2]);

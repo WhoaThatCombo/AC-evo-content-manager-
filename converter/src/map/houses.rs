@@ -5,7 +5,7 @@ use super::signs;
 use super::v::V3;
 
 /// (id, name, group), in the order the editor shows them.
-pub const LIST: [(&str, &str, &str); 25] = [
+pub const LIST: [(&str, &str, &str); 39] = [
     ("house_d", "Cottage", "Buildings"), ("house_e", "House with a wing", "Buildings"), ("house_f", "Town house", "Buildings"), ("house_g", "Chalet", "Buildings"),
     ("house_h", "House, green", "Buildings"), ("house_i", "Row of houses", "Buildings"), ("inn", "Inn", "Buildings"), ("bakery", "Shop with flats", "Buildings"),
     ("church", "Church", "Buildings"), ("lighthouse", "Lighthouse", "Buildings"), ("stable", "Stable", "Buildings"), ("garage_small", "Car garage", "Buildings"),
@@ -13,7 +13,59 @@ pub const LIST: [(&str, &str, &str); 25] = [
     ("reflector_post", "Reflector post", "Signs"), ("km_post", "Kilometre post", "Signs"), ("chevron_left", "Bend board, left", "Signs"), ("chevron_right", "Bend board, right", "Signs"),
     ("bus_stop", "Bus stop", "Small things"), ("bin", "Litter bin", "Small things"), ("well", "Village well", "Small things"), ("garden_bed", "Flower bed", "Small things"),
     ("log_pile", "Log pile", "Small things"), ("drain", "Road drain", "Small things"), ("letter_box", "Letter box", "Small things"),
+    ("city_a", "City house, 3 floors", "Buildings"), ("city_b", "City house, 4 floors", "Buildings"), ("city_c", "City house, 2 floors", "Buildings"), ("city_d", "Flats, 4 floors", "Buildings"),
+    ("city_e", "Offices, 5 floors", "Buildings"), ("city_f", "Flats, 4 floors, wide", "Buildings"), ("city_g", "Flats, 7 floors", "Buildings"), ("city_h", "Offices, 5 floors, wide", "Buildings"),
+    ("city_i", "Long block of flats", "Buildings"), ("city_j", "Offices, 8 floors", "Buildings"), ("city_k", "Department store", "Buildings"), ("city_l", "Office tower", "Buildings"),
+    ("city_m", "Skyscraper", "Buildings"), ("city_n", "Block of flats, 10 floors", "Buildings"),
 ];
+
+/// A building of a city, with a flat roof: (id, bays along the front, bays
+/// deep, floors, wall, all glass). A bay and a floor are 3 m.
+const CITY: [(&str, usize, usize, usize, &str, bool); 14] = [
+    ("city_a", 3, 4, 3, "front_sand", false), ("city_b", 3, 5, 4, "front_white", false), ("city_c", 3, 4, 2, "front_brick", false), ("city_d", 5, 4, 4, "front_brick", false),
+    ("city_e", 5, 4, 5, "front_grey", true), ("city_f", 8, 5, 4, "front_sand", false), ("city_g", 8, 5, 7, "front_white", false), ("city_h", 8, 5, 5, "front_grey", true),
+    ("city_i", 14, 6, 5, "front_brick", false), ("city_j", 14, 8, 8, "front_dark", true), ("city_k", 16, 12, 3, "front_white", true), ("city_l", 8, 8, 12, "front_grey", true),
+    ("city_m", 9, 9, 22, "front_dark", true), ("city_n", 6, 6, 10, "front_sand", false),
+];
+
+fn city(id: &str) -> Option<Asset> {
+    let (_, name, group) = LIST.iter().find(|x| x.0 == id)?;
+    let &(_, nx, nz, floors, wall, glass) = CITY.iter().find(|x| x.0 == id)?;
+    let (hw, hd, h) = (nx as f32 * 1.5, nz as f32 * 1.5, floors as f32 * 3.0);
+    let door = nx / 2;
+    let mut a = asset(id, name, group, levels(|s| {
+        // shops along the front and round its corners, the door among them
+        walls(s, wall, hw, hd, floors, &|f, k, side| match (f, side) {
+            (0, 0) => if k == door { 2 } else { 3 },
+            (0, 1) if k == 0 => 3,
+            (0, 3) if k + 1 == nz => 3,
+            _ => glass as usize,
+        });
+        // the roof in its parapet
+        s.face("concrete_dark", &[[-hw, h, hd], [hw, h, hd], [hw, h, -hd], [-hw, h, -hd]]);
+        for (lo, hi) in [([-hw - 0.08, h - 0.1, hd - 0.25], [hw + 0.08, h + 0.7, hd + 0.08]), ([-hw - 0.08, h - 0.1, -hd - 0.08], [hw + 0.08, h + 0.7, -hd + 0.25]),
+                         ([-hw - 0.08, h - 0.1, -hd + 0.25], [-hw + 0.25, h + 0.7, hd - 0.25]), ([hw - 0.25, h - 0.1, -hd + 0.25], [hw + 0.08, h + 0.7, hd - 0.25])] {
+            s.block("concrete", lo, hi);
+        }
+        // the stairs' way out, and machines
+        let (x, z) = (hw * 0.35, -hd * 0.3);
+        s.stand("concrete", [x - 1.6, h, z - 1.3], [x + 1.6, h + 2.5, z + 1.3]);
+        if s.d < 2 {
+            for k in 0..(nx / 3).min(4) {
+                let x = -hw + 2.0 + 2.6 * k as f32;
+                if x + 1.0 < hw * 0.35 - 1.8 {
+                    s.stand("steel", [x - 0.8, h, hd * 0.2 - 0.5], [x + 0.8, h + 1.1, hd * 0.2 + 0.5]);
+                }
+            }
+            // a roof over the door
+            let x = -hw + 3.0 * (door as f32 + 0.5);
+            s.block("concrete", [x - 1.4, 2.75, hd], [x + 1.4, 2.9, hd + 1.1]);
+        }
+    }));
+    a.solid = vec![([-hw, -0.5, -hd], [hw, h + 0.7, hd])];
+    a.until = 0.0;
+    Some(a)
+}
 
 /// A gable roof with its ridge along x: made along z and turned.
 fn across(s: &mut S, roof: &'static str, hw: f32, hd: f32, h: f32, ridge: f32, over: f32, at: V3) {
@@ -86,6 +138,9 @@ fn boxes(s: &mut S, hw: f32, z: f32, y: f32, skip: Option<usize>) {
 }
 
 pub fn make(id: &str) -> Option<Asset> {
+    if let Some(a) = city(id) {
+        return Some(a);
+    }
     let &(_, name, group) = LIST.iter().find(|x| x.0 == id)?;
     let mk = |l| asset(id, name, group, l);
     let building = |l, solid: Vec<(V3, V3)>| { let mut a = asset(id, name, group, l); a.solid = solid; a.until = 0.0; a };

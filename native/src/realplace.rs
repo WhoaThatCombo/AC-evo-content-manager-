@@ -271,7 +271,8 @@ fn streets(w: &Want) -> Result<Vec<u8>, String> {
     let dn = dl / w.lat.to_radians().cos();
     let b = format!("({:.6},{:.6},{:.6},{:.6})", w.lat - dl, w.lon - dn, w.lat + dl, w.lon + dn);
     let mut q = format!("[out:xml][timeout:80];(way[\"highway\"]{b};way[\"natural\"]{b};way[\"landuse\"]{b};way[\"leisure\"]{b};");
-    q += &format!("relation[\"type\"=\"multipolygon\"][\"landuse\"]{b};relation[\"type\"=\"multipolygon\"][\"natural\"]{b};");
+    q += &format!("relation[\"type\"=\"multipolygon\"][\"landuse\"]{b};relation[\"type\"=\"multipolygon\"][\"natural\"]{b};relation[\"type\"=\"multipolygon\"][\"leisure\"]{b};");
+    q += &format!("way[\"amenity\"=\"parking\"]{b};way[\"place\"=\"square\"]{b};");
     q += &format!("way[\"waterway\"~\"^(river|stream|canal|riverbank)$\"]{b};relation[\"type\"=\"multipolygon\"][\"waterway\"=\"riverbank\"]{b};");
     if w.houses {
         q += &format!("way[\"building\"]{b};");

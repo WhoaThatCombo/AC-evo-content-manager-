@@ -103,7 +103,7 @@ mod tests {
         let q = |y: f64| Value::from(((y * 8.0).round() / 8.0 + by as f64) as f64);
         fn walk(v: &mut Value, key: &str, q: &dyn Fn(f64) -> Value) {
             match v {
-                Value::Array(a) if a.len() >= 3 && a.iter().all(|x| x.is_number()) && key != "scale" && key != "color" => a[1] = q(a[1].as_f64().unwrap()),
+                Value::Array(a) if a.len() >= 3 && a.iter().all(|x| x.is_number()) && key != "scale" && key != "stretch" && key != "color" => a[1] = q(a[1].as_f64().unwrap()),
                 Value::Array(a) => a.iter_mut().for_each(|x| walk(x, key, q)),
                 Value::Object(o) => o.iter_mut().for_each(|(k, x)| if k == "sea_level" { *x = q(x.as_f64().unwrap()) } else { let k = k.clone(); walk(x, &k, q) }),
                 _ => {}

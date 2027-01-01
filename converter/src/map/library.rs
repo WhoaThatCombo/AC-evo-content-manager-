@@ -1355,7 +1355,7 @@ mod tests {
                 }
             }
             let (lo, hi) = bounds(&a);
-            assert!(hi[1] > 0.01 && lo[1] > -FOOT - 0.1 && hi[1] < 45.0, "{id} {lo:?} {hi:?}");
+            assert!(hi[1] > 0.01 && lo[1] > -FOOT - 0.1 && hi[1] < 70.0, "{id} {lo:?} {hi:?}");
         }
     }
 
