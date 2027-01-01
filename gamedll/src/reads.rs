@@ -83,6 +83,11 @@ fn started_into(args: impl Iterator<Item = String>) -> Option<String> {
     (!name.is_empty()).then(|| format!("\\{name}.seasondefinition"))
 }
 
+/// What ACECM gives to the running game anew when a track is added to it
+/// (native/live/live.rs, TABLES). One of these held from the start would be the
+/// table without the new track, and the track would be missing from the lists.
+const RENEWED: [&str; 3] = ["system\\tracks.table", "system\\track_containers.table", "system\\freeroam_spawns.table"];
+
 /// Of a package, and small: the sound banks are not. Or the start's session.
 fn worth(path: &[u16]) -> bool {
     static SESSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -91,7 +96,7 @@ fn worth(path: &[u16]) -> bool {
     if session.as_ref().is_some_and(|s| p.ends_with(s)) {
         return true;
     }
-    !p.contains(':') && !p.starts_with('\\') && !p.ends_with(".bank") && (!p.contains("tracks\\") || p.contains("tracks\\common_assets\\"))
+    !RENEWED.contains(&p.as_str()) && !p.contains(':') && !p.starts_with('\\') && !p.ends_with(".bank") && (!p.contains("tracks\\") || p.contains("tracks\\common_assets\\"))
 }
 
 extern "C" {
@@ -191,6 +196,18 @@ mod tests {
         let w = |p: &str| worth(&p.encode_utf16().collect::<Vec<_>>());
         assert!(w("system\\SavedDrivers\\default.driverfinalstate") && w("uiresources/localization/en.loc") && w("content\\tracks\\common_assets\\x"));
         assert!(!w("C:\\Users\\me\\Saved Games\\ACE\\video.videosettings") && !w("\\\\pc\\x") && !w("content/sfx/gui.bank") && !w("content\\tracks\\imola\\x"));
+    }
+
+    #[test]
+    fn not_what_a_new_track_changes() {
+        for p in ["system\\tracks.table", "system/track_containers.table", "System\\freeroam_spawns.table"] {
+            assert!(!worth(&p.encode_utf16().collect::<Vec<_>>()), "{p}");
+        }
+        // the names as the code in the game has them
+        let live = include_str!("../../native/live/live.rs");
+        assert_eq!(live.matches(".table\\0").count(), RENEWED.len());
+        assert!(RENEWED.iter().all(|t| live.contains(&t.replace('\\', "\\\\"))));
+        assert!(worth(&"system\\weather_presets.table".encode_utf16().collect::<Vec<_>>()));
     }
 
     #[test]
