@@ -1,4 +1,4 @@
-//! Zip and tar (plain or gzip) behind one face - what install.py did with
+//! Zip, 7z and tar (plain or gzip) behind one face - what install.py did with
 //! zipfile and `tarfile.open(path, "r:*")`.
 
 use std::fs::File;
@@ -14,6 +14,43 @@ pub struct Entry {
 
 fn is_zip(path: &Path) -> bool {
     path.to_string_lossy().to_lowercase().ends_with(".zip")
+}
+
+/// The archive kinds that hold a car's or a track's files by name, as people
+/// share them. ⚠ Not .rar: every free unpacker for it is under a licence that
+/// does not go with ours.
+pub fn is_zip_or_7z(path: &str) -> bool {
+    let low = path.to_lowercase();
+    low.ends_with(".zip") || low.ends_with(".7z")
+}
+
+fn is_7z(path: &Path) -> bool {
+    path.to_string_lossy().to_lowercase().ends_with(".7z")
+}
+
+/// ⚠ 7z packs many files as one stream: one pass over it in order is as fast
+/// as a zip, a jump to one file unpacks everything before it.
+fn open_7z(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>, String> {
+    let f = File::open(path).map_err(|e| e.to_string())?;
+    sevenz_rust2::ArchiveReader::new_with_memory_limit(f, sevenz_rust2::Password::empty(), MEMORY_7Z_KB).map_err(words_7z)
+}
+
+/// The window an archive may ask for (7-Zip's "ultra" takes 64 MB). ⚠ The
+/// file says how much it wants: without a limit a small one takes 4 GB.
+const MEMORY_7Z_KB: usize = 1 << 20;
+
+fn words_7z(e: sevenz_rust2::Error) -> String {
+    use sevenz_rust2::Error as E;
+    match e {
+        E::PasswordRequired | E::MaybeBadPassword(_) => "it has a password - unpack it first".into(),
+        // (this build reads no AES, the one thing a password uses)
+        E::UnsupportedCompressionMethod(m) if m.contains("AES") => "it has a password - unpack it first".into(),
+        E::UnsupportedCompressionMethod(m) => format!("packed in a way that can't be read here ({m}) - unpack it first"),
+        E::MaxMemLimited { .. } => "it needs more than 1 GB of memory to unpack - unpack it yourself first".into(),
+        E::BadSignature(_) => "not a .7z file, or only part of one".into(),
+        E::ExternalUnsupported | E::UnsupportedVersion { .. } => "not a .7z this version can read".into(),
+        e => e.to_string(),
+    }
 }
 
 fn tar_reader(path: &Path) -> std::io::Result<Box<dyn Read>> {
@@ -50,6 +87,11 @@ pub fn entries(path: &Path) -> Result<Vec<Entry>, String> {
             out.push(Entry { name: f.name().to_string(), size: f.size(), packed: Some(f.compressed_size()) });
         }
         return Ok(out);
+    }
+    if is_7z(path) {
+        let r = open_7z(path)?;
+        return Ok(r.archive().files.iter().filter(|f| !f.is_directory() && !f.is_anti_item())
+            .map(|f| Entry { name: f.name().to_string(), size: f.size(), packed: None }).collect());
     }
     let mut t = tar::Archive::new(tar_reader(path).map_err(|e| e.to_string())?);
     let mut out = Vec::new();
@@ -110,6 +152,29 @@ pub fn each_file(path: &Path, mut f: impl FnMut(&str, u64, &mut dyn Read) -> Res
             }
         }
         return Ok(());
+    }
+    if is_7z(path) {
+        use sevenz_rust2::EntryDecision::{Continue, Stop};
+        // what `f` said, past the library's own error type
+        let mut told = None;
+        // ⚠ not for_each_entries: false there ends one block, not the loop
+        let r = open_7z(path)?.for_each_entries_with_decision(|e, r| {
+            if e.is_directory() || e.is_anti_item() {
+                return Ok(Continue);
+            }
+            Ok(match f(e.name(), e.size(), &mut Capped { inner: r, left: e.size() }) {
+                Ok(true) => Continue,
+                Ok(false) => Stop,
+                Err(e) => {
+                    told = Some(e);
+                    Stop
+                }
+            })
+        });
+        return match told {
+            Some(e) => Err(e),
+            None => r.map_err(words_7z),
+        };
     }
     let mut t = tar::Archive::new(tar_reader(path).map_err(|e| e.to_string())?);
     for e in t.entries().map_err(|e| e.to_string())? {
@@ -172,5 +237,49 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(read_member(&p, "a/b.txt").map(|v| v.len()), Some(100_000));
         let _ = std::fs::remove_file(p);
+    }
+
+    /// Three files in two blocks (one solid of two), an empty one and a folder.
+    const SEVEN: &[u8] = include_bytes!("../tests/three.7z");
+
+    #[test]
+    fn a_7z_is_read_like_a_zip() {
+        let d = std::env::temp_dir().join(format!("acecm_7z_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("Three.7Z");
+        std::fs::write(&p, SEVEN).unwrap();
+        let mut names = names(&p);
+        names.sort();
+        assert_eq!(names, ["empty.txt", "my car/a.txt", "my car/b.txt", "other.bin"]);
+        let all = || {
+            let mut got = Vec::new();
+            // (nothing is read of a.txt: b.txt must be whole all the same)
+            each_file(&p, |n, size, r| {
+                let mut v = Vec::new();
+                if n != "my car/a.txt" {
+                    r.read_to_end(&mut v).map_err(|e| e.to_string())?;
+                    assert_eq!(v.len() as u64, size, "{n}");
+                }
+                got.push((n.to_string(), v));
+                Ok(true)
+            }).unwrap();
+            got
+        };
+        let got = all();
+        assert_eq!(got.len(), 4);
+        assert_eq!(got.iter().find(|g| g.0 == "my car/b.txt").unwrap().1, b"second\n".repeat(500));
+        assert_eq!(read_member(&p, "other.bin").map(|v| v.len()), Some(70_000));
+        // false and an error both end it, over the blocks too
+        for stop in [Ok(false), Err("no".to_string())] {
+            let mut n = 0;
+            let r = each_file(&p, |_, _, _| { n += 1; stop.clone() });
+            assert_eq!((n, r.is_err()), (1, stop.is_err()));
+        }
+        // half of it, and something else under that name: words, no panic
+        for bad in [&SEVEN[..SEVEN.len() / 2], &b"PK\x03\x04 not this"[..], &[][..]] {
+            std::fs::write(&p, bad).unwrap();
+            assert!(entries(&p).is_err() && each_file(&p, |_, _, _| Ok(true)).is_err());
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -171,10 +171,11 @@ async function convertPage() {
   // the first list of a big library checks every model file: not in 12 s on a slow disk
   const wait = el('div', 'tiny dim', uiText('Looking through your Assetto Corsa folder. The very first time this can take a minute.'));
   const say = setTimeout(() => root.append(wait), 500);
-  const [info, raw] = await Promise.all([api('convert'), apiLong(T ? 'convert/tracks' : 'convert/cars')]);
+  // (both apiLong: an answer given up on read as "nothing was found")
+  const [info, raw] = await Promise.all([apiLong('convert'), apiLong(T ? 'convert/tracks' : 'convert/cars')]);
   clearTimeout(say);
   wait.remove();
-  const cars = { ok: raw.ok, error: raw.error, cars: T ? (raw.tracks || []) : (raw.cars || []) };
+  const cars = { ok: raw.ok, error: raw.error, lost: raw.lost, cars: T ? (raw.tracks || []) : (raw.cars || []) };
   const noun = T ? 'track' : 'car';
   const st = info.settings || {}, have = info.present || {};
   const missing = Object.entries({ ac1_root: uiText('Assetto Corsa (the first game)'), aceconv: uiText('the converter'),
@@ -219,6 +220,9 @@ async function convertPage() {
     mend.append(b);
   };
   if (T) paintMend();
+  // ---- what an older ACECM converted (painted with the grid)
+  const oldBox = el('div');
+  root.append(oldBox);
 
   // ---- 1. pick a car
   const modes = el('div', 'seg');
@@ -240,14 +244,16 @@ async function convertPage() {
   const chip = (k, label) => { const b = el('button', 'cv-chip' + (cvShow === k ? ' on' : ''), label);
     b.onclick = () => { cvShow = k; chips.querySelectorAll('.cv-chip').forEach(x => x.classList.remove('on')); b.classList.add('on'); paint(); }; return b; };
   chips.append(chip('all', uiText('All')), chip('new', uiText('Not converted')), chip('done', uiText('Converted')));
+  const oldChip = chip('old', uiText('Older version'));
+  chips.append(oldChip);
   const addAll = el('button', 'sm', uiText('Queue all shown'));
   addAll.title = T ? uiText('Convert every track in the list below, one after another') : uiText('Convert every car in the list below, one after another');
   const count = el('span', 'tiny dim grow');
   count.style.textAlign = 'right';
   count.style.whiteSpace = 'nowrap';
   const addDir = el('button', 'sm', uiText('Add folder…'));
-  addDir.title = T ? uiText('Convert tracks that are not installed in Assetto Corsa: pick a folder of downloaded mods. You can also drop a mod .zip anywhere on this page.')
-    : uiText('Convert cars that are not installed in Assetto Corsa: pick a folder of downloaded mods. You can also drop a mod .zip anywhere on this page.');
+  addDir.title = T ? uiText('Convert tracks that are not installed in Assetto Corsa: pick a folder of downloaded mods. You can also drop a mod .zip or .7z anywhere on this page.')
+    : uiText('Convert cars that are not installed in Assetto Corsa: pick a folder of downloaded mods. You can also drop a mod .zip or .7z anywhere on this page.');
   addDir.onclick = () => cvAddFolder(st);
   bar.append(filt, chips, addDir, addAll, count);
   const grid = el('div', 'cv-grid' + (T ? ' tracks' : ''));
@@ -414,6 +420,7 @@ async function convertPage() {
     }
     qlist.scrollTop = top;
     grid.querySelectorAll('.cv-card').forEach(x => { const b = x.querySelector('.cv-add'); if (b) mark(b, { folder: x.dataset.folder }); });
+    paintOld();
   }
   function mark(b, c) {
     const on = inQueue(c);
@@ -536,6 +543,7 @@ async function convertPage() {
     const l = c.last;
     if (!l) return '';
     if (!l.ok) return '<span class="cv-tag bad">' + uiText('Failed {0}', esc(cvAgo(l.at))) + '</span>';
+    if (l.older) return '<span class="cv-tag">' + uiText('Older version') + '</span>';
     return '<span class="cv-tag ok">' + ((l.installed || []).length ? uiText('In the game') : uiText('Converted')) + '</span>';
   }
   function line2(c) {
@@ -545,14 +553,67 @@ async function convertPage() {
     }
     return [c.year, c.power, c.class].filter(Boolean).map(esc).join(' · ') || esc(c.folder);
   }
+  /* Made by an older ACECM, and converting again makes it better. One this
+     version already failed on keeps its tag but is not offered again. */
+  const isOld = c => !!(c.last && c.last.older);
+  const oldItem = c => T
+    ? { track: c.folder, name: c.name, id: c.id, install: true, source: c.last.source || '',
+        layouts: (c.last.layouts || []).length < (c.layouts || []).length ? c.last.layouts || [] : [] }
+    : { car: c.folder, name: c.name, id: c.id, install_client: c.last.installed.some(i => i.to === 'game'), install_server: c.last.installed.some(i => i.to === 'server'),
+        upscale: c.last.upscale === undefined ? cbU.querySelector('input').checked : c.last.upscale };
+  const howLong = l => {
+    const secs = l.reduce((n, c) => n + est(c.folder), 0);
+    return secs < 5400 ? uiText('{0} minutes', Math.max(2, Math.round(secs / 60))) : uiText('{0} hours', (secs / 3600).toFixed(1));
+  };
+  function paintOld() {
+    oldBox.innerHTML = '';
+    oldChip.hidden = !all.some(isOld);
+    // the last of them is up to date: back to all cars
+    if (oldChip.hidden && cvShow === 'old') { cvShow = 'all'; oldChip.classList.remove('on'); chips.firstChild.classList.add('on'); }
+    const l = all.filter(c => isOld(c) && !c.protected && !c.last.older.tried && !inQueue(c));
+    const lost = cars.lost || [];
+    if (!l.length) return;
+    const b = el('div', 'cv-banner info');
+    // (the oldest one misses them all, in their order)
+    const what = l.map(c => c.last.older.what).sort((x, y) => y.length - x.length)[0];
+    b.innerHTML = '<b>' + (T ? (l.length === 1 ? uiText('One track was converted by an older version.') : uiText('{0} tracks were converted by an older version.', l.length))
+      : (l.length === 1 ? uiText('One car was converted by an older version.') : uiText('{0} cars were converted by an older version.', l.length))) + '</b> '
+      + uiText('Converting again brings:') + '<ul style="margin:6px 0 8px 18px;padding:0">' + what.map(w => '<li>' + esc(uiText(w)) + '</li>').join('') + '</ul>';
+    const go = el('button', 'sm primary', l.length === 1 ? uiText('Update it') : uiText('Update all {0}', l.length));
+    go.onclick = () => updateOld(l);
+    const see = el('button', 'sm', uiText('Show them'));
+    see.onclick = () => { filt.value = ''; oldChip.click(); };
+    const r = el('div', 'row wrap');
+    r.append(go, see);
+    b.append(r);
+    if (lost.length) {
+      const e = el('div', 'tiny dim', uiText('Older too, but the Assetto Corsa original is gone: {0}', esc(lost.slice(0, 6).join(', ') + (lost.length > 6 ? '…' : ''))));
+      e.style.marginTop = '8px';
+      b.append(e);
+    }
+    oldBox.append(b);
+  }
+  async function updateOld(l) {
+    // ⚠ the game keeps the packages it has open: an hour of converting would
+    // end in "could not replace"
+    const now = await apiLong('convert');
+    if (now.game_running && !(T && now.game_takes)) { toast(uiText('Close the game first: it keeps these files open.'), true); return; }
+    const say = T ? uiText('Convert these {0} tracks again, one after another?\n\nThat can take about {1}. You can stop at any time.', l.length, howLong(l))
+      : uiText('Convert these {0} cars again, one after another?\n\nThat can take about {1}. You can stop at any time.', l.length, howLong(l));
+    if (!await ask((l.length > 1 ? say + '\n\n' : '') + uiText('They keep their place on your servers. Friends who drive with you need the new version too.'), uiText('Update'))) return;
+    await enqueue(l.map(oldItem));
+    paintOld();
+  }
   let shownNow = [];
   function paint() {
+    paintOld();
     const q = filt.value.trim().toLowerCase();
     cvFilter = filt.value;
     grid.innerHTML = '';
     const shown = shownNow = all.filter(c => {
       if (cvShow === 'new' && c.last && c.last.ok) return false;
       if (cvShow === 'done' && !(c.last && c.last.ok)) return false;
+      if (cvShow === 'old' && !isOld(c)) return false;
       return !q || [c.folder, c.name, c.brand, c.year, c.class].join(' ').toLowerCase().includes(q);
     });
     count.textContent = cars.ok ? (shown.length === all.length ? (T ? uiText('{0} tracks', all.length) : uiText('{0} cars', all.length)) : (T ? uiText('{0} of {1} tracks', shown.length, all.length) : uiText('{0} of {1} cars', shown.length, all.length))) : (cars.error || '');
@@ -776,8 +837,7 @@ async function convertPage() {
   addAll.onclick = async () => {
     const l = shownNow.filter(c => !c.protected && !inQueue(c));
     if (!l.length) { toast(uiText('Nothing here to queue'), true); return; }
-    const secs = l.reduce((n, c) => n + est(c.folder), 0);
-    const time = secs < 5400 ? uiText('{0} minutes', Math.max(2, Math.round(secs / 60))) : uiText('{0} hours', (secs / 3600).toFixed(1));
+    const time = howLong(l);
     if (l.length > 1 && !await ask(T ? uiText('Convert these {0} tracks one after another?\n\nThat can take about {1}. You can stop at any time.', l.length, time)
       : uiText('Convert these {0} cars one after another?\n\nThat can take about {1}. You can stop at any time.', l.length, time), uiText('Queue {0}', l.length))) return;
     enqueue(l.map(asItem));
@@ -887,6 +947,7 @@ async function convertPage() {
     const was = all.find(x => x.folder === cvPick);
     all.length = 0;
     all.push(...(T ? c2.tracks : c2.cars));
+    cars.lost = c2.lost;
     const top = grid.scrollTop;
     paint();
     grid.scrollTop = top;

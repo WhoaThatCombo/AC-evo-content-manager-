@@ -59,6 +59,7 @@ fn fake(a: &[String]) -> i32 {
             std::fs::write(out.join("ui").join("track_decl.json"), b"{}").unwrap();
         }
         "car-id" | "track-id" => a[2..].iter().for_each(|f| println!("{f}\t{}", if a[1] == "car-id" { ID } else { "test_trk" })),
+        "revisions" => println!("cars\t1\t1000\tfirst\ncars\t2\t2000\tsecond\ntracks\t1\t2000\tflat grass"),
         "reset-car-settings" => println!("removed {} in {}", a[2], a[4]),
         _ => return 1,
     }
@@ -95,7 +96,7 @@ fn listed(folder: &str) -> bool {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    if a.get(1).is_some_and(|c| ["car", "track", "check-car", "check-track", "car-id", "track-id", "reset-car-settings", "legacy-id", "car-lock"].contains(&c.as_str())) {
+    if a.get(1).is_some_and(|c| ["car", "track", "check-car", "check-track", "car-id", "track-id", "revisions", "reset-car-settings", "legacy-id", "car-lock"].contains(&c.as_str())) {
         std::process::exit(fake(&a));
     }
     // started by the last check below: convert, and be killed meanwhile
@@ -149,6 +150,30 @@ fn main() {
     }
     assert_eq!(last(car)["installed"].as_array().unwrap().len(), 1);
 
+    // which version made what is in the game: the number, or before it was
+    // kept the date
+    let entry = |key: &str, f: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let p = data.join("convert_history.json");
+        let mut h: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        f(h[key].as_object_mut().unwrap());
+        std::fs::write(&p, h.to_string()).unwrap();
+    };
+    let older = || last(car)["older"].clone();
+    assert_eq!((&last(car)["rev"], older()), (&json!(2), Value::Null));
+    for (at, want) in [(500, json!(["first", "second"])), (1500, json!(["second"])), (2000, Value::Null)] {
+        entry(car, &|e| { e.remove("rev"); e.insert("at".into(), json!(at)); });
+        assert_eq!(older()["what"], want, "{at}");
+    }
+    // trying again and failing: still the old one, and said to have been tried
+    entry(car, &|e| { e.insert("at".into(), json!(1500)); });
+    assert_eq!(older()["tried"], false);
+    go("full", json!({}));
+    wait();
+    assert_eq!(older(), json!({"what": ["second"], "tried": true}), "{}", last(car));
+    go("", json!({}));
+    wait();
+    assert_eq!(older(), Value::Null);
+
     // a failure says the converter's reason, leaves no half package, and the
     // installed car stays "in the game"
     go("full", json!({}));
@@ -173,6 +198,8 @@ fn main() {
     let s = wait();
     assert_eq!(s["result"]["installed"], json!([]), "{s}");
     assert!(client.join("old_one.kspkg").is_file());
+    // (it stayed as it was, so its number stays too)
+    assert_eq!(last(car)["rev"], 2);
     assert!(std::fs::read_dir(&client).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
     std::fs::remove_dir(&kspkg).unwrap();
     // and goes once the new one is in, kept in _replaced
@@ -214,6 +241,17 @@ fn main() {
     let t = converttrack::tracks();
     assert_eq!((&t["tracks"][0]["last"]["built"], &t["tracks"][0]["last"]["installed"]), (&json!(true), &json!([])), "{t}");
 
+    // an installed one of before: its layouts are known from its own record
+    let there = PathBuf::from(acecm::trackimport::tracks_dir()).join("test_trk").join("ui");
+    assert!(there.starts_with(&root), "{there:?}");
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(there.join("track_decl.json"), json!({"layouts": [{"ac1_layout": "gp"}, {"ac1_layout": ""}]}).to_string()).unwrap();
+    let of = || converttrack::tracks()["tracks"][0]["last"].clone();
+    assert_eq!(of()["older"], Value::Null);
+    entry("track:trk", &|e| { e.remove("rev"); e.insert("at".into(), json!(1999)); });
+    assert_eq!((of()["older"]["what"].clone(), of()["layouts"].clone()), (json!(["flat grass"]), json!(["gp"])));
+    std::fs::remove_dir_all(there.parent().unwrap()).unwrap();
+
     // settings: quotes from "Copy as path" go, a relative folder is refused
     let q = convert::save_settings(&json!({"out_dir": format!("\"{}\"", out.display())}));
     assert_eq!(q["settings"]["out_dir"].as_str(), out.to_str(), "{q}");
@@ -233,9 +271,13 @@ fn main() {
     std::fs::create_dir_all(&stage).unwrap();
     zip(&stage, "v1.2 one.zip", "car_one");
     zip(&stage, "v1.2 two.zip", car);
+    // (packed by 7-Zip: car_seven/data.acd + m.kn5)
+    std::fs::write(stage.join("v1.2 three.7z"), include_bytes!("car.7z")).unwrap();
+    std::fs::write(stage.join("four.rar"), b"Rar!").unwrap();
     let r = convert::import_dropped("0123456789ab");
-    assert_eq!(r["cars"].as_array().unwrap().len(), 2, "{r}");
-    assert!(listed("car_one"));
+    assert_eq!(r["cars"].as_array().unwrap().len(), 3, "{r}");
+    assert!(listed("car_one") && listed("car_seven"));
+    assert!(r["error"].as_str().unwrap().contains(".rar can't be opened"), "{r}");
     // the installed copy wins the list, and the answer says so
     assert!(r["error"].as_str().unwrap().contains("that copy is the one converted"), "{r}");
     std::fs::create_dir_all(&stage).unwrap();
@@ -269,6 +311,14 @@ fn main() {
     let r = converttrack::start(&json!({"track": "trk", "id": "test_trk", "install": false}));
     assert_eq!(r["ok"], true, "its own track: {r}");
     wait();
+
+    // an original that is gone is named, not offered
+    entry("second", &|e| { e.insert("rev".into(), json!(1)); });
+    assert_eq!(last("second")["older"]["what"], json!(["second"]));
+    std::fs::rename(&car2, root.join("away")).unwrap();
+    assert_eq!(convert::cars()["lost"], json!(["second"]));
+    std::fs::rename(root.join("away"), &car2).unwrap();
+    assert_eq!(convert::cars()["lost"], json!([]));
 
     // the queue: one after another, a failure does not hold the rest
     let queue = || convert::status()["queue"].as_array().unwrap().clone();
@@ -350,11 +400,11 @@ fn main() {
     let bytes = |k: &str| convertclean::leftovers()["groups"].as_array().unwrap().iter().find(|g| g["key"] == k).unwrap()["count"].as_u64().unwrap();
     std::fs::write(out.join("ks_not_from_acecm.kspkg"), b"x").unwrap();
     std::fs::create_dir_all(out.join("_replaced").join("my notes")).unwrap();
-    assert_eq!((bytes("packages"), bytes("replaced"), bytes("uninstalled"), bytes("sources")), (1, 1, 1, 2));
+    assert_eq!((bytes("packages"), bytes("replaced"), bytes("uninstalled"), bytes("sources")), (1, 1, 1, 3));
     assert_eq!(convertclean::cleanup(&json!({"what": []}))["ok"], false);
     let r = convertclean::cleanup(&json!({"what": ["packages", "replaced"]}));
     assert!(r["ok"] == true && r["freed"].as_u64().unwrap() > 0, "{r}");
-    assert_eq!((bytes("packages"), bytes("replaced"), bytes("uninstalled"), bytes("sources")), (0, 0, 1, 2));
+    assert_eq!((bytes("packages"), bytes("replaced"), bytes("uninstalled"), bytes("sources")), (0, 0, 1, 3));
     assert!(kspkg.is_file() && out.join("ks_not_from_acecm.kspkg").is_file() && out.join("_replaced").join("my notes").is_dir());
     convertclean::cleanup(&json!({"what": ["uninstalled", "sources"]}));
     assert_eq!((bytes("uninstalled"), bytes("sources")), (0, 0));

@@ -16,7 +16,9 @@ if [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ]; then
 fi
 rev="$(git -C "$src" rev-parse --short=12 HEAD)"
 tmp="$(mktemp -d)"
-git -C "$src" archive --format=tar HEAD | tar -x -C "$tmp"
+# -m: dated now. With the commit's date cargo takes a file for unchanged when
+# the last build came after the commit, and packs the old converter.
+git -C "$src" archive --format=tar HEAD | tar -x -m -C "$tmp"
 # the copied tree must pass this repository's word check before it lands
 if ! sh "$here/.githooks/check-tree.sh" "$tmp"; then
     rm -rf "$tmp"

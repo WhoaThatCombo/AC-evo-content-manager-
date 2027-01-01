@@ -57,7 +57,7 @@ async function modStrip(p) {
   c.innerHTML = `<h2>${uiText('Car mods · {0}', names.length)}</h2>`;
   const add = el('div', 'row wrap');
   const path = el('input');
-  path.placeholder = uiText('Folder or .zip holding <mod>.kspkg + <mod>.json…');
+  path.placeholder = uiText('Folder, .zip or .7z holding <mod>.kspkg + <mod>.json…');
   path.style.minWidth = '340px';
   const go = el('button', 'sm primary', uiText('Install'));
   go.onclick = async () => {

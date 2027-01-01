@@ -72,6 +72,8 @@ const USAGE: &str = "aceconv <command> ...
   traffic-check --stock [content.kspkg]     our traffic rules against the game's own map
   car-id <ac1 folder>... / track-id <ac1 folder>...
   brands <ac1 cars dir> [content.kspkg]     the stock brands, and the brand each AC1 car gets
+  revisions                                 what each version of the conversion improved: kind, number,
+                                            unix time, words
   legacy-id <mods dir> <cars|tracks> <ac1 folder>   earlier conversions of the same source
 
 Environment: ACECONV_GAME_CONTENT (content.kspkg), ACECONV_THREADS (default 2),
@@ -652,6 +654,13 @@ fn run() -> Result<()> {
             for f in &a[2..] {
                 let name = Path::new(f).file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone());
                 println!("{name}\t{}", aceconv::ids::id_for(kind, &name, &taken));
+            }
+        }
+        "revisions" => {
+            for (kind, l) in [("cars", aceconv::revs::CARS), ("tracks", aceconv::revs::TRACKS)] {
+                for r in l {
+                    println!("{kind}\t{}\t{}\t{}", r.n, r.at, r.what);
+                }
             }
         }
         "brands" => {

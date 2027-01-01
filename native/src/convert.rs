@@ -458,17 +458,101 @@ pub(crate) fn edit_history(f: impl FnOnce(&mut Map<String, Value>)) {
     save_history(&h);
 }
 
-/// Remember how a conversion went. ⚠ After a failure, an earlier conversion
-/// still in the game keeps its id: the page's Remove button goes by it.
-pub(crate) fn record(kind: &str, key: String, mut entry: Value) {
+/// Remember how a conversion went. `placed`: it went where it was asked to
+/// go, so what the game has is this one. ⚠ After a failure, an earlier
+/// conversion still in the game keeps its id: the page's Remove button goes
+/// by it.
+pub(crate) fn record(kind: &str, key: String, mut entry: Value, placed: bool) {
+    let newest = newest_rev(kind);
     edit_history(|h| {
         if entry["ok"] != true && entry["built"] != true {
             if let Some(old) = history_id(h, &key, kind).filter(|i| !in_game(kind, i).is_empty()) {
                 entry["id"] = json!(old);
             }
         }
+        if placed {
+            entry["rev"] = json!(newest);
+        } else if let Some(was) = h.get(&key).filter(|w| w["id"] == entry["id"]) {
+            // the game still has the one before
+            entry["rev"] = json!(rev_of(&revisions(), kind, was));
+            entry["tried"] = json!(newest);
+            if entry["built"] == true {
+                entry["built_rev"] = json!(newest);
+            }
+        }
         h.insert(key, entry);
     });
+}
+
+/// A track built earlier went into the game now.
+pub(crate) fn built_placed(id: &str) {
+    edit_history(|h| for (_, e) in h.iter_mut().filter(|(k, e)| k.starts_with("track:") && e["id"] == id) {
+        if let Some(r) = e.as_object_mut().and_then(|o| o.remove("built_rev")) {
+            e["rev"] = r;
+        }
+    });
+}
+
+// -------------------------------------------------- older conversions --
+
+/// What a version of the converter did better (`aceconv revisions`).
+#[derive(Clone)]
+pub(crate) struct Revision {
+    kind: String,
+    n: u64,
+    at: u64,
+    what: String,
+}
+
+/// Asked once per run; nothing while the converter is missing.
+fn revisions() -> Vec<Revision> {
+    static ALL: Mutex<Option<Vec<Revision>>> = Mutex::new(None);
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    if all.is_none() {
+        *all = query(&["revisions".into()]).ok().map(|l| l.iter().filter_map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            Some(Revision { kind: p.first()?.to_string(), n: p.get(1)?.parse().ok()?, at: p.get(2)?.parse().ok()?, what: p.get(3)?.to_string() })
+        }).collect());
+    }
+    all.clone().unwrap_or_default()
+}
+
+fn newest_rev(kind: &str) -> u64 {
+    revisions().iter().filter(|r| r.kind == kind).map(|r| r.n).max().unwrap_or(0)
+}
+
+/// The revision behind a history entry. Before ACECM kept the number it goes
+/// by the date: what had been published when it was converted.
+fn rev_of(revs: &[Revision], kind: &str, e: &Value) -> u64 {
+    e["rev"].as_u64().unwrap_or_else(|| {
+        let at = e["at"].as_u64().unwrap_or(0);
+        revs.iter().filter(|r| r.kind == kind && r.at <= at).map(|r| r.n).max().unwrap_or(0)
+    })
+}
+
+/// What converting again brings a history entry: null when the game has the
+/// newest (or none of it), else {what: [..], tried: this version failed on it}.
+fn older(kind: &str, e: &Value) -> Value {
+    if e["installed"].as_array().is_none_or(|a| a.is_empty()) {
+        return Value::Null;
+    }
+    let revs = revisions();
+    let have = rev_of(&revs, kind, e);
+    let news: Vec<&str> = revs.iter().filter(|r| r.kind == kind && r.n > have).map(|r| r.what.as_str()).collect();
+    if news.is_empty() {
+        return Value::Null;
+    }
+    json!({"what": news, "tried": e["tried"].as_u64() == Some(newest_rev(kind)) && e["ok"] != true})
+}
+
+/// Older conversions in the game whose Assetto Corsa original is in none of
+/// the folders (any more): nothing to convert again from.
+pub(crate) fn older_lost(h: &Map<String, Value>, kind: &str, have: &std::collections::HashSet<String>) -> Vec<String> {
+    h.keys().filter(|k| k.starts_with("track:") == (kind == "tracks"))
+        .map(|k| (k, k.trim_start_matches("track:")))
+        .filter(|(_, f)| !have.contains(*f))
+        .filter(|(k, _)| !last_of(h, k, kind)["older"].is_null())
+        .map(|(_, f)| f.to_string()).collect()
 }
 
 /// Where a converted id is installed now, from the folders themselves (the
@@ -489,6 +573,7 @@ pub(crate) fn in_game(kind: &str, id: &str) -> Vec<Value> {
 pub(crate) fn last_of(h: &Map<String, Value>, key: &str, kind: &str) -> Value {
     let Some(mut e) = h.get(key).cloned().filter(|e| e.is_object()) else { return Value::Null };
     e["installed"] = json!(in_game(kind, e["id"].as_str().unwrap_or("")));
+    e["older"] = older(kind, &e);
     e
 }
 
@@ -1138,17 +1223,17 @@ pub fn import_dropped(did: &str) -> Value {
     for f in &files {
         let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let low = name.to_lowercase();
-        if !(low.ends_with(".zip") || low.ends_with(".tar") || low.ends_with(".tar.gz") || low.ends_with(".tgz")) {
-            errors.push(if low.ends_with(".7z") || low.ends_with(".rar") {
-                format!("{name}: .7z and .rar can't be opened here - unpack it, then use Add folder")
+        if !(crate::archive::is_zip_or_7z(&low) || low.ends_with(".tar") || low.ends_with(".tar.gz") || low.ends_with(".tgz")) {
+            errors.push(if low.ends_with(".rar") {
+                format!("{name}: a .rar can't be opened here - unpack it, then use Add folder")
             } else {
-                format!("{name}: not a .zip")
+                format!("{name}: not a .zip or .7z")
             });
             continue;
         }
         // ⚠ the whole name less its extension: cut at the first dot, "v1.2
         // BMW.zip" and "v1.2 Audi.zip" both became "v1" and replaced each other
-        let cut = [".tar.gz", ".tgz", ".tar", ".zip"].iter().find(|x| low.ends_with(*x)).map_or(0, |x| x.len());
+        let cut = [".tar.gz", ".tgz", ".tar", ".zip", ".7z"].iter().find(|x| low.ends_with(*x)).map_or(0, |x| x.len());
         let stem: String = name.get(..name.len() - cut).unwrap_or(&name).chars()
             .map(|c| if c.is_ascii_alphanumeric() || "-_ ()".contains(c) { c } else { '_' }).collect();
         let stem = if stem.trim().is_empty() { "mod".to_string() } else { stem.trim().to_string() };
@@ -1306,7 +1391,8 @@ pub fn cars() -> Value {
     }).collect();
     let key = |v: &Value| format!("{} {}", v["brand"].as_str().unwrap_or(""), v["name"].as_str().or(v["folder"].as_str()).unwrap_or("")).to_lowercase();
     list.sort_by_key(key);
-    json!({"ok": true, "root": root.to_string_lossy(), "cars": list})
+    let lost = older_lost(&hist, "cars", &folders.into_iter().collect());
+    json!({"ok": true, "root": root.to_string_lossy(), "cars": list, "lost": lost})
 }
 
 /// GET /api/convert/status
@@ -1453,11 +1539,13 @@ pub fn start(body: &Value) -> Value {
         }
         res.insert("code".into(), json!(code));
         res.insert("secs".into(), json!((secs * 10.0).round() / 10.0));
+        let mut there = false;
         if ok {
             res.insert("kspkg".into(), json!(pkg.to_string_lossy()));
             res.insert("size".into(), json!(std::fs::metadata(&pkg).map(|m| m.len()).unwrap_or(0)));
             let mut placed = Vec::new();
             let mut warn = Vec::new();
+            let mut left = 0;
             let mut retired = Vec::new();
             let stamp = now();
             let targets: Vec<(&str, String)> = [(client, "game", mods::client_mods_dir()), (server, "server", mods::mods_dir())]
@@ -1470,6 +1558,7 @@ pub fn start(body: &Value) -> Value {
                     Err(e) => {
                         // the earlier conversion stays while the new one is not there
                         warn.push(format!("{what}: {e}"));
+                        left += 1;
                         continue;
                     }
                 }
@@ -1483,6 +1572,7 @@ pub fn start(body: &Value) -> Value {
             }
             let gone: Vec<String> = if retired.is_empty() { vec![] } else { replace.iter().filter(|o| in_game("cars", o).is_empty()).cloned().collect() };
             crate::install::mods_changed(&gone, &[]);
+            there = left == 0 && !placed.is_empty();
             if placed.iter().any(|p| p["to"] == "game") {
                 crate::liveadd::offer(vec![id.clone()]);
                 // stale saved cameras / mirrors would override the new car's
@@ -1513,8 +1603,8 @@ pub fn start(body: &Value) -> Value {
         // ⚠ the history before the state: the page re-reads the list the
         // moment it sees the job end
         if !cancelled {
-            record("cars", car, json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "secs": (secs * 10.0).round() / 10.0,
-                "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}));
+            record("cars", car, json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "secs": (secs * 10.0).round() / 10.0, "upscale": upscale,
+                "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}), there);
         }
         let mut j = JOB.lock().unwrap();
         j.state = if ok { "done" } else if cancelled { "cancelled" } else { "error" };

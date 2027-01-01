@@ -42,6 +42,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 texture2ddecoder = "0.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = { version = "0.4", default-features = false }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

@@ -549,7 +549,7 @@ function bindDropAnywhere() {
     depth++;
     const say = veil.querySelector('div');
     if (say) say.textContent = _page === 'convert'
-      ? uiText('Drop an Assetto Corsa mod .zip to convert it')
+      ? uiText('Drop an Assetto Corsa mod .zip or .7z to convert it')
       : uiText('Drop a car mod or track pack to install');
     veil.classList.add('on');
   });
@@ -731,7 +731,7 @@ async function libraryCard(p) {
   const inp = el('input');
   inp.type = 'file';
   inp.multiple = true;
-  inp.accept = '.acemod,.acemap,.zip,.tar,.kspkg,.json,.tgz';
+  inp.accept = '.acemod,.acemap,.zip,.7z,.tar,.kspkg,.json,.tgz';
   inp.style.display = 'none';
   pick.onclick = () => inp.click();
   inp.onchange = async () => {
@@ -974,7 +974,7 @@ async function contentPage() {
       '<code>.acemod</code>', '<code>.kspkg</code> + <code>.json</code>', '<code>.tar</code>') + '</div>';
   const rowi = el('div', 'row');
   const inp = el('input');
-  inp.placeholder = uiText('C:\\path\\to\\mod.acemod   or   mod.zip   or   track.tar   or   folder');
+  inp.placeholder = uiText('C:\\path\\to\\mod.acemod   or   mod.zip   or   mod.7z   or   track.tar   or   folder');
   inp.dataset.keep = '1';   // survives the page rebuilding under you
   const goPath = el('button', 'primary', uiText('Install'));
   rowi.append(inp, goPath);

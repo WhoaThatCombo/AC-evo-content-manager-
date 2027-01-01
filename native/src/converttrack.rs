@@ -94,6 +94,10 @@ pub fn tracks() -> Value {
             // the converted folder is there, passed its check, and can be
             // installed without converting again
             let good = last.get("built").or(last.get("ok")) == Some(&json!(true));
+            // converting it again keeps to the layouts it has
+            if !last["older"].is_null() {
+                last["layouts"] = json!(layouts_in(last["id"].as_str().unwrap_or("-")));
+            }
             last["built"] = json!(good && work.join(last["id"].as_str().unwrap_or("-")).join("ui").join("track_decl.json").is_file());
         }
         t.insert("last".into(), last);
@@ -110,7 +114,15 @@ pub fn tracks() -> Value {
     let key = |v: &Value| v["name"].as_str().or(v["folder"].as_str()).unwrap_or("").to_lowercase();
     out.sort_by_key(key);
     crate::convert::locks_flush();
-    json!({"ok": true, "root": root.to_string_lossy(), "tracks": out})
+    let lost = crate::convert::older_lost(&hist, "tracks", &folders.into_iter().collect());
+    json!({"ok": true, "root": root.to_string_lossy(), "tracks": out, "lost": lost})
+}
+
+/// The AC1 layouts an installed conversion was made from (its own record).
+fn layouts_in(id: &str) -> Vec<String> {
+    let Some(d) = converted_here(id) else { return vec![] };
+    let decl: Value = std::fs::read(d.join("ui").join("track_decl.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    decl["layouts"].as_array().into_iter().flatten().filter_map(|l| l["ac1_layout"].as_str()).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
 /// ui/<layout>/{preview,outline}.png (any layout when none is named), then
@@ -680,7 +692,10 @@ pub fn install_api(body: &Value) -> Value {
         return json!({"ok": false, "error": "a conversion is running"});
     }
     match install_built(&built, &id, &replace) {
-        Ok((d, rep)) => json!({"ok": true, "installed": d, "replaced": rep}),
+        Ok((d, rep)) => {
+            crate::convert::built_placed(&id);
+            json!({"ok": true, "installed": d, "replaced": rep})
+        }
         Err(e) => json!({"ok": false, "error": e}),
     }
 }
@@ -731,6 +746,8 @@ pub fn start(body: &Value) -> Value {
         return json!({"ok": false, "error": "Close the game first: installing a track changes content.kspkg, which the game keeps open."});
     }
     let st = settings();
+    // (only a copy the user pointed at; else it is looked up again)
+    let source = body["source"].as_str().unwrap_or("").trim().to_string();
     let ac1 = match source_dir(body, &track) {
         Ok(d) => d,
         Err(e) => return json!({"ok": false, "error": e}),
@@ -812,6 +829,7 @@ pub fn start(body: &Value) -> Value {
             res.entry("error").or_insert_with(|| json!(if cancelled { "cancelled".to_string() } else { why_failed(code, &JOB.lock().unwrap().lines) }));
         }
         res.insert("ok".into(), json!(ok));
+        let placed = ok && !installed.is_empty();
         res.insert("installed".into(), json!(installed));
         res.insert("replaced".into(), json!(replaced));
         let result = Value::Object(res);
@@ -819,8 +837,8 @@ pub fn start(body: &Value) -> Value {
         // ⚠ the history before the state: the page re-reads the list the
         // moment it sees the job end
         if !cancelled {
-            record("tracks", format!("track:{track}"), json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "built": good, "secs": (secs * 10.0).round() / 10.0,
-                "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}));
+            record("tracks", format!("track:{track}"), json!({"id": id, "scheme": 2, "at": now(), "ok": ok, "built": good, "secs": (secs * 10.0).round() / 10.0, "source": source,
+                "check": result.get("check").map(|c| json!({"errors": c["errors"], "warnings": c["warnings"]}))}), placed);
         }
         let mut j = JOB.lock().unwrap();
         j.state = if ok { "done" } else if cancelled { "cancelled" } else { "error" };

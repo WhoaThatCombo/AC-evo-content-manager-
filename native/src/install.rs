@@ -241,7 +241,7 @@ pub fn sync(direction: &str, force: bool, names: Option<Vec<String>>) -> Value {
            "problems_after": again.get("problems"), "lobby": lobby_info})
 }
 
-/// Look at a folder or .zip and report the mods it could install.
+/// Look at a folder, a .zip or a .7z and report the mods it could install.
 pub fn scan_source(path: &str) -> Value {
     let p = Path::new(path);
     if path.is_empty() || !p.exists() {
@@ -255,7 +255,7 @@ pub fn scan_source(path: &str) -> Value {
         };
     }
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    if p.is_file() && path.to_lowercase().ends_with(".zip") {
+    if p.is_file() && archive::is_zip_or_7z(path) {
         match archive::entries(p) {
             Ok(es) => for e in es {
                 let (base, ext) = splitext(&basename(&e.name));
@@ -265,7 +265,7 @@ pub fn scan_source(path: &str) -> Value {
                     found.entry(base).or_default().insert(ext);
                 }
             },
-            Err(e) => return json!({"ok": false, "error": format!("bad zip: {e}")}),
+            Err(e) => return json!({"ok": false, "error": format!("cannot read the archive: {e}")}),
         }
     } else if p.is_dir() {
         for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
@@ -277,7 +277,7 @@ pub fn scan_source(path: &str) -> Value {
             }
         }
     } else {
-        return json!({"ok": false, "error": "expected a folder, a .zip or an .acemod"});
+        return json!({"ok": false, "error": "expected a folder, a .zip, a .7z or an .acemod"});
     }
     let mods: Vec<Value> = found.iter().map(|(b, e)| json!({"name": b, "kspkg": e.contains(".kspkg"), "json": e.contains(".json"),
         "complete": e.contains(".kspkg") && e.contains(".json")})).collect();
@@ -352,7 +352,7 @@ fn car_incoming_sizes(path: &str, wanted: &[Value]) -> BTreeMap<String, BTreeMap
     let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
     let names: HashSet<String> = wanted.iter().map(|m| sv(m, "name")).collect();
     let p = Path::new(path);
-    if p.is_file() && path.to_lowercase().ends_with(".zip") {
+    if p.is_file() && archive::is_zip_or_7z(path) {
         for e in archive::entries(p).unwrap_or_default() {
             let (base, ext) = splitext(&basename(&e.name));
             let ext = ext.to_lowercase();
@@ -414,7 +414,7 @@ fn car_conflict(incoming: &BTreeMap<String, BTreeMap<String, u64>>) -> Option<Va
         "label": label, "names": names, "conflicts": conflicts}))
 }
 
-/// Copy mod pairs from a folder or .zip onto the server AND the client.
+/// Copy mod pairs from a folder, a .zip or a .7z onto the server AND the client.
 pub fn install(path: &str, only: Option<Vec<String>>, overwrite: bool) -> Value {
     if path.to_lowercase().ends_with(".acemod") {
         return install_acemod(Path::new(path), overwrite);
@@ -519,9 +519,9 @@ pub fn safe_base(name: &str) -> String {
 pub fn safe_folder(name: &str) -> String {
     let mut name = safe_base(name);
     let low = name.to_lowercase();
-    if name.is_empty() || [".tar", ".zip", ".kspkg", ".json", ".tgz", ".gz"].iter().any(|s| low.ends_with(s)) {
+    if name.is_empty() || [".tar", ".zip", ".7z", ".kspkg", ".json", ".tgz", ".gz"].iter().any(|s| low.ends_with(s)) {
         let (stem, ext) = splitext(&name);
-        if [".tar", ".zip", ".tgz", ".gz"].contains(&ext.to_lowercase().as_str()) {
+        if [".tar", ".zip", ".7z", ".tgz", ".gz"].contains(&ext.to_lowercase().as_str()) {
             name = stem;
             if name.to_lowercase().ends_with(".tar") {
                 name.truncate(name.len() - 4);
@@ -764,6 +764,12 @@ pub fn archive_budget(path: &Path, dest: &Path) -> Option<Value> {
         }
     }
     let total: u64 = es.iter().map(|e| e.size).sum();
+    // (a .7z does not say what each file takes)
+    let packed = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+    if total > BOMB_MIN_BYTES && total / BOMB_RATIO > packed {
+        return Some(json!({"ok": false, "error": format!("refusing {fname}: it claims {:.1} GB from {:.1} MB - that is a decompression bomb, not game content",
+            total as f64 / 1e9, packed as f64 / 1e6)}));
+    }
     if let Some(free) = free_bytes(&existing_dir(dest)) {
         if total as i128 > free as i128 - FREE_MARGIN as i128 {
             return Some(json!({"ok": false, "error": format!("{fname} unpacks to {:.1} GB but only {:.1} GB is free there - make room first",
@@ -1103,7 +1109,7 @@ pub fn ingest(path: &str, overwrite: bool) -> Value {
     if low.ends_with(".tar") || low.ends_with(".tar.gz") || low.ends_with(".tgz") {
         return install_track_pack(p, None, overwrite);
     }
-    if low.ends_with(".zip") {
+    if archive::is_zip_or_7z(&low) {
         let meta = archive_meta(p);
         let scan = scan_source(path);
         if scan.get("ok") == Some(&json!(true)) && truthy(scan.get("complete")) {
@@ -1122,7 +1128,7 @@ pub fn ingest(path: &str, overwrite: bool) -> Value {
         }
         return json!({"ok": false, "error": "drop the matching .kspkg and .json together (or a zip of both)"});
     }
-    json!({"ok": false, "error": "drop an .acemod, a car zip (.kspkg + .json) or a track pack (.tar)"})
+    json!({"ok": false, "error": "drop an .acemod, a car .zip or .7z (.kspkg + .json) or a track pack (.tar)"})
 }
 
 // --------------------------------------------------------------- .acemod --

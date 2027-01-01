@@ -61,6 +61,8 @@ Notable ones:
 | ed25519-dalek, curve25519-dalek | BSD-3-Clause | update signatures |
 | image, png, texture2ddecoder | MIT / Apache-2.0 | pictures |
 | zip, tar, flate2 | MIT / Apache-2.0 | archives |
+| sevenz-rust2, lzma-rust2 | Apache-2.0 | .7z archives |
+| ppmd-rust, bzip2, libbz2-rs-sys | CC0-1.0 / MIT-0, MIT / Apache-2.0, bzip2-1.0.6 | .7z archives |
 | iced-x86 | MIT | game binary inspection |
 | intel_tex_2 (ISPC Texture Compressor), meshopt | MIT / Apache-2.0 | converter: textures, meshes |
 | liblzma (xz), zstd (libzstd) | MIT / Apache-2.0, BSD-3-Clause | converter: share packages |
