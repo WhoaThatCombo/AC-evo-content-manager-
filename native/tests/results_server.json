@@ -1,0 +1,434 @@
+{
+ "car_standings": [
+  {
+   "car_id": {
+    "a": "5000",
+    "b": "2797435749927855576"
+   },
+   "total_km": 0.0,
+   "total_fuel_liters": 0.0,
+   "energy_source_consumed": 0.0,
+   "energy_source_type": "FuelLiter",
+   "starting_position": 0,
+   "tyre_tread_consumed": {}
+  },
+  {
+   "car_id": {
+    "a": "5001",
+    "b": "613493506904739668"
+   },
+   "starting_position": 1,
+   "total_km": 0.0,
+   "total_fuel_liters": 0.0,
+   "energy_source_consumed": 0.0,
+   "energy_source_type": "FuelLiter",
+   "tyre_tread_consumed": {}
+  },
+  {
+   "car_id": {
+    "a": "5002",
+    "b": "9131367282397311488"
+   },
+   "starting_position": 2,
+   "total_km": 0.0,
+   "total_fuel_liters": 0.0,
+   "energy_source_consumed": 0.0,
+   "energy_source_type": "FuelLiter",
+   "tyre_tread_consumed": {}
+  },
+  {
+   "car_id": {
+    "a": "5003",
+    "b": "3322672846649678959"
+   },
+   "starting_position": 3,
+   "total_km": 0.0,
+   "total_fuel_liters": 0.0,
+   "energy_source_consumed": 0.0,
+   "energy_source_type": "FuelLiter",
+   "tyre_tread_consumed": {}
+  }
+ ],
+ "time_standings": [
+  394639,
+  395640,
+  304001,
+  212560
+ ],
+ "drivers": [
+  {
+   "first_name": "Anna",
+   "last_name": "Berg",
+   "player_id": "76561190000001000",
+   "nation": "GER",
+   "guid": {
+    "a": "1000",
+    "b": "77"
+   },
+   "nickname": "",
+   "year_of_birth": 0
+  },
+  {
+   "first_name": "Ben",
+   "last_name": "Okafor",
+   "player_id": "76561190000001001",
+   "nation": "GER",
+   "guid": {
+    "a": "1001",
+    "b": "77"
+   },
+   "nickname": "",
+   "year_of_birth": 0
+  },
+  {
+   "first_name": "=cmd|calc",
+   "player_id": "76561190000001002",
+   "nation": "GER",
+   "guid": {
+    "a": "1002",
+    "b": "77"
+   },
+   "last_name": "",
+   "nickname": "",
+   "year_of_birth": 0
+  },
+  {
+   "first_name": "<b>Zoe</b>",
+   "last_name": "ONeil",
+   "player_id": "76561190000001003",
+   "nation": "GER",
+   "guid": {
+    "a": "1003",
+    "b": "77"
+   },
+   "nickname": "",
+   "year_of_birth": 0
+  }
+ ],
+ "driver_standings": [
+  {
+   "a": "1000",
+   "b": "77"
+  },
+  {
+   "a": "1001",
+   "b": "77"
+  },
+  {
+   "a": "1002",
+   "b": "77"
+  },
+  {
+   "a": "1003",
+   "b": "77"
+  }
+ ],
+ "laps": [
+  {
+   "car_key": {
+    "a": "5000",
+    "b": "2797435749927855576"
+   },
+   "driver_key": {
+    "a": "1000",
+    "b": "77"
+   },
+   "time": 90422,
+   "split": [
+    30140,
+    30140,
+    30142
+   ],
+   "flags": 1
+  },
+  {
+   "car_key": {
+    "a": "5000",
+    "b": "2797435749927855576"
+   },
+   "driver_key": {
+    "a": "1000",
+    "b": "77"
+   },
+   "time": 91622,
+   "split": [
+    30540,
+    30540,
+    30542
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5000",
+    "b": "2797435749927855576"
+   },
+   "driver_key": {
+    "a": "1000",
+    "b": "77"
+   },
+   "time": 91961,
+   "split": [
+    30653,
+    30653,
+    30655
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5000",
+    "b": "2797435749927855576"
+   },
+   "driver_key": {
+    "a": "1000",
+    "b": "77"
+   },
+   "time": 90634,
+   "split": [
+    30211,
+    30211,
+    30212
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5001",
+    "b": "613493506904739668"
+   },
+   "driver_key": {
+    "a": "1001",
+    "b": "77"
+   },
+   "time": 90201,
+   "split": [
+    30067,
+    30067,
+    30067
+   ],
+   "flags": 1
+  },
+  {
+   "car_key": {
+    "a": "5001",
+    "b": "613493506904739668"
+   },
+   "driver_key": {
+    "a": "1001",
+    "b": "77"
+   },
+   "time": 91764,
+   "split": [
+    30588,
+    30588,
+    30588
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5001",
+    "b": "613493506904739668"
+   },
+   "driver_key": {
+    "a": "1001",
+    "b": "77"
+   },
+   "time": 92370,
+   "split": [
+    30790,
+    30790,
+    30790
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5001",
+    "b": "613493506904739668"
+   },
+   "driver_key": {
+    "a": "1001",
+    "b": "77"
+   },
+   "time": 91305,
+   "split": [
+    30435,
+    30435,
+    30435
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5002",
+    "b": "9131367282397311488"
+   },
+   "driver_key": {
+    "a": "1002",
+    "b": "77"
+   },
+   "time": 90481,
+   "split": [
+    30160,
+    30160,
+    30161
+   ],
+   "flags": 1
+  },
+  {
+   "car_key": {
+    "a": "5002",
+    "b": "9131367282397311488"
+   },
+   "driver_key": {
+    "a": "1002",
+    "b": "77"
+   },
+   "time": 91149,
+   "split": [
+    30383,
+    30383,
+    30383
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5002",
+    "b": "9131367282397311488"
+   },
+   "driver_key": {
+    "a": "1002",
+    "b": "77"
+   },
+   "time": 92371,
+   "split": [
+    30790,
+    30790,
+    30791
+   ],
+   "flags": 2
+  },
+  {
+   "car_key": {
+    "a": "5003",
+    "b": "3322672846649678959"
+   },
+   "driver_key": {
+    "a": "1003",
+    "b": "77"
+   },
+   "time": 91493,
+   "split": [
+    30497,
+    30497,
+    30499
+   ],
+   "flags": 1
+  },
+  {
+   "car_key": {
+    "a": "5003",
+    "b": "3322672846649678959"
+   },
+   "driver_key": {
+    "a": "1003",
+    "b": "77"
+   },
+   "time": 91067,
+   "split": [
+    30355,
+    30355,
+    30357
+   ],
+   "flags": 2
+  }
+ ],
+ "server_name": "Test league",
+ "server_id": "srv-1",
+ "server_ip": "203.0.113.7",
+ "season_guid": "SEASON",
+ "session_name": "Race",
+ "session_type": "Race",
+ "track_name": "Laguna Seca",
+ "track_layout_name": "GP Race",
+ "cars": [
+  {
+   "car_id": {
+    "a": "5000",
+    "b": "2797435749927855576"
+   },
+   "model_displayname": "Ferrari 296 GT3",
+   "race_number": 10,
+   "model_mechanical_preset": "",
+   "performance_indicator": 0.0
+  },
+  {
+   "car_id": {
+    "a": "5001",
+    "b": "613493506904739668"
+   },
+   "model_displayname": "BMW M4 GT3 Evo",
+   "race_number": 11,
+   "model_mechanical_preset": "",
+   "performance_indicator": 0.0
+  },
+  {
+   "car_id": {
+    "a": "5002",
+    "b": "9131367282397311488"
+   },
+   "model_displayname": "BMW M4 GT3 Evo",
+   "race_number": 12,
+   "model_mechanical_preset": "",
+   "performance_indicator": 0.0
+  },
+  {
+   "car_id": {
+    "a": "5003",
+    "b": "3322672846649678959"
+   },
+   "model_displayname": "Porsche 911 GT3 R",
+   "race_number": 13,
+   "model_mechanical_preset": "",
+   "performance_indicator": 0.0
+  }
+ ],
+ "penalty_collection": {
+  "session_penalties": [
+   {
+    "pending_penalties": [
+     {
+      "penalty_data": {
+       "type": "PenaltyType_Time_Penalty_Seconds",
+       "penalty_time_ms": 5000,
+       "laps_for_clearing": 0
+      },
+      "investigation": "InvestigationType_Racecar_Cut",
+      "given_lap_count": 0,
+      "given_session_time_ms": "0",
+      "cleared_session_time_ms": "0"
+     }
+    ],
+    "car_id": {
+     "a": "5001",
+     "b": "613493506904739668"
+    },
+    "cleared_penalties": []
+   }
+  ]
+ },
+ "championship_id": {
+  "a": "7",
+  "b": "8"
+ },
+ "is_completed": true,
+ "event_index": 0,
+ "session_index": 0,
+ "is_static": false,
+ "car_points": [],
+ "driver_points": [],
+ "collisions": []
+}

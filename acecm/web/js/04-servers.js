@@ -582,6 +582,7 @@ function editor(prof, trk, opts, extra) {
     if (f && e.target.value === 'FREEROAM') f.open = true;
   });
   mk(g, 'session_type', uiText('Listing type'), 'select', opts.session_type);
+  g.lastChild.querySelector('select').className = 'session-type';
   mk(g, 'practice_duration', uiText('Session duration (min)'), 'number');
   mk(g, 'max_players', uiText('Player slots'), 'number');
   mk(g, 'cycle', uiText('Cycle sessions'), 'bool');
@@ -697,9 +698,36 @@ function editor(prof, trk, opts, extra) {
   mk(g, 'tod_day', uiText('Day'), 'number');
   mk(g, 'tod_second', uiText('Second'), 'number');
 
+  /* Results. ⚠ EVO writes them only for a Ranked listing, and with a folder AND
+     an address the message it sends is empty (results.rs). */
+  g = section(uiText('Results'), uiText('a file at the end of every session, shown on the Results page'));
+  {
+    mk(g, 'write_results', uiText('Save results'), 'bool');
+    const on = g.lastChild.querySelector('input'), type = c.querySelector('select.session-type');
+    const note = el('div', 'tiny warn-text');
+    const fix = el('button', 'sm', uiText('List it as Ranked'));
+    const paint = () => {
+      const want = on.checked || !!String(prof.results_path || '').trim(), post = !!String(prof.results_post_url || '').trim();
+      const text = !want ? '' : prof.session_type !== 'RANKED' ? uiText('EVO writes results only for servers listed as Ranked.')
+        : post && prof.results_path ? uiText('With a folder and a web address, EVO sends an empty message to the address. Use one of them.')
+        : post ? uiText('These results go to the web address, so the Results page cannot show them.') : '';
+      note.textContent = text + ' ';
+      if (want && prof.session_type !== 'RANKED') note.append(fix);
+      note.style.display = text ? '' : 'none';
+    };
+    fix.onclick = () => { prof.session_type = type.value = 'RANKED'; paint(); };
+    type.addEventListener('change', paint);
+    g.append(note);
+    mk(g, 'results_path', uiText('Results path'), 'text');
+    g.lastChild.querySelector('input').placeholder = uiText('empty: a folder of ACECM');
+    mk(g, 'results_post_url', uiText('Results POST URL'), 'text');
+    g.addEventListener('input', paint);
+    g.addEventListener('change', paint);
+    paint();
+  }
+
   g = section(uiText('Visibility & output'), uiText('private servers skip the public browser'), true);
   mk(g, 'no_lobby', uiText('Private — do NOT list in the server browser'), 'bool');
-  mk(g, 'write_results', uiText('Write server results'), 'bool');
   mk(g, 'export_json', uiText('Export season JSON'), 'bool');
 
   g = section(uiText('Handicaps'), uiText('per car: name:ballast:restrictor, comma separated'), true);
@@ -903,9 +931,7 @@ function editor(prof, trk, opts, extra) {
   mk(g, 'tcp_internal_port', uiText('TCP internal (0 = same)'), 'number');
   mk(g, 'udp_internal_port', uiText('UDP internal (0 = same)'), 'number');
   mk(g, 'entry_list_path', uiText('Entry list path'), 'text');
-  mk(g, 'results_path', uiText('Results path'), 'text');
   mk(g, 'entry_list_url', uiText('Entry list URL'), 'text');
-  mk(g, 'results_post_url', uiText('Results POST URL'), 'text');
   mk(g, 'log', uiText('Log file'), 'text');
 
   /* ---- what this server pulls in ---------------------------------------

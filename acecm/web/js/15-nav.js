@@ -5,6 +5,8 @@ const PAGES = {
   home: ['Home', 'Pick up where you left off', homePage],
   drive: ['Play', 'Single player or a server — same car picker', drivePage],
   servers: ['Servers', 'Create, configure and run dedicated servers', serversPage],
+  results: ['Results', 'What your servers and the game wrote after each session', resultsPage],
+  championships: ['Championships', 'Standings over the results you choose', championshipsPage],
   cars: ['Cars', 'What the dedicated server can actually load', carsPage],
   tracks: ['Tracks', 'Layouts available to host', tracksPage],
   content: ['Content', 'Install, export and manage cars and tracks', contentPage],
@@ -30,7 +32,8 @@ const PAGES = {
 const SECTIONS = [
   { id: 'home', label: 'Home', pages: [['home', 'Home']] },
   { id: 'play', label: 'Play', pages: [['drive', 'Play']] },
-  { id: 'host', label: 'Host', pages: [['servers', 'Servers']] },
+  { id: 'host', label: 'Host', pages: [['servers', 'Servers'], ['results', 'Results'],
+                                       ['championships', 'Championships']] },
   { id: 'garage', label: 'Garage', pages: [['cars', 'Cars']] },
   { id: 'content', label: 'Content', pages: [['content', 'Install & share'],
                                              ['tracks', 'Tracks']] },

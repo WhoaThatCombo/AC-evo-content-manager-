@@ -537,7 +537,7 @@ pub fn build_blobs(profile: &Value) -> Result<(Value, Value), String> {
         "type": enum_("MultiplayerServerListSessionType_", &{ let s = sv(profile, "session_type"); if s.is_empty() { "UNRANKED".into() } else { s } }),
         "tuning_type": ({ let t = sv(profile, "tuning"); if t.is_empty() { "TuningAllowed".into() } else { t } }),
         "pi_min": f("pi_min", 0.0), "pi_max": f("pi_max", 0.0),
-        "entry_list_path": sv(profile, "entry_list_path"), "results_path": sv(profile, "results_path"),
+        "entry_list_path": sv(profile, "entry_list_path"), "results_path": crate::results::path_for_server(profile),
         "entry_list_server_url": sv(profile, "entry_list_url"), "results_post_url": sv(profile, "results_post_url"),
     });
     let tl = match ev.get("track_length") {

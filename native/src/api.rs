@@ -342,6 +342,7 @@ fn known(m: &Method, path: &str) -> bool {
             | "/api/thumbs/status" | "/api/viewer/job" | "/api/viewer/status" | "/api/viewer/liveries" | "/api/compress" | "/api/compress/status"
             | "/api/drive" | "/api/drive/servers" | "/api/evoshare/manifest" | "/api/evoshare/plan" 
             | "/api/events" | "/api/events/snapshot" | "/api/livery" | "/api/car/specs" 
+            | "/api/results" | "/api/results/session" | "/api/championships" | "/api/championships/one"
 
             | "/api/state" | "/api/install" | "/api/overview" | "/api/update/check" | "/api/update/status"
             | "/api/convert" | "/api/convert/cars" | "/api/convert/status" | "/api/convert/tracks"
@@ -368,6 +369,7 @@ fn known(m: &Method, path: &str) -> bool {
             | "/api/thumbs/build" | "/api/thumbs/covers" | "/api/viewer/open" | "/api/viewer/open_track"
             | "/api/compress/start" | "/api/evoshare/start" 
             | "/api/livery/apply" | "/api/livery/populate"
+            | "/api/results/export" | "/api/results/delete" | "/api/results/server" | "/api/championships/save" | "/api/championships/delete" | "/api/championships/share"
             | "/api/pit/go" | "/api/pit/capture" | "/api/pit/bind" | "/api/hud/mph"
             
             | "/api/install/run" | "/api/install/remove" | "/api/update/apply" | "/api/app/restart"
@@ -506,6 +508,17 @@ pub async fn handle(peer: IpAddr, req: Request) -> Response {
         (true, "/api/convert/track_open") if !auth::is_loopback(&peer) => json_resp(403, &json!({"ok": false, "error": "only on the PC running ACECM"})),
         (true, "/api/convert/track_open") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::open(&b)).await) }
         (true, "/api/convert/track_start") => { let b = body.clone(); json_resp(200, &blocking(move || crate::converttrack::start(&b)).await) }
+        // results and championships
+        (false, "/api/results") => json_resp(200, &blocking(crate::results::list).await),
+        (false, "/api/results/session") => { let id = q_get(&query, "id").unwrap_or_default(); json_resp(200, &blocking(move || crate::results::one(&id)).await) }
+        (true, "/api/results/export") => { let b = body.clone(); json_resp(200, &blocking(move || crate::results::export(&b)).await) }
+        (true, "/api/results/delete") => { let id = bs("id"); json_resp(200, &blocking(move || crate::results::delete(&id)).await) }
+        (true, "/api/results/server") => { let (id, on) = (bs("id"), bb("on")); json_resp(200, &blocking(move || crate::results::set_server(&id, on)).await) }
+        (false, "/api/championships") => json_resp(200, &blocking(crate::championship::list).await),
+        (false, "/api/championships/one") => { let id = q_get(&query, "id").unwrap_or_default(); json_resp(200, &blocking(move || crate::championship::one(&id)).await) }
+        (true, "/api/championships/save") => { let b = body.clone(); json_resp(200, &blocking(move || crate::championship::save(&b)).await) }
+        (true, "/api/championships/delete") => { let id = bs("id"); json_resp(200, &blocking(move || crate::championship::delete(&id)).await) }
+        (true, "/api/championships/share") => { let b = body.clone(); json_resp(200, &blocking(move || crate::championship::share(&b)).await) }
         // the Track editor page
         (false, "/api/maps") => json_resp(200, &blocking(crate::mapeditor::list).await),
         (false, "/api/maps/preview") => {

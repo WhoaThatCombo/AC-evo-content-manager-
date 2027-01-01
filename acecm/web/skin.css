@@ -418,3 +418,34 @@ details > summary:hover{color:var(--fg)}
 .grid-mix input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 .grid-sum{width:100%;height:34px;justify-content:flex-start;font-weight:500;text-align:left}
 @media (max-width:900px){.grid-body{grid-template-columns:minmax(0,1fr) 300px}}
+
+/* ---- results and championships -------------------------------------- */
+.res-head{margin-bottom:4px}
+.res-head select,.res-acts select{width:auto}
+.res-head input[type=search]{width:auto;min-width:200px}
+.res-note{margin:8px 0 10px}
+.warn-text{color:var(--gold)}
+.res-acts{margin:12px 0}
+.res-ids{margin:0 6px;align-items:center}
+.res-ids input{margin-top:0}
+.res-scroll{overflow-x:auto}
+.res-tbl{margin-top:10px;font-variant-numeric:tabular-nums}
+.res-tbl td{border-bottom:1px solid var(--line)}
+.res-tbl .num{text-align:right;white-space:nowrap}
+.res-tbl td:first-child{white-space:nowrap}
+.res-list tr.go{cursor:pointer}
+.res-list tr.go:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.res-fast{color:var(--accent3);font-weight:600}
+.res-tbl input,.res-tbl select{min-width:110px}
+.res-stand .res-team{width:130px;background:none;border-color:transparent}
+.res-stand .res-team:hover,.res-stand .res-team:focus{border-color:var(--line2);background:var(--panel2)}
+.res-cell{min-height:0;padding:3px 6px;background:none;border-color:transparent;font-weight:400;font-variant-numeric:tabular-nums}
+.res-cell:hover{border-color:var(--line2)}
+.res-cell.dropped{color:var(--dim2);text-decoration:line-through}
+.res-cell.dsq,.res-cell small{color:var(--red)}
+.res-end{justify-content:flex-end;gap:6px}
+.res-box{max-width:620px;padding:18px;max-height:86vh;display:flex;flex-direction:column}
+.res-box-body{display:flex;flex-direction:column;gap:12px;overflow:auto;min-height:0}
+.res-box .list{max-height:46vh}
+.res-part{max-height:30vh;white-space:pre}
+@media (max-width:900px){.res-list .opt{display:none}}
