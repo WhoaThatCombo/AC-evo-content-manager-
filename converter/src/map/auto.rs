@@ -77,7 +77,7 @@ pub fn pits(p: &mut Project) -> Option<String> {
         (path.pos[i], path.left[i], path.half[i], path.fwd(i))
     };
     // the side with room: no other road, and the flatter ground
-    let ground = p.terrain.as_ref().and_then(|t| super::project::Ground::read(&p.dir, t).ok());
+    let ground = super::project::Ground::of(p).ok().flatten();
     let cost = |sg: f32| -> f32 {
         let mut c = 0.0;
         for k in 0..=12 {

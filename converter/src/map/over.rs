@@ -66,7 +66,7 @@ fn sampled(rs: &Roads, g: &Ground) -> Option<Painted> {
             None => (0.0, 0),
         }
     }).unzip();
-    Some(Painted { nx, nz, cell, x0, z0, h, paint })
+    Some(Painted { nx, nz, cell, x0, z0, h, paint, water: None })
 }
 
 /// What grows where the roads lie goes: as cleared areas (scenery.rs), one

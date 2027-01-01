@@ -167,8 +167,8 @@ pub fn holes_of(mut p: Project) -> Result<Vec<(V3, Option<f32>)>> {
     auto::pits(&mut p);
     auto::roundabouts(&mut p);
     let rs = roads::build(&p);
-    let painted = match &p.terrain {
-        Some(t) => Painted::read(&p.dir, t)?,
+    let painted = match Painted::of(&p)? {
+        Some(g) => g,
         None => around(&rs),
     };
     let ix = Index::new(&rs, 75.0);
@@ -194,8 +194,8 @@ pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V
     auto::pits(&mut p);
     auto::roundabouts(&mut p);
     let rs = roads::build(&p);
-    let painted = match &p.terrain {
-        Some(t) => Painted::read(&p.dir, t)?,
+    let painted = match Painted::of(&p)? {
+        Some(g) => g,
         None => around(&rs),
     };
     let ix = Index::new(&rs, 75.0);
@@ -269,8 +269,8 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     let rs = roads::build(&p);
     lap(&mut t, "roads");
     notes.extend(rs.notes.iter().cloned());
-    let painted = match &p.terrain {
-        Some(t) => Painted::read(&p.dir, t)?,
+    let painted = match Painted::of(&p)? {
+        Some(g) => g,
         None => around(&rs),
     };
     let ix = Index::new(&rs, 75.0);
@@ -356,7 +356,9 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     let mut shapes = Shapes::new(&p.dir);
     shapes.game = pkg;
     let clear = |x: f32, z: f32| ix.near(x, z).iter().map(|n| n.out).fold(land.pads.out(x, z), f32::min);
-    let mut puts = props::collect(&p, &mut shapes, &mut store, &g, &clear);
+    // (nothing grows in the water)
+    let dry = |x: f32, z: f32| land.ground.water.as_ref().map_or(f32::INFINITY, |w| 0.8 - w.depth(x, z)).min(clear(x, z));
+    let mut puts = props::collect(&p, &mut shapes, &mut store, &g, &dry);
     for (steel, l) in roadmesh::rails(&rs, &land) {
         props::row(&mut puts, if steel { "armco" } else { "concrete_wall" }, &l, None, Some(true), &mut shapes, &mut store, &g);
     }
@@ -387,7 +389,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
         street::lights(&rs, &land, &mut puts);
     }
     let wires = roadside::wires(&puts);
-    let sea = p.extra.get("sea_level").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|x| x.is_finite());
+    let sea = p.sea_level();
     for (q, k) in terrain::Far::new(&land, sea).trees() {
         let id = if k < 0.42 { "tree_beech" } else if k < 0.55 { "tree_oak" } else if k < 0.68 { "tree_pine" } else { "tree_spruce" };
         if shapes.get(id, &mut store).is_some() {
@@ -466,6 +468,22 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
         let m = store.thing("water", &pic, [1.0; 3], 0.06, 0.0, super::mats::Look::Solid);
         meshes.push(Mesh { name: "sea".into(), material: m, surface: None, buf: terrain::sea(&land, y), cast: false, lod: false });
     }
+    if let Some(w) = &land.ground.water {
+        let pic = store.own_picture("water");
+        let m = store.thing("water", &pic, [1.0; 3], 0.06, 0.0, super::mats::Look::Solid);
+        let (sheets, low) = terrain::waters(&land, w);
+        let (mut lakes, mut long) = (0, 0.0);
+        for b in &w.bodies {
+            if b.is_stream() { long += b.length() } else { lakes += 1 }
+        }
+        report.push(format!("{lakes} lake(s) and river(s), {:.1} km of streams", long / 1000.0));
+        for (r, q) in low.iter().take(5) {
+            notes.push(format!("{} runs lower than the water at {:.0}, {:.0}: there is none on the road, but it stands over it beside it. Lift the road there", rs.roads[*r].def.name, q[0], q[2]));
+        }
+        for (name, buf) in sheets {
+            meshes.push(Mesh { name, material: m.clone(), surface: None, buf, cast: false, lod: false });
+        }
+    }
     let (far, img, mean) = terrain::beyond(&land, sea, quick);
     let far_pic = store.plain("far_land", img, mean, [1.0; 2]);
     let far_mat = store.thing("grass_far_land", &far_pic, [1.0; 3], 0.95, 0.0, super::mats::Look::Solid);
@@ -501,7 +519,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
             if let Some(s) = m.surface {
                 used.insert(s);
             }
-            if m.name != "far_land" && m.name != "sea" {
+            if m.name != "far_land" && m.name != "sea" && !m.name.starts_with("water_") {
                 refs.push(MeshRef { file: out.join("static_mesh").join(format!("{name}.mesh")), lo, hi, drawn: true, ground: m.surface.is_some(), drivable: m.surface.map_or(false, |s| flags[surface_index(s) as usize]) });
             }
         }
@@ -760,7 +778,7 @@ fn around(rs: &roads::Roads) -> Painted {
     }
     let (c, m) = (8.0f32, 300.0);
     let (nx, nz) = (((hi[0] - lo[0] + 2.0 * m) / c).ceil() as usize + 1, ((hi[1] - lo[1] + 2.0 * m) / c).ceil() as usize + 1);
-    Painted { nx, nz, cell: c, x0: ((lo[0] - m) / c).floor() * c, z0: ((lo[1] - m) / c).floor() * c, h: vec![(y / n as f64) as f32; nx * nz], paint: vec![0; nx * nz] }
+    Painted { nx, nz, cell: c, x0: ((lo[0] - m) / c).floor() * c, z0: ((lo[1] - m) / c).floor() * c, h: vec![(y / n as f64) as f32; nx * nz], paint: vec![0; nx * nz], water: None }
 }
 
 /// The material of a road part.

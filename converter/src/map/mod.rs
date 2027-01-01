@@ -53,6 +53,7 @@ pub mod traffic;
 pub mod tunnel;
 pub mod trees;
 pub mod v;
+pub mod water;
 
 pub use build::{build, build_with, Built, Options};
 

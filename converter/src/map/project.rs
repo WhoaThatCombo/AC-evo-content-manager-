@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 use super::v::V3;
+use super::water::{self, Water};
 
 fn yes() -> bool {
     true
@@ -248,6 +249,10 @@ impl Object {
         let p = self.points(k);
         (p.len() >= 2).then(|| [p[0], p[1]])
     }
+    /// Several lists of points (`holes`).
+    pub fn lists(&self, k: &str) -> Vec<Vec<V3>> {
+        self.more.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|l| Some(l.as_array()?.iter().filter_map(v3_of).collect())).collect()).unwrap_or_default()
+    }
     pub fn strings(&self, k: &str) -> Vec<String> {
         match self.more.get(k) {
             Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
@@ -308,6 +313,21 @@ impl Project {
         self.roads.iter().find(|r| r.id == id)
     }
 
+    pub fn sea_level(&self) -> Option<f32> {
+        self.extra.get("sea_level").and_then(|x| x.as_f64()).map(|x| x as f32).filter(|x| x.is_finite())
+    }
+
+    /// Its lakes, rivers and streams (the editor reads them the same way:
+    /// its src/edit/waters.rs).
+    pub fn water(&self) -> Option<Water> {
+        let bodies = self.objects.iter().filter_map(|o| match o.kind.as_str() {
+            "water" => water::Body::area(&o.id, &[vec![o.points("points")], o.lists("holes")].concat(), o.points("course"), o.f("deep").unwrap_or(1.8)),
+            "stream" => water::Body::stream(&o.id, o.points("points"), o.f("width").unwrap_or(3.0), o.f("deep").unwrap_or(0.5)),
+            _ => None,
+        }).collect();
+        Water::new(bodies, self.sea_level())
+    }
+
     /// The folder name the built track gets: the map's id when the game
     /// takes it, else one made from it.
     pub fn track_id(&self) -> String {
@@ -321,7 +341,7 @@ impl Project {
 pub const PAINT: [&str; 9] = ["grass", "dry_grass", "dirt", "gravel", "sand", "rock", "asphalt", "concrete", "forest_floor"];
 
 /// The ground as painted: heights and kinds on a square grid.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Ground {
     pub nx: usize,
     pub nz: usize,
@@ -330,9 +350,28 @@ pub struct Ground {
     pub z0: f32,
     pub h: Vec<f32>,
     pub paint: Vec<u8>,
+    /// what lies in it: `height` knows about it, `h` and `paint` are the
+    /// land as drawn
+    pub water: Option<std::sync::Arc<Water>>,
 }
 
+/// What lies under water, and along its edge.
+const BED: u8 = 4;
+pub const SHORE: u8 = 2;
+
 impl Ground {
+    /// The ground of a project, its waters in it. None: it has none.
+    pub fn of(p: &Project) -> Result<Option<Ground>> {
+        let Some(t) = &p.terrain else { return Ok(None) };
+        let mut g = Ground::read(&p.dir, t)?;
+        g.water = p.water().map(std::sync::Arc::new);
+        Ok(Some(g))
+    }
+
+    pub fn grid(&self) -> water::Grid {
+        water::Grid { x0: self.x0, z0: self.z0, cell: self.cell, nx: self.nx, nz: self.nz }
+    }
+
     pub fn read(dir: &Path, d: &TerrainDef) -> Result<Ground> {
         let n = d.nx.checked_mul(d.nz).unwrap_or(0);
         if d.nx < 2 || d.nz < 2 || n > 20_000_000 || !(d.cell > 0.05) {
@@ -357,14 +396,14 @@ impl Ground {
             Err(_) if d.paint.is_empty() => vec![0; n],
             Err(e) => return Err(e),
         };
-        Ok(Ground { nx: d.nx, nz: d.nz, cell: d.cell, x0: d.x0, z0: d.z0, h, paint })
+        Ok(Ground { nx: d.nx, nz: d.nz, cell: d.cell, x0: d.x0, z0: d.z0, h, paint, water: None })
     }
 
     /// Flat grass of the given size round the origin.
     pub fn flat(size: f32, cell: f32, y: f32) -> Ground {
         let n = (size / cell).ceil() as usize + 1;
         let half = (n - 1) as f32 * cell / 2.0;
-        Ground { nx: n, nz: n, cell, x0: -half, z0: -half, h: vec![y; n * n], paint: vec![0; n * n] }
+        Ground { nx: n, nz: n, cell, x0: -half, z0: -half, h: vec![y; n * n], paint: vec![0; n * n], water: None }
     }
 
     pub fn hi(&self) -> [f32; 2] {
@@ -383,7 +422,14 @@ impl Ground {
         let cr = |a: f32, b: f32, c: f32, d: f32, t: f32| b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
         let row = |j: i64| cr(at(i as i64 - 1, j), at(i as i64, j), at(i as i64 + 1, j), at(i as i64 + 2, j), tx);
         let j = j as i64;
-        cr(row(j - 1), row(j), row(j + 1), row(j + 2), tz)
+        let y = cr(row(j - 1), row(j), row(j + 1), row(j + 2), tz);
+        match &self.water { Some(w) => w.shape(x, z, y), None => y }
+    }
+
+    /// The kind water lays at a place: its bed, a strip of earth beside it.
+    pub fn wet(&self, x: f32, z: f32) -> Option<u8> {
+        let d = self.water.as_ref()?.depth(x, z);
+        if d > 0.6 { Some(BED) } else if d > -1.3 - 0.5 * super::v::noise(x / 2.3, z / 2.3, 91) { Some(SHORE) } else { None }
     }
 
     pub fn kind(&self, x: f32, z: f32) -> u8 {

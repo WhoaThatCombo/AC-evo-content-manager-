@@ -23,7 +23,7 @@ pub const LIST: [(&str, &str, &str); 6] = [
 
 fn ground(n: usize, cell: f32, f: impl Fn(f32, f32) -> (f32, u8)) -> Ground {
     let half = (n - 1) as f32 * cell / 2.0;
-    let mut g = Ground { nx: n, nz: n, cell, x0: -half, z0: -half, h: Vec::with_capacity(n * n), paint: Vec::with_capacity(n * n) };
+    let mut g = Ground { nx: n, nz: n, cell, x0: -half, z0: -half, h: Vec::with_capacity(n * n), paint: Vec::with_capacity(n * n), water: None };
     for j in 0..n {
         for i in 0..n {
             let (h, p) = f(i as f32 * cell - half, j as f32 * cell - half);

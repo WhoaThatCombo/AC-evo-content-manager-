@@ -26,6 +26,7 @@ use super::paint::{mix, rgb, scale, C3};
 use super::project::Ground;
 use super::roads::{Edge, Index, Near};
 use super::v::{self, fbm, noise, smooth, V3};
+use super::water::{self, Water};
 use crate::io::texture::{Fmt, Image};
 use crate::track::pigment::VarMap;
 use crate::track::textures::srgb;
@@ -282,12 +283,21 @@ impl<'a> Land<'a> {
         v::norm([self.height(x - d, z) - self.height(x + d, z), 2.0 * d, self.height(x, z - d) - self.height(x, z + d)])
     }
 
+    /// What water lays at a place (not on a road's bank in it).
+    fn wet(&self, x: f32, z: f32) -> Option<u8> {
+        let k = self.ground.wet(x, z)?;
+        let q = self.ground.water.as_ref()?.at(x, z)?;
+        // (sand is what lies under water, not what was filled up)
+        let over = self.height(x, z) - q.level;
+        if over < 0.0 { Some(k) } else { (over < 0.8 && q.depth < 1.0).then_some(super::project::SHORE) }
+    }
+
     /// The ground kind at a point: painted, or what the road lays beside it.
     pub fn kind(&self, x: f32, z: f32) -> u8 {
-        let own = match self.fields.iter().find(|f| f.depth(x, z) > 0.0) {
+        let own = if let Some(k) = self.wet(x, z) { k } else { match self.fields.iter().find(|f| f.depth(x, z) > 0.0) {
             Some(f) if self.pads.out(x, z) > 1.0 => f.crop.kind(),
             _ => self.ground.kind(x, z),
-        };
+        } };
         if let Some(k) = self.pads.kind(x, z, 0.5 * noise(x * 0.8, z * 0.8, 72)) {
             return k;
         }
@@ -395,6 +405,13 @@ pub fn mesh(land: &Land) -> Vec<Chunk> {
                 let d = land.pads.out(x + size / 2.0, z + size / 2.0);
                 let want = if d < -size * 0.75 { f32::INFINITY } else if d - size * 0.71 < 1.0 { unit } else if d - size * 0.71 < 14.0 { unit * 2.0 } else { f32::INFINITY };
                 split = size > want * 1.01;
+            }
+            if let (Some(w), false) = (&g.water, split || s == 1) {
+                // the banks: about two metres, a stream's channel one
+                if let Some(q) = w.at(x + size / 2.0, z + size / 2.0) {
+                    let (near, want) = if w.bodies[q.body].is_stream() { (-q.depth - size * 0.71 < 2.5, unit) } else { (q.depth.abs() - size * 0.71 < 7.0, unit * 2.0) };
+                    split = near && size > want * 1.01;
+                }
             }
             if !split && size > g.cell * 1.01 {
                 // coarse only where the grid's own points lie on it
@@ -600,7 +617,12 @@ pub fn paint(land: &Land, t: (i32, i32), store: &mut Store) -> (String, Option<V
             for (da, db, s) in [(0, 0, (1.0 - u) * (1.0 - k)), (1, 0, u * (1.0 - k)), (0, 1, (1.0 - u) * k), (1, 1, u * k)] {
                 w[g.paint[(b + db).min(g.nz - 1) * g.nx + (a + da).min(g.nx - 1)] as usize] += s;
             }
-            let own = land.ground.kind(x, z);
+            let mut own = land.ground.kind(x, z);
+            if let Some(k) = land.wet(x, z) {
+                w = [0.0; KINDS];
+                w[k as usize] = 1.0;
+                own = k;
+            }
             let sp = Spot { y: 0.0, out: relief.at(&relief.out, x, z) };
             let field = land.field(x, z, sp.out);
             // (roads lay nothing farther out than that)
@@ -698,9 +720,40 @@ pub fn seen(land: &Land, x: f32, z: f32) -> C3 {
             return f.colour(x, z);
         }
     }
+    if land.ground.water.as_ref().map_or(false, |w| out > 0.0 && w.depth(x, z) > 0.0) {
+        return rgb(WATER);
+    }
     // (what a road lays beside itself has its own edge)
     let k = land.kind(x, z);
     colour(if k != land.ground.kind(x, z) { k } else { land.ground.kind(qx, qz) } as usize, x, z)
+}
+
+/// Water as seen from above: what its picture mirrors of the sky too.
+const WATER: u32 = 0x4f6d7c;
+
+/// The sheets of the map's lakes, rivers and streams, and the roads that lie
+/// lower than the water beside them (road, where): there is none on those.
+pub fn waters(land: &Land, w: &Water) -> (Vec<(String, Buf)>, Vec<(usize, V3)>) {
+    let low: std::sync::Mutex<std::collections::BTreeMap<usize, V3>> = Default::default();
+    let skip = |x: f32, z: f32, level: f32, r: f32| {
+        let n = land.roads.near(x, z).into_iter().find(|n| n.road.is_some() && n.out < 1.5 + r && n.y < level + 0.04 && land.deck(n).is_none() && !land.buried(n));
+        if let (Some(i), true) = (n.and_then(|n| n.road), r < 2.5) {
+            low.lock().unwrap().entry(i).or_insert([x, level, z]);
+        }
+        n.is_some()
+    };
+    let grid = land.ground.grid();
+    let mut all: Vec<(String, water::Sheet)> = (0..w.bodies.len()).into_par_iter().map(|k| (format!("water_{}", w.bodies[k].id), w.sheet(k, grid, &skip))).collect();
+    all.push(("water_beyond".into(), w.beyond(grid)));
+    let sheets = all.into_iter().filter(|s| !s.1.idx.is_empty()).map(|(name, s)| {
+        let mut b = Buf::default();
+        for p in s.pos {
+            b.vert(p, [0.0, 1.0, 0.0], [p[0] / 24.0, p[2] / 24.0]);
+        }
+        b.idx = s.idx;
+        (name, b)
+    }).collect();
+    (sheets, low.into_inner().unwrap().into_iter().collect())
 }
 
 /// The water: a flat sheet out to the horizon, textured in metres.
@@ -732,6 +785,9 @@ pub struct Far<'a> {
     hi: [f32; 2],
     relief: f32,
     mean: f32,
+    /// the lines of its mesh
+    xs: Vec<f32>,
+    zs: Vec<f32>,
 }
 
 /// How much of a wood stands at a point `d` metres outside the map.
@@ -744,7 +800,19 @@ impl<'a> Far<'a> {
         let g = &land.ground;
         let (a, b) = g.h.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |s, h| (s.0.min(*h), s.1.max(*h)));
         let mean = g.h.iter().step_by(97).sum::<f32>() / g.h.iter().step_by(97).count().max(1) as f32;
-        Far { land, sea, lo: [g.x0, g.z0], hi: g.hi(), relief: (b - a).max(25.0), mean }
+        let (lo, hi) = ([g.x0, g.z0], g.hi());
+        let (mut xs, mut zs) = (axis(lo[0], hi[0]), axis(lo[1], hi[1]));
+        // (where a river leaves the map its banks are lines of it)
+        for (side, from, to) in g.water.iter().filter(|_| sea.is_none()).flat_map(|w| w.rim(g.grid())) {
+            let l = if side < 2 { &mut zs } else { &mut xs };
+            for v in [from - 4.0, from + 6.0, to - 6.0, to + 4.0] {
+                if l.iter().all(|x| (x - v).abs() > 2.0) {
+                    l.push(v);
+                }
+            }
+            l.sort_by(f32::total_cmp);
+        }
+        Far { land, sea, lo, hi, relief: (b - a).max(25.0), mean, xs, zs }
     }
     /// Metres outside the map.
     fn out(&self, x: f32, z: f32) -> f32 {
@@ -762,7 +830,12 @@ impl<'a> Far<'a> {
         // ranges behind each other, higher the farther: no plain ends in a line
         let range = |from: f32, wide: f32, high: f32, seed: u32| high * smooth(from, from + 900.0, d) * (0.35 + 1.1 * fbm(x / wide, z / wide, 4, seed)).max(0.0);
         let hills = hills + range(700.0, 1100.0, 38.0, 505) + range(2100.0, 1900.0, 95.0, 506) + range(3600.0, 2600.0, 120.0, 507);
-        base + hills * smooth(60.0, 1400.0, d) - 0.25 - 1.2 * smooth(60.0, 0.0, d) * if d <= 0.0 { 2.0 } else { 0.0 }
+        let y = base + hills * smooth(60.0, 1400.0, d) - 0.25 - 1.2 * smooth(60.0, 0.0, d) * if d <= 0.0 { 2.0 } else { 0.0 };
+        // a river runs on between its banks, a lake to its far shore
+        match self.land.ground.water.as_ref().filter(|_| d > 0.0).and_then(|w| w.open(cx, cz)) {
+            Some(l) => v::lerp(rim.min(l - 1.0) - 0.25, y.max(l + 2.0), water::hills_beyond(d)),
+            None => y,
+        }
     }
     /// The height of its mesh at a point: a tree stands on what is drawn, and
     /// the squares out there are up to 200 m wide.
@@ -785,7 +858,8 @@ impl<'a> Far<'a> {
             return Vec::new();
         }
         let n = [0, 1].map(|k| ((self.hi[k] - self.lo[k] + 2.0 * REACH) / STEP) as usize);
-        let (xs, zs) = (axis(self.lo[0], self.hi[0]), axis(self.lo[1], self.hi[1]));
+        let (xs, zs) = (&self.xs, &self.zs);
+        let wet = |x: f32, z: f32, y: f32| self.land.ground.water.as_ref().and_then(|w| w.at(x.clamp(self.lo[0], self.hi[0]), z.clamp(self.lo[1], self.hi[1]))).map_or(false, |q| q.depth > -12.0 && y < q.level + 0.8);
         let mut out: Vec<(V3, f32, f32)> = (0..n[1]).into_par_iter().flat_map_iter(|j| {
             let mut r = v::Rng::new(j as u64 ^ 0x5151);
             let mut l = Vec::new();
@@ -798,7 +872,11 @@ impl<'a> Far<'a> {
                 }
                 // whole woods of one kind, a few strangers
                 let kind = (0.5 + 1.4 * fbm(x / 420.0, z / 420.0, 3, 521) + 0.35 * (pick - 0.5)).clamp(0.0, 0.999);
-                l.push(([x, self.drawn(&xs, &zs, x, z) - 0.3, z], kind, d));
+                let y = self.drawn(xs, zs, x, z);
+                if wet(x, z, y) {
+                    continue;
+                }
+                l.push(([x, y - 0.3, z], kind, d));
             }
             l
         }).collect();
@@ -848,7 +926,7 @@ pub fn beyond(land: &Land, sea: Option<f32>, quick: bool) -> (Buf, Image, C3) {
     let (lo, hi) = (far.lo, far.hi);
     let size = [hi[0] - lo[0] + 2.0 * BEYOND, hi[1] - lo[1] + 2.0 * BEYOND];
     let o = [lo[0] - BEYOND, lo[1] - BEYOND];
-    let (xs, zs) = (axis(lo[0], hi[0]), axis(lo[1], hi[1]));
+    let (xs, zs) = (&far.xs, &far.zs);
     let h: Vec<f32> = (0..xs.len() * zs.len()).into_par_iter().map(|k| far.height(xs[k % xs.len()], zs[k / xs.len()])).collect();
     let mut b = Buf::default();
     let w = xs.len();
@@ -999,5 +1077,103 @@ mod tests {
         assert!(hole > 50);
         // nothing of the ground stands above the road
         assert!(m.iter().flat_map(|c| &c.buf.pos).filter(|p| p[0].abs() < 58.0 && p[2].abs() < 4.0).all(|p| p[1] < 1.0 - 0.15));
+    }
+
+    /// A river with a road along it, one over it on a bank without a bridge
+    /// and one on a bridge.
+    fn river(along: f32, over: f32, bridge: f32) -> Project {
+        let road = |id: &str, l: [[f32; 3]; 2], deck: bool| {
+            let n: Vec<Node> = (0..9).map(|k| { let t = k as f32 / 8.0; let mut n = Node { pos: v::lerp3(l[0], l[1], t), width: 7.0, ..Default::default() }; if deck && (3..6).contains(&k) { n.extra.insert("bridge".into(), true.into()); } n }).collect();
+            Road { id: id.into(), name: id.into(), nodes: n, ..Default::default() }
+        };
+        let o = serde_json::json!([{"id": "r", "kind": "water", "pos": [0, 2, 0], "points": [[-300, 2, -20], [300, 1, -20], [300, 1, 20], [-300, 2, 20]], "course": [[-300, 2, 0], [300, 1, 0]], "deep": 1.8},
+            {"id": "s", "kind": "stream", "pos": [0, 3, 100], "points": [[-60, 4, 120], [-40, 3, 60], [-30, 2.5, 10]], "width": 3, "deep": 0.5}]);
+        Project {
+            roads: vec![road("along", [[-200.0, along, 26.0], [200.0, along, 26.0]], false), road("over", [[-120.0, over, -120.0], [-120.0, over, 20.0]], false), road("bridge", [[120.0, bridge, -100.0], [120.0, bridge, 100.0]], true)],
+            objects: serde_json::from_value(o).unwrap(),
+            ..Default::default()
+        }
+    }
+
+    fn wet(p: &Project) -> Ground {
+        let mut g = Ground::flat(512.0, 4.0, 2.4);
+        g.water = p.water().map(std::sync::Arc::new);
+        g
+    }
+
+    #[test]
+    fn roads_win_over_the_water() {
+        let p = river(3.0, 2.9, 6.5);
+        let r = roads::build(&p);
+        let ix = Index::new(&r, 75.0);
+        let l = Land::new(wet(&p), &ix);
+        let w = l.ground.water.clone().unwrap();
+        // the bed, under the bridge as well; the bank the middle road runs on
+        assert!((l.height(0.0, -11.0) - (1.5 - 1.92)).abs() < 0.03, "{}", l.height(0.0, -11.0));
+        assert!(l.height(120.0, 0.0) < 0.0 && !l.decks[2].is_empty());
+        assert!((l.height(-120.0, 5.0) - 2.9).abs() < 0.1);
+        let (sheets, low) = waters(&l, &w);
+        assert!(low.is_empty(), "{low:?}");
+        assert!(sheets.iter().any(|s| s.0 == "water_r") && sheets.iter().any(|s| s.0 == "water_s") && sheets.iter().any(|s| s.0 == "water_beyond"));
+        // no road lies under a sheet, no sheet over dry land
+        let tris = |b: &Buf| b.idx.chunks_exact(3).map(|t| crate::track::ground::Tri { v: [0, 1, 2].map(|k| b.pos[t[k] as usize]), surface: 0 }).collect::<Vec<_>>();
+        let g = crate::track::Ground::from_triangles(sheets.iter().flat_map(|s| tris(&s.1)).collect(), vec![true]);
+        for r in &r.roads {
+            for s in &r.line {
+                for u in [-1.0f32, 0.0, 1.0] {
+                    let q = [s.pos[0] + s.left[0] * s.half * u, s.pos[2] + s.left[2] * s.half * u];
+                    if let Some(h) = g.below(q[0], 50.0, q[1]) { assert!(h.y < s.pos[1] - 0.2, "{} {q:?}", r.id) }
+                }
+            }
+        }
+        let land = mesh(&l);
+        let ground = crate::track::Ground::from_triangles(land.iter().flat_map(|c| tris(&c.buf)).collect(), vec![true]);
+        for k in 0..250 {
+            for j in 0..60 {
+                let (x, z) = (-249.0 + k as f32 * 2.0, -40.0 + j as f32 * 1.37);
+                let (Some(s), Some(y)) = (g.below(x, 50.0, z), ground.below(x, 50.0, z)) else { continue };
+                // (where water shows it is inside its shore, or within a step of it)
+                assert!(s.y < y.y || w.depth(x, z) > -1.0, "{x} {z}: {} over {}", s.y, y.y);
+            }
+        }
+        // the bed is sand, a strip of earth beside it; no hole along the roads
+        assert_eq!((l.kind(0.0, 0.0), l.kind(0.0, -21.0), l.kind(0.0, -60.0)), (4, 2, 0));
+        assert!(land.iter().any(|c| c.surface == "SAND"));
+        // (the bridge's sides have no walls in this test)
+        let holes: Vec<_> = crate::map::build::holes_in(&p, &l, &ix).into_iter().filter(|h| (h.0[0] - 120.0).abs() > 14.0).collect();
+        assert!(holes.is_empty(), "{holes:?}");
+    }
+
+    #[test]
+    fn a_road_lower_than_the_water_stays_dry_and_is_told() {
+        let p = river(1.0, 2.9, 6.5);
+        let r = roads::build(&p);
+        let ix = Index::new(&r, 75.0);
+        let l = Land::new(wet(&p), &ix);
+        let (sheets, low) = waters(&l, l.ground.water.as_ref().unwrap());
+        assert!(low.iter().any(|q| q.0 == 0) && !low.iter().any(|q| q.0 == 2), "{low:?}");
+        for (_, b) in &sheets {
+            assert!(b.pos.iter().all(|q| !(q[0].abs() < 190.0 && (q[2] - 26.0).abs() < 3.4)));
+        }
+    }
+
+    #[test]
+    fn a_map_without_water_has_none() {
+        let p: Project = serde_json::from_str(r#"{"objects":[{"id":"w","kind":"scatter","points":[[0,0,0],[9,0,0],[9,0,9]]},{"id":"x","kind":"water"},{"id":"y","kind":"stream","points":[[1,2,3]]}]}"#).unwrap();
+        assert!(p.water().is_none());
+    }
+
+    #[test]
+    fn a_river_goes_on_beyond_the_map() {
+        let p = river(3.0, 2.9, 6.5);
+        let r = roads::build(&p);
+        let ix = Index::new(&r, 75.0);
+        let l = Land::new(wet(&p), &ix);
+        let far = Far::new(&l, None);
+        for d in [5.0f32, 60.0, 200.0] {
+            assert!(far.height(256.0 + d, 0.0) < 0.5 && far.height(256.0 + d, 60.0) > 1.0, "{d}: {} {}", far.height(256.0 + d, 0.0), far.height(256.0 + d, 60.0));
+        }
+        assert!(far.height(256.0 + water::FAR, 0.0) > 2.9);
+        assert!(far.trees().iter().all(|t| t.0[0].abs() < 262.0 || t.0[2].abs() > 20.0 || t.0[1] > 1.5));
     }
 }

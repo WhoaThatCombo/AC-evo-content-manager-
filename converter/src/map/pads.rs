@@ -183,6 +183,10 @@ pub fn find(p: &Project, land: &Land) -> Vec<Pad> {
                 pad.y = pad.y.clamp(e[1] - 0.15 - 0.16 * d, e[1] + 0.05 + 0.16 * d);
             }
         }
+        // (no cellar full of water)
+        if let Some(w) = land.ground.water.as_ref().and_then(|w| w.highest(pad.c[0], pad.c[1], pad.half[0].hypot(pad.half[1]) + 2.0)) {
+            pad.y = pad.y.max(w.level + 0.4);
+        }
         if let Some(k) = match o.s("drive") { Some("gravel") => Some(3u8), Some("asphalt") => Some(6), Some("concrete") => Some(7), _ => None } {
             drives.push((out.len(), o.f("drive_at").unwrap_or(0.0), k));
         }

@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::project::{Ground, Project};
 
 /// What of an object is a place, or a list of places, or of lists of them.
-const PLACES: [&str; 12] = ["points", "spots", "look", "target", "left", "right", "start", "end", "entry", "exit", "detect", "keys"];
+const PLACES: [&str; 14] = ["points", "holes", "course", "spots", "look", "target", "left", "right", "start", "end", "entry", "exit", "detect", "keys"];
 
 /// Down to here a map stays as it is drawn (the game shows those right).
 const DEEPEST: f32 = -10.0;
@@ -140,6 +140,8 @@ mod tests {
             {"id":"tv","kind":"tv_camera","pos":[10,40,20],"target":[0,31,5]}, {"id":"tv2","kind":"tv_camera","pos":[30,40,20],"target":"car"},
             {"id":"fly","kind":"flyover_camera","pos":[0,0,0],"keys":[{"pos":[0,60,0],"look":[0,30,20],"fov":35,"t":0},{"pos":[10,61,0],"look":[0,30,20],"fov":35,"t":5}]},
             {"id":"lamp","kind":"light","pos":[5,44,5],"look":[5,30,9],"color":[1,0.9,0.8]}, {"id":"snd","kind":"sound","pos":[3,33,3],"event":"event:/free_roam/forest","radius":90,"fade":true},
+            {"id":"lake","kind":"water","pos":[-300,25,-300],"points":[[-340,25,-340],[-260,25,-340],[-260,25,-260],[-340,25,-260]],"holes":[[[-310,25,-310],[-290,25,-310],[-290,25,-290]]],"course":[[-300,25,-300]],"deep":1.5},
+            {"id":"brook","kind":"stream","pos":[300,25,300],"points":[[200,26,200],[300,25,300],[380,24,300]],"width":3},
             {"id":"mark","kind":"marking","pos":[0,30,0],"points":[[0,30,0],[4,30,9]],"color":"red"},
             {"id":"moo","kind":"figure","pos":[8,41,8],"mesh":"content\\characters\\npc_characters\\Animated_various\\deer\\deer_lod0.mesh","scale":1},
             {"id":"sect","kind":"sector_line","pos":[0,30,0],"left":[-9,30,0],"right":[9,30,0],"order":1}]"#).unwrap();
