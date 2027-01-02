@@ -66,8 +66,9 @@ pub struct Done {
     pub walls: bool,
 }
 
-/// Put it all into the scene. `line`: the road of a base track.
-pub fn add(p: &Project, rs: &Roads, line: Option<&Line>, g: &Ground, game: Option<&crate::io::kspkg::Pkg>, b: &mut SceneBuilder) -> Done {
+/// Put it all into the scene. `line`: the road of a base track; `more`: what
+/// the streets got by themselves.
+pub fn add(p: &Project, rs: &Roads, line: Option<&Line>, g: &Ground, game: Option<&crate::io::kspkg::Pkg>, more: super::life::Life, b: &mut SceneBuilder) -> Done {
     let mut d = Done::default();
     let track = b.track.clone();
     // ---- traffic
@@ -95,9 +96,11 @@ pub fn add(p: &Project, rs: &Roads, line: Option<&Line>, g: &Ground, game: Optio
         let h = g.hits(q[0], q[2]).into_iter().filter(|h| (h.y - q[1]).abs() < 6.0).min_by(|a, b| (a.y - q[1]).abs().total_cmp(&(b.y - q[1]).abs()))?;
         Some(([q[0], h.y, q[2]], h.normal))
     };
-    let persons: Vec<Person> = p.of_kind("person").map(|o| Person { pos: o.pos, yaw: Some(o.yaw), pose: Pose::of(o.s("pose").unwrap_or("")) }).collect();
+    let mut persons: Vec<Person> = p.of_kind("person").map(|o| Person { pos: o.pos, yaw: Some(o.yaw), pose: Pose::of(o.s("pose").unwrap_or("")), who: None }).collect();
     let crowds: Vec<Crowd> = p.of_kind("crowd").map(|o| Crowd { points: o.points("points"), per_100m2: o.f("per_100m2").unwrap_or(12.0), seed: o.f("seed").unwrap_or(1.0) as u32, pose: Pose::of(o.s("pose").unwrap_or("")), look: o.v3("look") }).collect();
-    let cars: Vec<Parked> = p.of_kind("parked_car").map(|o| Parked { pos: o.pos, yaw: o.yaw, model: o.s("model").unwrap_or("").into() }).collect();
+    let mut cars: Vec<Parked> = p.of_kind("parked_car").map(|o| Parked { pos: o.pos, yaw: o.yaw, model: o.s("model").unwrap_or("").into() }).collect();
+    persons.extend(more.people);
+    cars.extend(more.cars);
     let mut roads: Vec<RoadLine> = rs.roads.iter().map(|r| RoadLine { line: r.line.iter().map(|s| (s.pos, s.half)).collect(), closed: r.closed }).collect();
     roads.extend(line.map(|l| RoadLine { line: l.samples.iter().map(|s| (s.pos, s.sides[0].max(s.sides[1]).max(2.0))).collect(), closed: l.closed }));
     let figures: Vec<people::Figure> = p.of_kind("figure").map(|o| people::Figure { mesh: o.s("mesh").unwrap_or("").into(), pos: o.pos, yaw: o.yaw, scale: o.f("scale").unwrap_or(1.0) }).collect();

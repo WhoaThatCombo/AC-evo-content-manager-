@@ -856,7 +856,7 @@ fn shape(id: &str) -> Option<Asset> {
             }));
             a.solid = vec![([-0.1, 0.0, -0.1], [0.1, 8.0, 0.1])];
             for sg in if two { vec![1.0f32, -1.0] } else { vec![1.0] } {
-                a.lamps.push(Lamp { at: [0.0, 8.6, 1.85 * sg], dir: [0.0, -1.0, 0.0], colour: [1.0, 0.82, 0.58], range: 24.0, cone: 125.0, lumens: 8000.0 });
+                a.lamps.push(Lamp { at: [0.0, 8.6, 1.85 * sg], dir: [0.0, -1.0, 0.0], colour: [1.0, 0.82, 0.58], range: 27.0, cone: 135.0, lumens: 14000.0 });
             }
             a.step = 30.0;
             a.until = 900.0;
@@ -1162,6 +1162,15 @@ pub(super) fn walls(s: &mut S, mat: &'static str, hw: f32, hd: f32, floors: usiz
                 let (y0, y1) = (3.0 * f as f32, 3.0 * (f + 1) as f32);
                 let c = pick(f, k, side);
                 let (u, w) = ((c % 2) as f32 * 0.5, (c / 2) as f32 * 0.5);
+                // somebody is at home behind one window in three, and most
+                // shops are lit
+                let mut h = (f as u64) << 40 ^ (k as u64) << 24 ^ (side as u64) << 16 ^ ((hw * 2.0) as u64) << 8 ^ floors as u64;
+                for _ in 0..3 {
+                    h = (h ^ h >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                }
+                h ^= h >> 31;
+                let on = h % 100 < match c { 3 => 60, 2 => 0, _ => 30 };
+                let mat = if on { super::mats::lit(mat).unwrap_or(mat) } else { mat };
                 s.m(mat).picture([at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)], [u + 0.001, w + 0.001, u + 0.499, w + 0.499]);
             }
         }

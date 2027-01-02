@@ -17,6 +17,11 @@
 //!   becomes two one-way roads on the same line, one per direction;
 //! - one-way roads: the spline runs along the left edge of the lanes, so an odd
 //!   number of lanes still sits in the middle of the road;
+//! - one lane each way, the outer one, however many the road has. With
+//!   several the game's drivers plan to change lanes before an exit, and its
+//!   code for that (0.10.2) reads past the end of their path: an exception in
+//!   the traffic's thread every minute or two, up to nine in one session in a
+//!   city, each of which breaks off that step for every car;
 //! - no dead ends: where a two-way road stops, a small loop turns the cars
 //!   round. (Stock lets cars stop there with their hazard lights on until
 //!   they are removed.) A loop, not a movement from a road onto itself:
@@ -653,6 +658,19 @@ impl Work {
         let h = n as f64 / 2.0;
         let kinds: Vec<(Flow, u32, u32, f64)> = if closed {
             vec![(Flow::Closed, fwd.max(1), back, (back as f64 - fwd.max(1) as f64) / 2.0)]
+        } else if n > 1 && (fwd, back) != (1, 1) {
+            // one lane each way carries traffic, the outer one (the top of
+            // this file says why)
+            let (left, right) = (|f| (f, 0, 1, 1.0 - h), |f| (f, 1, 0, h - 1.0));
+            if fwd > 0 && back > 0 {
+                match self.side {
+                    Side::Right => vec![right(Flow::Forward), left(Flow::Backward)],
+                    Side::Left => vec![left(Flow::Forward), right(Flow::Backward)],
+                }
+            } else {
+                let f = if fwd > 0 { Flow::Forward } else { Flow::Backward };
+                vec![if (self.side == Side::Right) == (fwd > 0) { right(f) } else { left(f) }]
+            }
         } else if fwd > 0 && back > 0 {
             match self.side {
                 Side::Right => vec![(Flow::TwoWay, fwd, back, back as f64 - h)],
@@ -1399,8 +1417,26 @@ mod tests {
         for side in [Side::Right, Side::Left] {
             let o = build(&cross_roads(side, 2));
             checked(&o);
-            // per arm: left 1, straight 2, right 1; a loop takes both
-            assert_eq!(o.stats.movements, 4 * 4 + 4 * 3);
+            // one lane each way: per arm left, straight and right; a loop
+            // takes one in and one out
+            assert_eq!(o.stats.movements, 4 * 3 + 4 * 2);
+            // ... and it is the outer one
+            for (n, p) in lanes(&o).into_iter().filter(|l| !l.0.contains("turn")) {
+                let q = p[p.len() / 2];
+                assert!(q[1].abs().min(q[3].abs()) > 3.0, "{n} {q:?}");
+            }
+        }
+        // a one-way street of two lanes: the cars keep to the side they drive on
+        for (side, want) in [(Side::Right, 1.0f32), (Side::Left, -1.0)] {
+            for (f, b) in [(2, 0), (0, 2)] {
+                let o = build(&Input { track: "t".into(), density: 1.0, side, roads: vec![road("one", &[[0.0, 0.0, 0.0], [0.0, 0.0, 300.0]], 8.0, f, b)], ..Default::default() });
+                let (_, p) = lanes(&o).into_iter().find(|l| !l.0.contains("turn")).unwrap();
+                let (a, c) = (p[p.len() / 2], p[p.len() / 2 + 3]);
+                // (right of the way it is driven)
+                let way = (c[3] - a[3]).signum();
+                let right = -a[1] * way;
+                assert!(right * want > 1.0, "{side:?} {f} {b}: {right}");
+            }
         }
         // three lanes into one way out of two: everybody gets somewhere
         assert_eq!(movements(&[1, 2, 3], &[(0.0, vec![7, 8])], Side::Right), [(1, 7), (2, 8), (3, 8)]);

@@ -810,7 +810,7 @@ pub fn build(p: Project, out_root: &Path, opt: &Options, pkg: Option<&Pkg>, prog
     props::real_trees(&mut puts, &mut shapes, &clear);
     let w = props::write(&puts, &shapes, &store, &mut b, &conts)?;
     notes.extend(shapes.notes.iter().cloned());
-    let mut life = roam::add(&p, &rs, line.as_ref(), &g, pkg, &mut b);
+    let mut life = roam::add(&p, &rs, line.as_ref(), &g, pkg, Default::default(), &mut b);
     notes.append(&mut life.notes);
     report.append(&mut life.report);
     let lamps = w.lamps + props::lights(&p, &mut b);

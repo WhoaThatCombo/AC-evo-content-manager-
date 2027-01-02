@@ -448,7 +448,7 @@ pub fn write(puts: &[Put], shapes: &Shapes, store: &Store, b: &mut SceneBuilder,
         }
     }
     let groups: Vec<csplights::Group> = lamps.into_iter().map(|(k, lamps)| csplights::Group { name: format!("lamps_{k}"), lamps }).collect();
-    let r = csplights::add(b, &groups);
+    let r = csplights::add_most(b, &groups, csplights::MANY);
     w.lamps = r.singles + r.instances;
     Ok(w)
 }

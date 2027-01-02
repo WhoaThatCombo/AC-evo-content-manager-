@@ -74,6 +74,8 @@ pub struct Land<'a> {
     /// the ground is a track's that is there already (over.rs): beside a road
     /// on its tarmac there is nothing to lay
     pub given: bool,
+    /// where a wall holds the land back beside a street
+    pub walls: super::walls::Walls,
 }
 
 /// The ground at a point.
@@ -152,7 +154,7 @@ impl<'a> Land<'a> {
         let decks = roads.roads.roads.iter().map(|r| decks(r, &ground)).collect();
         let bores: Vec<Vec<(f32, f32)>> = roads.roads.roads.iter().map(|r| bores(r, &ground)).collect();
         let mouths = bores.iter().enumerate().flat_map(|(i, l)| l.iter().flat_map(move |b| [(i, b.0, 1.0f32), (i, b.1, -1.0)])).map(|(i, s, d)| (i, s, d, roads.roads.roads[i].at(s).pos)).collect();
-        Land { beside: Index::new(roads.roads, BESIDE.min(roads.reach)), decks, bores, mouths, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new(), given: false }
+        Land { beside: Index::new(roads.roads, BESIDE.min(roads.reach)), decks, bores, mouths, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new(), given: false, walls: Vec::new() }
     }
 
     /// On a bridge at `s`: metres to its nearer end, and where that is.
@@ -195,7 +197,30 @@ impl<'a> Land<'a> {
         }
     }
 
+    /// Does a wall hold the land back at a place beside a road? (0..1: how
+    /// much of it is there)
+    fn walled(&self, n: &Near, all: bool) -> f32 {
+        let Some(r) = n.road else { return 0.0 };
+        if n.out < 0.0 || n.out > super::walls::BACK + 30.0 {
+            return 0.0;
+        }
+        if all {
+            return super::walls::may(&self.roads.roads.roads[r]) as u8 as f32;
+        }
+        let Some(w) = self.walls.get(r) else { return 0.0 };
+        w[(n.u <= 0.0) as usize].iter().map(|w| 1.0 - ((w.0 - n.s).max(n.s - w.1) / super::walls::LET_GO).clamp(0.0, 1.0)).fold(0.0, f32::max)
+    }
+
     pub fn spot(&self, x: f32, z: f32) -> Spot {
+        self.spot_with(x, z, false)
+    }
+    /// The land's height where every street had its walls.
+    pub fn held(&self, x: f32, z: f32) -> f32 {
+        self.spot_with(x, z, true).y
+    }
+
+    fn spot_with(&self, x: f32, z: f32, all: bool) -> Spot {
+        use super::walls::{BACK, MOST, RISE};
         let own = self.ground.height(x, z);
         if self.plain {
             return Spot { y: self.pads.height(x, z, own, 1e6), out: 1e6 };
@@ -203,6 +228,8 @@ impl<'a> Land<'a> {
         let (mut keep, mut sum, mut tot, mut out) = (1.0f32, 0.0f32, 0.0f32, 1e6f32);
         let mut cap = f32::INFINITY;
         let near = self.roads.near(x, z);
+        // (how much of a wall, the street's height, metres beside it, which road)
+        let mut wall: Option<(f32, f32, f32, Option<usize>)> = None;
         for n in &near {
             if self.buried(n) {
                 continue;
@@ -235,8 +262,15 @@ impl<'a> Land<'a> {
             };
             let edge = n.y - 0.02 * n.out.clamp(0.0, 4.0);
             let wide = shape.max(1.9 * (edge - own).abs()).min(62.0);
-            let w = 1.0 - smooth(APRON - 0.6, APRON - 0.6 + wide, n.out);
+            let mut w = 1.0 - smooth(APRON - 0.6, APRON - 0.6 + wide, n.out);
             out = out.min(n.out);
+            let hold = if all || !self.walls.is_empty() { self.walled(n, all) } else { 0.0 };
+            if hold > 0.0 {
+                w = v::lerp(w, 1.0 - ((n.out - RISE) / (BACK - RISE)).clamp(0.0, 1.0), hold);
+                if wall.map_or(true, |o| n.out < o.2) {
+                    wall = Some((hold, edge, n.out, n.road));
+                }
+            }
             if w <= 0.0 {
                 continue;
             }
@@ -246,9 +280,22 @@ impl<'a> Land<'a> {
             tot += k;
         }
         let y = if tot > 0.0 { own * keep + sum / tot * (1.0 - keep) } else { own };
-        let y = self.pads.height(x, z, y, out).min(cap);
+        let y = match wall {
+            // (no wall is higher than that: above it a slope)
+            Some((hold, edge, d, road)) => {
+                let over = near.iter().filter(|n| n.road != road && n.y > edge + 1.3 && !self.buried(n)).map(|n| n.out).fold(f32::INFINITY, f32::min);
+                v::lerp(y, y.min(edge + MOST + 1.1 * (d - BACK).max(0.0)), hold * smooth(7.0, 16.0, over))
+            }
+            None => y,
+        };
+        let mut y = self.pads.height(x, z, y, out - wall.map_or(0.0, |w| (RISE - APRON + 0.2) * w.0)).min(cap);
+        if let Some((hold, edge, d, road)) = wall {
+            // before the wall the street's own ground, whatever pulls at it
+            let front = 1.0 - ((d - RISE) / (BACK - RISE)).clamp(0.0, 1.0);
+            let other = near.iter().filter(|n| n.road != road && !self.buried(n)).map(|n| n.out).fold(f32::INFINITY, f32::min);
+            y = v::lerp(y, edge, hold * front * smooth(0.5, 2.6, other));
+        }
         // the deck's own height is free of it
-        let mut y = y;
         for n in near.iter().filter(|n| n.out < 0.9 && self.deck(n).is_some()) {
             if y > n.y - 1.4 {
                 out = out.min(n.out);
@@ -316,6 +363,11 @@ impl<'a> Land<'a> {
             if n.out < 0.0 || n.out > BESIDE || self.deck(&n).is_some() || self.buried(&n) {
                 continue;
             }
+            // (paved up to the wall)
+            if n.out < super::walls::RISE && n.out < best.0 && !self.walls.is_empty() && r.edge(&r.at(n.s), n.u > 0.0) == Edge::Concrete && self.walled(&n, false) > 0.5 && !(super::street::parking(r) && n.out < super::street::PARK) {
+                best = (n.out, 7);
+                continue;
+            }
             // a lane to park in, the pavement behind it
             if super::street::parking(r) {
                 let k = if n.out < super::street::PARK { 6 } else { 7 };
@@ -372,8 +424,50 @@ fn at_uv(t: (i32, i32), u: f32, w: f32) -> (f32, f32) {
     (f(u, t.0), f(w, t.1))
 }
 
+/// Where the strips beside the roads lie (roadmesh.rs), by cells of 40 cm.
+#[derive(Default)]
+pub struct Strips(rustc_hash::FxHashSet<(i32, i32)>);
+
+impl Strips {
+    const CELL: f32 = 0.4;
+    fn of<'b>(bufs: impl Iterator<Item = &'b Buf>) -> Strips {
+        let mut s = Strips::default();
+        for b in bufs {
+            for t in b.idx.chunks_exact(3) {
+                let p = [0, 1, 2].map(|i| b.pos[t[i] as usize]);
+                let n = (v::flat(p[0], p[1]).max(v::flat(p[1], p[2])).max(v::flat(p[2], p[0])) / (Self::CELL * 0.7)).ceil().clamp(1.0, 60.0) as i32;
+                for i in 0..=n {
+                    for j in 0..=n - i {
+                        let (a, c) = (i as f32 / n as f32, j as f32 / n as f32);
+                        let q = |k: usize| p[0][k] + (p[1][k] - p[0][k]) * a + (p[2][k] - p[0][k]) * c;
+                        s.0.insert(((q(0) / Self::CELL).floor() as i32, (q(2) / Self::CELL).floor() as i32));
+                    }
+                }
+            }
+        }
+        s
+    }
+    /// The strips among the parts of the roads.
+    pub fn among(parts: &[super::roadmesh::Part]) -> Strips {
+        Strips::of(parts.iter().filter(|p| ["side_", "corner_", "end_"].iter().any(|k| p.name.starts_with(k))).map(|p| &p.buf))
+    }
+    /// Does one lie at a place `out` of the road's edge, or right beside it?
+    /// Under the road: does one begin at the edge there?
+    fn at(&self, x: f32, z: f32, out: f32) -> bool {
+        let (i, j) = ((x / Self::CELL).floor() as i32, (z / Self::CELL).floor() as i32);
+        let r = 1 + ((-out).max(0.0) / Self::CELL).ceil() as i32;
+        (-r..=r).any(|a| (-r..=r).any(|b| self.0.contains(&(i + a, j + b))))
+    }
+}
+
 /// The ground meshes.
-pub fn mesh(land: &Land) -> Vec<Chunk> {
+pub fn mesh(land: &Land, strips: &Strips) -> Vec<Chunk> {
+    // (where no strip covers it the ground itself goes to the road's edge: it
+    // used to lie up to 35 cm lower there, a hole at many a crossing's corner)
+    let sink = |x: f32, z: f32, out: f32| -> f32 {
+        let s = Land::sink(out);
+        if s > 0.02 && out > -1.3 && !strips.at(x, z, out) { s.min(if out < 0.05 { 0.07 } else { 0.02 }) } else { s }
+    };
     let g = &land.ground;
     // the finest square: about a metre
     let fine = ((g.cell / 1.3).log2().ceil().max(0.0)) as u32;
@@ -451,7 +545,7 @@ pub fn mesh(land: &Land) -> Vec<Chunk> {
     let spots: Vec<Spot> = keys.par_iter().map(|&(i, j)| {
         let (x, z) = pos(i, j);
         let s = land.spot(x, z);
-        Spot { y: s.y - Land::sink(s.out), out: s.out }
+        Spot { y: s.y - sink(x, z, s.out), out: s.out }
     }).collect();
     for (k, s) in keys.iter().zip(spots) {
         corner.insert(*k, s);
@@ -523,7 +617,7 @@ pub fn mesh(land: &Land) -> Vec<Chunk> {
                 let (x, z) = pos(i, j);
                 let (x, z) = (x + size / 2.0, z + size / 2.0);
                 let sp = land.spot(x, z);
-                let c = b.vert([x, sp.y - Land::sink(sp.out), z], land.normal(x, z, (size * 0.5).clamp(0.6, 6.0)), uv_of(tile, x, z));
+                let c = b.vert([x, sp.y - sink(x, z, sp.out), z], land.normal(x, z, (size * 0.5).clamp(0.6, 6.0)), uv_of(tile, x, z));
                 for k in 0..ids.len() {
                     b.tri(c, ids[k], ids[(k + 1) % ids.len()]);
                 }
@@ -1069,7 +1163,7 @@ mod tests {
         let r = roads::build(&p);
         let ix = Index::new(&r, 80.0);
         let l = Land::new(g, &ix);
-        let m = mesh(&l);
+        let m = mesh(&l, &Strips::among(&crate::map::roadmesh::build(l.roads.roads, &l)));
         // every inner edge has two triangles (corners compared by place)
         let mut edges: FxHashMap<([i32; 2], [i32; 2]), i32> = FxHashMap::default();
         let mut hole = 0;
@@ -1154,7 +1248,7 @@ mod tests {
                 }
             }
         }
-        let land = mesh(&l);
+        let land = mesh(&l, &Strips::default());
         let ground = crate::track::Ground::from_triangles(land.iter().flat_map(|c| tris(&c.buf)).collect(), vec![true]);
         for k in 0..250 {
             for j in 0..60 {

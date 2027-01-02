@@ -413,8 +413,10 @@ fn straight(pad: &Pad, land: &Land, u: f32, kind: u8) -> Option<Pad> {
 /// `h` = the ground's height at a point.
 pub fn bays(p: &Project, land: &Land, h: &dyn Fn(f32, f32) -> Option<f32>) -> Buf {
     let mut b = Buf::default();
-    for o in p.of_kind("freeroam_place").filter(|o| matches!(o.s("type").unwrap_or("parking"), "parking" | "")) {
-        let spots: Vec<(V3, f32)> = o.spots().into_iter().filter(|(q, _)| land.spot(q[0], q[2]).out > 0.5 && matches!(land.kind(q[0], q[2]), 6 | 7)).collect();
+    // (the cars of a car park stand in bays too: those with `"bay": true`)
+    let full: Vec<(V3, f32)> = p.of_kind("parked_car").filter(|o| o.b("bay") == Some(true)).map(|o| (o.pos, o.yaw)).collect();
+    for l in p.of_kind("freeroam_place").filter(|o| matches!(o.s("type").unwrap_or("parking"), "parking" | "")).map(|o| o.spots()).chain([full]) {
+        let spots: Vec<(V3, f32)> = l.into_iter().filter(|(q, _)| land.spot(q[0], q[2]).out > 0.5 && matches!(land.kind(q[0], q[2]), 6 | 7)).collect();
         let mut done: Vec<[f32; 2]> = Vec::new();
         for (k, (q, yaw)) in spots.iter().enumerate() {
             let f = v::heading(*yaw);

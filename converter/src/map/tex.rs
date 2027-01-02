@@ -26,7 +26,10 @@ pub fn make(name: &str) -> Option<Canvas> {
         "edge_frayed" => edge(false),
         "edge_swept" => edge(true),
         "concrete" => concrete(),
+        "pavement" => pavement(),
         "front" => front(),
+        "front_glow" => lit_panes(front()),
+        "facade_glow" => lit_panes(facade()),
         "plaster" => plaster(),
         "brick" => brick(),
         "roof_tiles" => roof_tiles(),
@@ -50,10 +53,10 @@ pub fn make(name: &str) -> Option<Canvas> {
     })
 }
 
-pub const ALL: [&str; 34] = [
+pub const ALL: [&str; 37] = [
     "road_race", "edge_frayed", "edge_swept", "det_grass", "det_soil", "det_rock", "det_asphalt", "road_asphalt", "road_old_asphalt", "road_concrete", "road_loose", "road_cobbles", "kerb", "paint_line",
-    "concrete", "plaster", "brick", "roof_tiles", "metal_sheet", "metal_plain", "wood", "tyres", "chain_link", "bark", "leaves_broad", "leaves_oak", "leaves_needle",
-    "leaves_bush", "stone", "facade", "front", "water", "signs", "boards",
+    "concrete", "pavement", "plaster", "brick", "roof_tiles", "metal_sheet", "metal_plain", "wood", "tyres", "chain_link", "bark", "leaves_broad", "leaves_oak", "leaves_needle",
+    "leaves_bush", "stone", "facade", "front", "front_glow", "facade_glow", "water", "signs", "boards",
 ];
 
 /// Mean brightness of the ground and road details: the material multiplies
@@ -522,6 +525,36 @@ fn concrete() -> Canvas {
     c
 }
 
+/// A town's pavement: slabs of 50 cm in courses across it, worn and stained,
+/// a few newer ones. u away from the road, v along it, 4 m each.
+fn pavement() -> Canvas {
+    const N: u32 = 8;
+    let mut c = Canvas::new(1024, 1024, [4.0; 2]).fill(|u, v| {
+        let row = (v * N as f32).floor();
+        let x = u * N as f32 + if row as i32 % 2 == 0 { 0.0 } else { 0.5 };
+        let id = (row as u32) << 8 | (x.floor() as i32).rem_euclid(N as i32) as u32;
+        let (fx, fy) = (x.fract(), (v * N as f32).fract());
+        let d = (fx.min(1.0 - fx)).min(fy.min(1.0 - fy)) * 0.5 + 0.0010 * tfbm(u, v, [50, 50], 3, 161);
+        let k = smooth(0.0035, 0.0085, d);
+        let n = tfbm(u, v, [24, 24], 5, 162);
+        let g = tnoise(u * 380.0, v * 380.0, 380, 380, 163);
+        let stain = smooth(0.12, 0.6, tfbm(u, v, [5, 5], 5, 164));
+        let t = 0.90 + 0.17 * chance(id, 3) + if chance(id, 4) > 0.93 { 0.10 } else { 0.0 };
+        let slab = mix(scale(rgb(0x8d887d), t * (1.0 + 0.09 * n + 0.07 * g)), rgb(0x5f5b52), 0.38 * stain);
+        // (a slab lies a little askew)
+        let tilt = (chance(id, 5) - 0.5) * 0.003 * (fx - 0.5) + (chance(id, 6) - 0.5) * 0.003 * (fy - 0.5);
+        (mix(rgb(0x45423b), slab, k), 0.0045 * k + tilt + 0.0005 * g * k, 0.86, 1.0)
+    });
+    let mut r = Rng::new(165);
+    // chewing gum
+    for k in 0..260u32 {
+        let rad = r.range(0.006, 0.016);
+        let p = [r.f() * 4.0, r.f() * 4.0];
+        c.groove(&[p, [p[0] + 0.003, p[1]]], rad, 0.0, if chance(k, 9) < 0.7 { rgb(0x4d4a44) } else { rgb(0xa39f95) }, 0.35);
+    }
+    c
+}
+
 fn plaster() -> Canvas {
     Canvas::new(1024, 1024, [3.0; 2]).fill(|u, v| {
         let g = tfbm(u, v, [60, 60], 3, 141);
@@ -874,6 +907,24 @@ fn facade() -> Canvas {
             col = mix(col, rgb(0x8a8475), 0.35 * smooth(0.1, 0.7, tfbm(u, v, [70, 3], 3, 243)) * (1.0 - (y - 2.2) / 0.8));
         }
         (col, h, r, 1.0)
+    });
+    c
+}
+
+/// The light behind the windows of a front: its panes (nothing else on it is
+/// as smooth), one colour a cell, brighter under the ceiling, here and there
+/// a curtain or somebody's shelf before it.
+fn lit_panes(mut c: Canvas) -> Canvas {
+    c.each(|u, v, col, h, r, _| {
+        let pane = *r < 0.1;
+        let (i, j) = ((u * 2.0).floor() as u32, (v * 2.0).floor() as u32);
+        let (x, y) = ((u * 2.0).fract(), (v * 2.0).fract());
+        let light = [rgb(0xffcf96), rgb(0xffe6c4), rgb(0xffd9a6), rgb(0xfff0da)][(j * 2 + i) as usize % 4];
+        let room = 1.0 - 0.45 * smooth(0.2, 0.95, y);
+        let shelf = smooth(-0.15, 0.25, tnoise(x * 5.0, 0.5, 64, 64, 271) + 0.6 * smooth(0.5, 0.2, y));
+        let fold = 0.88 + 0.12 * (x * 70.0).sin();
+        *col = if pane { scale(light, room * fold * (0.55 + 0.45 * shelf)) } else { [0.0; 3] };
+        (*h, *r) = (0.0, 0.9);
     });
     c
 }

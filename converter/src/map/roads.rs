@@ -375,6 +375,69 @@ fn corner(a: V3, da: V3, b: V3, db: V3) -> Vec<(V3, V3)> {
     }).collect()
 }
 
+/// The hardest bend up or down a road may have: at its speed limit a car gets
+/// a quarter of its weight lighter or heavier there.
+fn softest(r: &BuiltRoad) -> f32 {
+    0.25 * 9.81 / (r.def.lanes.speed_kmh.clamp(40.0, 130.0) / 3.6).powi(2)
+}
+
+/// Takes the jolts out of a road: where it bends up or down harder than that
+/// its height gives way, a little at a time. Its ends stay, and so do the
+/// stations of `held` (they lie on another road) but for a few cm as long
+/// as that can be. Returns by
+/// how much each station went.
+fn eased(r: &BuiltRoad, held: &[(usize, f32)]) -> Option<Vec<f32>> {
+    const L: f32 = 4.0;
+    if r.race || r.pit || r.length < 4.0 * L || r.def.shape_terrain == Some(0.0) {
+        return None;
+    }
+    let most = softest(r) * L * L * 0.5;
+    let n = r.line.len();
+    // the stations `L` before and after each, with the share of the next one
+    let find = |s: f32| -> (usize, usize, f32) {
+        let s = if r.closed { s.rem_euclid(r.length) } else { s };
+        let k = r.line.partition_point(|x| x.s <= s).clamp(1, n) - 1;
+        let j = if k + 1 < n { k + 1 } else if r.closed { 0 } else { k };
+        let to = if j > k { r.line[j].s } else { r.length };
+        (k, j, if j == k { 0.0 } else { ((s - r.line[k].s) / (to - r.line[k].s).max(1e-3)).clamp(0.0, 1.0) })
+    };
+    let arms: Vec<Option<[(usize, usize, f32); 2]>> = r.line.iter().map(|x| (r.closed || (x.s > 0.05 && x.s < r.length - 0.05)).then(|| {
+        let l = if r.closed { L } else { L.min(x.s).min(r.length - x.s) };
+        // (next to an end over what is left)
+        (l > 1.0).then(|| [find(x.s - l), find(x.s + l)])
+    }).flatten()).collect();
+    let was: Vec<f32> = r.line.iter().map(|x| x.pos[1]).collect();
+    let mut room = vec![f32::INFINITY; n];
+    held.iter().for_each(|h| room[h.0] = 0.12);
+    let mut y = was.clone();
+    let mut any = false;
+    for turn in 0..900 {
+        let mut worst = 0.0f32;
+        let mut one = |k: usize, y: &mut Vec<f32>| {
+            let Some([a, b]) = arms[k] else { return };
+            let at = |q: (usize, usize, f32), y: &Vec<f32>| y[q.0] + (y[q.1] - y[q.0]) * q.2;
+            let e = (at(a, y) + at(b, y)) * 0.5 - y[k];
+            // (a real jump where the two cannot both be had: then the road
+            // comes off the other one after all)
+            let free = turn >= 250 && room[k] < 1e3;
+            let over = e.abs() - if free { 1.7 * most } else { most };
+            if free && over > 0.0 {
+                room[k] += 0.02;
+            }
+            if over > 0.0 {
+                worst = worst.max(over);
+                y[k] = (y[k] + 0.7 * over * e.signum()).clamp(was[k] - room[k], was[k] + room[k]);
+            }
+        };
+        if turn % 2 == 0 { (0..n).for_each(|k| one(k, &mut y)) } else { (0..n).rev().for_each(|k| one(k, &mut y)) }
+        if worst < 0.25 * most {
+            break;
+        }
+        any = true;
+    }
+    any.then(|| y.iter().zip(&was).map(|(a, b)| a - b).collect())
+}
+
 /// Everything about the roads of a project.
 /// Roads that lie over each other's edge without being joined (a map's side
 /// street beside a motorway) at two heights: a step of a metre in the
@@ -402,6 +465,20 @@ fn level_beside(roads: &mut [BuiltRoad]) {
             }
         }
     }
+    // ... and where two run through each other: the lesser one comes along
+    for a in 0..n {
+        for b in a + 1..n {
+            if roads[a].pit || roads[b].pit || bx[a][0] > bx[b][2] || bx[b][0] > bx[a][2] || bx[a][1] > bx[b][3] || bx[b][1] > bx[a][3] {
+                continue;
+            }
+            for (sa, sb) in crossings(&roads[a], &roads[b]) {
+                let less = (roads[a].race, roads[a].line[0].half) < (roads[b].race, roads[b].line[0].half);
+                let (x, sx, y, sy) = if less { (a, sa, b, sb) } else { (b, sb, a, sa) };
+                let k = roads[x].line.partition_point(|q| q.s < sx).min(roads[x].line.len() - 1);
+                joined.push((x, k, y, sy));
+            }
+        }
+    }
     let over: Vec<Vec<(f32, f32)>> = roads.iter().map(|r| r.bridges.clone()).collect();
     let bridged = |k: usize, s: f32| over[k].iter().any(|b| s > b.0 && s < b.1);
     // the bigger road stays
@@ -418,7 +495,7 @@ fn level_beside(roads: &mut [BuiltRoad]) {
                 if r.closed {
                     d = d.min(r.length - d);
                 }
-                let w = 1.0 - v::smooth(1.0, (dy.abs() * 16.0).max(20.0), d);
+                let w = 1.0 - v::smooth(1.0, (6.0 * dy.abs() / softest(r)).sqrt().max(dy.abs() * 16.0).clamp(20.0, 110.0), d);
                 best = best.max(w);
                 // (the nearest one counts most)
                 let q = w / (0.04 + d * d);
@@ -474,6 +551,14 @@ fn level_beside(roads: &mut [BuiltRoad]) {
                 s.pos[1] += d;
             }
             moved[a] = m;
+        }
+        // (before the lesser ones come to it)
+        if let Some(e) = eased(&roads[a], &at) {
+            any = true;
+            for (k, d) in e.iter().enumerate() {
+                roads[a].line[k].pos[1] += d;
+                moved[a][k] += d;
+            }
         }
     }
     if !any {
@@ -1227,16 +1312,44 @@ mod tests {
         }
     }
 
+    /// Two points of a road close together, one a metre higher: no jump at
+    /// its speed, and the street that crosses it there stays level with it.
+    #[test]
+    fn a_road_has_no_jolt() {
+        let mut p = Project { roads: vec![
+            road("fast", &[[0.0, 0.0, -200.0], [0.0, 0.0, -6.0], [0.0, 1.2, 4.0], [0.0, 1.0, 60.0], [0.0, 0.0, 200.0]], 9.0),
+            road("over", &[[-150.0, 1.0, 5.0], [0.0, 1.2, 4.0], [150.0, 1.0, 0.0]], 6.0),
+        ], ..Default::default() };
+        p.roads[0].lanes.speed_kmh = 90.0;
+        p.roads[1].lanes.speed_kmh = 50.0;
+        let r = build(&p);
+        for q in &r.roads {
+            let vv = (q.def.lanes.speed_kmh / 3.6).powi(2) / 9.81;
+            for i in 3..(q.length as usize / 2 - 3) {
+                let y = |d: f32| q.at(i as f32 * 2.0 + d).pos[1];
+                let g = (y(-4.0) - 2.0 * y(0.0) + y(4.0)) / 16.0 * vv;
+                assert!(g.abs() < 0.5, "{} at {}: {g:.2} g", q.id, i * 2);
+            }
+        }
+        let c = crossings(&r.roads[0], &r.roads[1]);
+        let (a, b) = (r.roads[0].at(c[0].0).pos[1], r.roads[1].at(c[0].1).pos[1]);
+        assert!(c.len() == 1 && (a - b).abs() < 0.08, "{a} {b}");
+        // (and its ends stay)
+        assert!(r.roads[0].at(0.0).pos[1].abs() < 1e-3 && r.roads[0].at(400.0).pos[1].abs() < 0.02);
+    }
+
     /// Two streets part at a narrow angle, one climbing and one falling: no
     /// step as long as one lies on the other.
     #[test]
     fn a_fork_has_no_step() {
         let at = |a: f32, d: f32, y: f32| [d * a.to_radians().sin(), y, d * a.to_radians().cos()];
-        let p = Project { roads: vec![
+        // (streets: at 80 km/h a fork like that would throw a car in the air)
+        let mut p = Project { roads: vec![
             road("up", &[at(0.0, 0.0, 0.0), at(0.0, 40.0, 4.0), at(0.0, 120.0, 10.0)], 7.0),
             road("down", &[at(0.0, 0.0, 0.0), at(18.0, 40.0, -4.0), at(18.0, 120.0, -10.0)], 6.0),
             road("to", &[at(180.0, 100.0, 0.0), at(180.0, 50.0, 0.0), at(0.0, 0.0, 0.0)], 7.0),
         ], ..Default::default() };
+        p.roads.iter_mut().for_each(|r| r.lanes.speed_kmh = 40.0);
         let r = build(&p);
         let (a, b) = (&r.roads[0], &r.roads[1]);
         let mut over = 0;
@@ -1431,5 +1544,40 @@ mod tests {
         let r = build(&p);
         assert_eq!(r.route(0, true), vec![(0, true), (1, true)]);
         assert_eq!(r.route(0, false), vec![(0, true)]);
+    }
+
+    /// How the roads of a map drive at their own limits: ACECONV_RIDE_OF=<dir>.
+    #[test]
+    #[ignore]
+    fn ride_of() {
+        let p = Project::read(std::path::Path::new(&std::env::var("ACECONV_RIDE_OF").unwrap())).unwrap();
+        let rs = build(&p);
+        let mut up: Vec<(f32, String)> = Vec::new();
+        let (mut side, mut kink, mut long) = (Vec::new(), Vec::new(), 0.0);
+        for r in rs.roads.iter().filter(|r| !r.race && !r.pit && r.length > 30.0) {
+            let vv = (r.def.lanes.speed_kmh.clamp(30.0, 130.0) / 3.6).powi(2) / 9.81;
+            let n = ((r.length - 12.0) / 2.0) as usize;
+            long += r.length;
+            for i in 0..n {
+                let s = 6.0 + i as f32 * 2.0;
+                let (a, b, c) = (r.at(s - 4.0), r.at(s), r.at(s + 4.0));
+                let g = (a.pos[1] - 2.0 * b.pos[1] + c.pos[1]) / 16.0 * vv;
+                let say = || format!("{} {:?} s {s:.0} of {:.0} at {:.0},{:.0} {:.0} km/h", r.id, r.def.name, r.length, b.pos[0], b.pos[2], r.def.lanes.speed_kmh);
+                up.push((g, say()));
+                side.push((b.curv.abs() * vv, say()));
+                // the curve tightens this fast (1/m over 4 m)
+                kink.push(((r.at(s + 2.0).curv - r.at(s - 2.0).curv).abs(), say()));
+            }
+        }
+        let n = up.len().max(1) as f32;
+        let share = |l: &[(f32, String)], f: &dyn Fn(f32) -> bool| l.iter().filter(|x| f(x.0)).count() as f32 / n * 100.0;
+        println!("  {:.1} km; light over 0.35 g {:.2} %, over 0.7 g {:.2} %; pressed over 0.5 g {:.2} %; side over 0.6 g {:.2} %, over 1 g {:.2} %; kinks over 0.03 {:.2} %", long / 1000.0,
+            share(&up, &|g| g < -0.35), share(&up, &|g| g < -0.7), share(&up, &|g| g > 0.5), share(&side, &|g| g > 0.6), share(&side, &|g| g > 1.0), share(&kink, &|g| g > 0.03));
+        up.sort_by(|a, b| a.0.total_cmp(&b.0));
+        kink.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut seen = std::collections::BTreeSet::new();
+        for (g, t) in up.iter().filter(|x| seen.insert(x.1.split(' ').next().unwrap().to_string())).take(8) { println!("  light {g:.2} g {t}"); }
+        let mut seen = std::collections::BTreeSet::new();
+        for (g, t) in kink.iter().filter(|x| seen.insert(x.1.split(' ').next().unwrap().to_string())).take(5) { println!("  kink {g:.3} {t}"); }
     }
 }

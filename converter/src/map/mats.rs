@@ -12,12 +12,18 @@ pub enum Look {
     Leaves,
     /// shines by itself
     Glow(f32),
+    /// a house front with the light on behind its windows
+    Lit(f32),
 }
+
+/// How bright a lit window is. A material's own light stays the same while the
+/// eye opens a hundredfold for the night: nothing of this is seen by day.
+const LAMPLIGHT: f32 = 0.002;
 
 /// (material, picture, tint, roughness (0 = the picture's own), metal, look)
 pub type Def = (&'static str, &'static str, u32, f32, f32, Look);
 
-pub const DEFS: [Def; 72] = [
+pub const DEFS: [Def; 83] = [
     ("concrete", "concrete", 0xffffff, 0.0, 0.0, Look::Solid),
     ("concrete_dark", "concrete", 0xb0b0b0, 0.0, 0.0, Look::Solid),
     ("steel", "metal_plain", 0xf2f4f6, 0.0, 0.55, Look::Solid),
@@ -66,7 +72,7 @@ pub const DEFS: [Def; 72] = [
     ("tyres", "tyres", 0xffffff, 0.0, 0.0, Look::Solid),
     ("kerb", "kerb", 0xffffff, 0.0, 0.0, Look::Solid),
     ("road_asphalt", "road_asphalt", 0xffffff, 0.85, 0.0, Look::Solid),
-    ("stone", "stone", 0xffffff, 0.0, 0.0, Look::Solid),
+    ("stone", "stone", 0xfff0dc, 0.0, 0.0, Look::Solid),
     ("glass", "metal_plain", 0x2a3238, 0.06, 0.0, Look::Solid),
     ("signs", "signs", 0xffffff, 0.45, 0.0, Look::Cut),
     ("signs_back", "signs", 0x8a8d90, 0.5, 0.0, Look::Cut),
@@ -91,7 +97,23 @@ pub const DEFS: [Def; 72] = [
     ("ground_soil", "det_soil", 0x9a7c5c, 0.95, 0.0, Look::Solid),
     ("cobbles", "road_cobbles", 0xffffff, 0.0, 0.0, Look::Solid),
     ("road_concrete", "road_concrete", 0xffffff, 0.0, 0.0, Look::Solid),
+    ("facade_white_lit", "facade", 0xffffff, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("facade_cream_lit", "facade", 0xf6ead0, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("facade_ochre_lit", "facade", 0xe6c088, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("facade_rose_lit", "facade", 0xdca48e, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("facade_grey_lit", "facade", 0xc6ccd0, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("facade_green_lit", "facade", 0xc3ccae, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("front_white_lit", "front", 0xffffff, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("front_sand_lit", "front", 0xe9d9ba, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("front_brick_lit", "front", 0xb98672, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("front_grey_lit", "front", 0xb9bfc4, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
+    ("front_dark_lit", "front", 0x8b9299, 0.0, 0.0, Look::Lit(LAMPLIGHT)),
 ];
+
+/// A front's material with the light on.
+pub fn lit(name: &str) -> Option<&'static str> {
+    DEFS.iter().find(|d| matches!(d.5, Look::Lit(_)) && d.0.strip_suffix("_lit") == Some(name)).map(|d| d.0)
+}
 
 pub fn get(name: &str) -> Option<&'static Def> {
     DEFS.iter().find(|d| d.0 == name)

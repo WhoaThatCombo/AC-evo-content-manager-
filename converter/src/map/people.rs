@@ -141,6 +141,8 @@ pub struct Person {
     /// degrees, 0 = +z; None = towards the nearest road
     pub yaw: Option<f32>,
     pub pose: Pose,
+    /// which of the pose's figures; None = by chance
+    pub who: Option<u32>,
 }
 
 /// One of the game's figures put down as it is: not on the ground, not
@@ -340,7 +342,7 @@ pub fn place(track: &str, persons: &[Person], crowds: &[Crowd], parked: &[Parked
     for (i, p) in persons.iter().enumerate() {
         let mut rng = Rng::new(i as u32, crate::ids::fnv1a64(&format!("{:.1} {:.1}", p.pos[0], p.pos[2])));
         let figs = p.pose.figures(false);
-        let fig = &figs[rng.pick(figs.len())];
+        let fig = &figs[p.who.map_or_else(|| rng.pick(figs.len()), |w| w as usize % figs.len())];
         let pos = ground(p.pos).map_or(p.pos, |g| g.0);
         let yaw = p.yaw.unwrap_or_else(|| near.at(pos).map_or(0.0, |r| towards(pos, r.1) + p.pose.turned()));
         put(fig, pos, yaw);

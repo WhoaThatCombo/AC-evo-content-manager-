@@ -15,7 +15,7 @@ use super::matout::Store;
 use super::meshout::{self, Buf, Flags, Level};
 use super::project::{Ground as Painted, Project};
 use super::props::{self, Put, Shapes};
-use super::roadmesh::{self, LineColour, Skin};
+use super::roadmesh::{self, LineColour, Part, Skin};
 use super::roads::{self, Index, Paving};
 use super::terrain::{self, Land};
 use super::v::{self, V3};
@@ -145,6 +145,7 @@ fn levelled<'a>(p: &mut Project, painted: Painted, ix: &'a Index<'a>, report: &m
         report.push(format!("level ground under {} building(s) and place(s)", level.iter().filter(|q| q.rise == 0.0).count()));
         let was = Land::new(land.ground.clone(), ix);
         land.pads = pads::Pads::new(level).ending(&was);
+        land.walls = super::walls::find(&land);
         pads::shift(p, &|x, z| was.height(x, z), &|x, z| land.height(x, z));
     }
     land.fields = fields::read(p);
@@ -178,7 +179,8 @@ pub fn holes_of(mut p: Project) -> Result<Vec<(V3, Option<f32>)>> {
 
 #[cfg(test)]
 pub fn holes_in(p: &Project, land: &Land, ix: &Index) -> Vec<(V3, Option<f32>)> {
-    let (ground, parts, under) = (terrain::mesh(land), roadmesh::build(ix.roads, land), gaps::under(ix));
+    let (parts, under) = (roadmesh::build(ix.roads, land), gaps::under(ix));
+    let ground = terrain::mesh(land, &terrain::Strips::among(&parts));
     let tunnels = tunnel::build(ix.roads, land);
     let all = ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))).chain(under.iter().map(|u| (&u.2, u.1)))
         .chain(tunnels.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")]));
@@ -201,7 +203,8 @@ pub fn race_of(mut p: Project) -> Result<(Vec<V3>, Vec<(String, Vec<V3>)>, Vec<V
     };
     let ix = Index::new(&rs, 75.0);
     let land = levelled(&mut p, painted, &ix, &mut Vec::new());
-    let (ground, parts) = (terrain::mesh(&land), roadmesh::build(&rs, &land));
+    let parts = roadmesh::build(&rs, &land);
+    let ground = terrain::mesh(&land, &terrain::Strips::among(&parts));
     let ks = kinds();
     let g = Ground::from_triangles(drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s))))), ks.iter().map(|k| k.track()).collect());
     let Some(mut q) = lines::path(&p, &rs) else { return Ok(Default::default()) };
@@ -280,9 +283,24 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     let p = p;
     lap(&mut t, "level places");
     progress(0.06, "Shaping the ground");
-    let ground = terrain::mesh(&land);
+    let mut parts = roadmesh::build(&rs, &land);
+    let strips = terrain::Strips::among(&parts);
+    lap(&mut t, "road meshes");
+    let ground = terrain::mesh(&land, &strips);
     lap(&mut t, "ground meshes");
-    let parts = roadmesh::build(&rs, &land);
+    parts.extend(super::walls::build(&land));
+    let long = land.walls.iter().flatten().flatten().map(|w| w.1 - w.0).sum::<f32>();
+    if long > 0.0 {
+        report.push(format!("{long:.0} m of walls hold the land back beside the streets"));
+        if std::env::var_os("ACECONV_TIMES").is_some() {
+            for (ri, l) in land.walls.iter().enumerate() {
+                l.iter().enumerate().flat_map(|(k, l)| l.iter().map(move |w| (k, w))).for_each(|(k, w)| {
+                    let q = rs.roads[ri].at((w.0 + w.1) * 0.5).pos;
+                    eprintln!("  wall {} {} {:.0}..{:.0} at {:.0},{:.1},{:.0}", rs.roads[ri].id, ["left", "right"][k], w.0, w.1, q[0], q[1], q[2]);
+                });
+            }
+        }
+    }
     let tunnels = tunnel::build(&rs, &land);
     for (r, l) in rs.roads.iter().zip(&land.bores).filter(|x| !x.0.tunnels.is_empty()) {
         let (want, got) = (r.tunnels.iter().map(|b| b.1 - b.0).sum::<f32>(), l.iter().map(|b| b.1 - b.0).sum::<f32>());
@@ -433,6 +451,11 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
         }
     }
     lap(&mut t, "holes");
+    let lively = super::life::add(&p, &rs, &land, &mut puts, &mut shapes, &mut store, &g);
+    if lively.lamps + lively.trees + lively.cars.len() + lively.people.len() > 0 {
+        report.push(format!("along the streets: {} lamps, {} trees, {} parked cars, {} people", lively.lamps, lively.trees, lively.cars.len(), lively.people.len()));
+    }
+    lap(&mut t, "street life");
     let n = roadside::thickets(&rs, &land, &mut puts, &mut shapes, &mut store, &g);
     if n > 0 {
         report.push(format!("{n} bushes along the country roads"));
@@ -473,7 +496,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
         meshes.push(Mesh { name: c.name, material: tiles[&c.tile].clone(), surface: Some(c.surface), buf: c.buf, cast: true, lod: true });
     }
     let mut skins: BTreeMap<Skin, String> = BTreeMap::new();
-    for part in parts {
+    for part in joined(parts) {
         let m = match &part.skin {
             Skin::Ground(t) => tiles[t].clone(),
             s => match skins.get(s) {
@@ -606,7 +629,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
         write_file(&out, "ui\\look.json", serde_json::to_string(&props::stand_ins(&shapes, &id))?.as_bytes())?;
     }
     notes.extend(shapes.notes.iter().cloned());
-    let life = roam::add(&p, &rs, None, &g, game.map(|x| x.0), &mut b);
+    let life = roam::add(&p, &rs, None, &g, game.map(|x| x.0), lively, &mut b);
     notes.extend(life.notes.iter().cloned());
     report.extend(life.report.iter().cloned());
     if puts.iter().any(|q| q.solid) || life.walls {
@@ -837,6 +860,28 @@ fn around(rs: &roads::Roads) -> Painted {
     Painted { nx, nz, cell: c, x0: ((lo[0] - m) / c).floor() * c, z0: ((lo[1] - m) / c).floor() * c, h: vec![(y / n as f64) as f32; nx * nz], paint: vec![0; nx * nz], water: None }
 }
 
+/// The parts of a block that look and drive alike in one mesh. The game pays
+/// for each mesh on its own, seen or not: a city of 5300 (every crossing,
+/// corner and line had one) ran at 75 pictures a second on a card that was
+/// half asleep.
+fn joined(parts: Vec<Part>) -> Vec<Part> {
+    let mut all: BTreeMap<(Skin, Option<&'static str>, bool, (i32, i32)), Buf> = BTreeMap::new();
+    for p in parts {
+        if p.buf.is_empty() {
+            continue;
+        }
+        let (lo, hi) = p.buf.bounds();
+        let c = |k: usize| ((lo[k] + hi[k]) * 0.5 / terrain::CHUNK).floor() as i32;
+        all.entry((p.skin, p.surface, p.cast, (c(0), c(2)))).or_default().add(&p.buf, |q| q, |n| n);
+    }
+    all.into_iter().map(|((skin, surface, cast, (x, z)), buf)| {
+        let what = match &skin {
+            Skin::Paved(_) | Skin::Raced => "road", Skin::Joint(_) => "joint", Skin::Ground(_) => "side", Skin::Slabs => "pavement", Skin::Kerb => "kerb", Skin::Line(_) => "paint", Skin::Concrete => "concrete", Skin::Stone => "stone", Skin::Edge(_) => "fray",
+        };
+        Part { name: format!("{what}_{x}_{z}"), skin, surface, buf, cast }
+    }).collect()
+}
+
 /// The material of a road part.
 pub(super) fn skin(s: &Skin, store: &mut Store) -> String {
     let asphalt = Some(("det_asphalt", 1.6));
@@ -873,6 +918,11 @@ pub(super) fn skin(s: &Skin, store: &mut Store) -> String {
             store.decal(n, &pic, t, 0.6)
         }
         Skin::Concrete => store.own("concrete"),
+        Skin::Stone => store.own("stone"),
+        Skin::Slabs => {
+            let pic = store.own_picture("pavement");
+            store.layered("pavement", &pic, [0.86, 0.85, 0.83], [None; 3], "", 0.86)
+        }
         Skin::Edge(race) => {
             let pic = store.own_picture(if *race { "edge_swept" } else { "edge_frayed" });
             store.decal(if *race { "edge_swept" } else { "edge_frayed" }, &pic, one, 0.95)

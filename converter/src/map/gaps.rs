@@ -608,7 +608,8 @@ mod tests {
             let (a, b) = land.bores[0][0];
             assert!(b - a > 90.0 && b - a < 230.0, "{a} {b}");
             assert!((land.height(0.0, 0.0) - 30.0).abs() < 0.2);
-            let (ground, parts, t) = (terrain::mesh(&land), roadmesh::build(&rs, &land), tunnel::build(&rs, &land));
+            let (parts, t) = (roadmesh::build(&rs, &land), tunnel::build(&rs, &land));
+            let ground = terrain::mesh(&land, &terrain::Strips::among(&parts));
             let mut tris = build::drive_on(ground.iter().map(|c| (&c.buf, c.surface)).chain(parts.iter().filter_map(|c| c.surface.map(|s| (&c.buf, s)))));
             let hill = Ground::from_triangles(tris.clone(), vec![true; 32]);
             tris.extend(build::drive_on(t.iter().flat_map(|t| [(&t.lining, "WALL"), (&t.walls, "WALL")])));

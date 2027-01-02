@@ -20,6 +20,7 @@ pub mod houses;
 pub mod gamethings;
 pub mod import;
 pub mod library;
+pub mod life;
 pub mod lift;
 pub mod lines;
 pub mod mats;
@@ -53,6 +54,7 @@ pub mod traffic;
 pub mod tunnel;
 pub mod trees;
 pub mod v;
+pub mod walls;
 pub mod water;
 
 pub use build::{build, build_with, Built, Options};

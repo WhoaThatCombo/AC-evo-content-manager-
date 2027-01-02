@@ -27,6 +27,10 @@ pub enum Skin {
     Kerb,
     Line(LineColour),
     Concrete,
+    /// masonry (walls.rs)
+    Stone,
+    /// a pavement's slabs
+    Slabs,
     /// grit, earth and stalks over a road's edge (a see-through picture):
     /// true = a race track's, which is swept
     Edge(bool),
@@ -56,6 +60,8 @@ pub struct Part {
 
 /// Tarmac among the ground kinds (project.rs `PAINT`).
 const PAVED: u8 = 6;
+/// ... and a pavement.
+const PAVEMENT: u8 = 7;
 
 /// Length of one road mesh (m).
 const LONG: f32 = 160.0;
@@ -305,8 +311,11 @@ fn strip(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: b
     // (nor does it stick out over a lower road like a shelf; over a tunnel the
     // land goes on)
     let covered = |p: V3| land.roads.near(p[0], p[2]).iter().any(|n| n.out < -0.06 && (-1.5..4.5).contains(&(p[1] - n.y)) && ((n.y - p[1]).abs() < 1.5 || n.road.is_none_or(|r| land.in_bore(r, n.s).is_none())));
+    let mut along = 0.0;
     for w in edge.windows(2) {
         let (a, c) = (&w[0], &w[1]);
+        let (from, to) = (along, along + v::flat(a.0, c.0));
+        along = to % 400.0;
         for k in 0..prof.len() - 1 {
             let q = [pt(a, k), pt(a, k + 1), pt(c, k + 1), pt(c, k)];
             let mid = v::mul(v::add(v::add(q[0], q[1]), v::add(q[2], q[3])), 0.25);
@@ -322,8 +331,15 @@ fn strip(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: b
                 continue;
             }
             let (cx, cz) = ((mid[0] / terrain::CHUNK).floor() as i32, (mid[2] / terrain::CHUNK).floor() as i32);
-            let b = out.at(format!("{name}_{cx}_{cz}"), Skin::Ground(t), Some(terrain::SURFACE[kind as usize]), false);
-            let i = q.map(|p| b.vert(p, land.normal(p[0], p[2], 0.5), terrain::uv_of(t, p[0], p[2])));
+            // (not where it lies closer to another road's edge: that one's
+            // own slabs lie there)
+            let own = 0.5 * (prof[k].0 + prof[k + 1].0);
+            let slabs = kind == PAVEMENT && !land.given && k + 2 < prof.len() && land.roads.near(mid[0], mid[2]).iter().all(|n| n.out > own - 0.45);
+            let b = out.at(format!("{name}_{cx}_{cz}"), if slabs { Skin::Slabs } else { Skin::Ground(t) }, Some(terrain::SURFACE[kind as usize]), false);
+            let (d0, d1) = (prof[k].0.max(a.2) / 4.0, prof[k + 1].0.max(a.2) / 4.0);
+            let uv = [[d0, from / 4.0], [d1, from / 4.0], [d1, to / 4.0], [d0, to / 4.0]];
+            let mut j = 0;
+            let i = q.map(|p| { j += 1; b.vert(p, land.normal(p[0], p[2], 0.5), if slabs { uv[j - 1] } else { terrain::uv_of(t, p[0], p[2]) }) });
             // seen from above: left edges run out to the left
             let o = if left { [0, 3, 2, 1] } else { [0, 1, 2, 3] };
             let n = v::cross(v::sub(q[o[1]], q[o[0]]), v::sub(q[o[2]], q[o[0]]));
@@ -853,7 +869,7 @@ mod tests {
         assert!(has(&|p| p.skin == Skin::Joint(Paving::Asphalt)) && has(&|p| matches!(p.skin, Skin::Ground(_))) && has(&|p| p.skin == Skin::Line(LineColour::White)));
         // drive across everything on a line: the surface never steps
         let tris: Vec<crate::track::ground::Tri> = parts.iter().filter(|p| p.surface.is_some()).flat_map(|p| p.buf.idx.chunks_exact(3).map(|t| crate::track::ground::Tri { v: [0, 1, 2].map(|k| p.buf.pos[t[k] as usize]), surface: 0 }).collect::<Vec<_>>())
-            .chain(terrain::mesh(&land).iter().flat_map(|c| c.buf.idx.chunks_exact(3).map(|t| crate::track::ground::Tri { v: [0, 1, 2].map(|k| c.buf.pos[t[k] as usize]), surface: 0 }).collect::<Vec<_>>())).collect();
+            .chain(terrain::mesh(&land, &terrain::Strips::among(&parts)).iter().flat_map(|c| c.buf.idx.chunks_exact(3).map(|t| crate::track::ground::Tri { v: [0, 1, 2].map(|k| c.buf.pos[t[k] as usize]), surface: 0 }).collect::<Vec<_>>())).collect();
         let g = crate::track::Ground::from_triangles(tris, vec![true]);
         for x in [-20.0f32, 0.0, 3.0] {
             let mut last: Option<f32> = None;

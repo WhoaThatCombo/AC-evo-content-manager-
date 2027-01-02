@@ -218,6 +218,14 @@ impl Store {
             var(&mut m, "EmissiveColor", &[tint[0], tint[1], tint[2], 1.0]);
             var(&mut m, "EmissiveIntensity", &[i]);
         }
+        if let (Look::Lit(i), Some(of)) = (look, mats::get(name)) {
+            let g = self.own_picture(&format!("{}_glow", of.1));
+            slot(&mut m, "EmissiveMap", &g.albedo);
+            var(&mut m, "HasEmissiveMap", &[1.0]);
+            var(&mut m, "Modulation_Emissive", &[1.0]);
+            var(&mut m, "EmissiveColor", &[1.0; 4]);
+            var(&mut m, "EmissiveIntensity", &[i]);
+        }
         let cut = matches!(look, Look::Cut | Look::Leaves);
         if cut {
             // alpha to coverage, both sides (materials.rs set_render_state)

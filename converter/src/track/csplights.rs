@@ -44,6 +44,8 @@ const INSTANCE_MIN: usize = 8;
 /// At most this many instanced lights per track (ours: stock tracks carry
 /// up to about 700 in all); bigger CSP series are thinned evenly.
 const MAX_INSTANCES: usize = 1000;
+/// ... and on a map of our own, whose lamps reach no farther than their street.
+pub const MANY: usize = 3000;
 const CSP_MEDIAN: f32 = 0.045;
 
 #[derive(Clone, Debug)]
@@ -334,6 +336,10 @@ pub(crate) fn light_data(l: &Lamp) -> Msg {
 
 /// Add the lights to the builder's `decor_lights` container.
 pub fn add(b: &mut SceneBuilder, groups: &[Group]) -> Report {
+    add_most(b, groups, MAX_INSTANCES)
+}
+
+pub fn add_most(b: &mut SceneBuilder, groups: &[Group], most: usize) -> Report {
     let mut rep = Report { singles: 0, instanced: 0, instances: 0, skipped: Vec::new() };
     if groups.is_empty() {
         return rep;
@@ -342,7 +348,7 @@ pub fn add(b: &mut SceneBuilder, groups: &[Group]) -> Report {
     b.declare(CONTAINER, "Light");
     b.declare(CONTAINER, "InstancedLight");
     let total: usize = groups.iter().filter(|g| g.lamps.len() >= INSTANCE_MIN).map(|g| g.lamps.len()).sum();
-    let stride = total.div_ceil(MAX_INSTANCES).max(1);
+    let stride = total.div_ceil(most).max(1);
     if stride > 1 {
         rep.skipped.push(format!("{total} series lights thinned to every {stride}th"));
     }
