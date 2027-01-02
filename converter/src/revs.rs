@@ -23,6 +23,7 @@ pub const CARS: &[Rev] = &[
     rev(1, 1_798_148_995, "clutches, gearboxes, tyres, brakes and aero drive as they should"),
     rev(2, 1_798_604_037, "readable dials, tail lamps and indicators that light up, clear windows"),
     rev(3, 1_798_621_229, "clean reflections on the paint from a distance"),
+    rev(4, 1_798_895_172, "headlamps that light the road on flat noses and with pop-up lamps"),
 ];
 pub const TRACKS: &[Rev] = &[
     rev(1, 1_798_148_995, "pit lanes that work, grass you can drive on, no tracks that are dark at noon"),

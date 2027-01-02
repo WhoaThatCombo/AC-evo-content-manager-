@@ -1301,11 +1301,16 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
     let ep = format!("{base}\\meshes\\{stem}_exterior.mesh");
     let lamp_names: HashSet<&str> = sec_funcs.keys().map(|s| s.as_str()).collect();
     let mut lamp_pts: Vec<([f32; 3], BTreeSet<Func>)> = Vec::new();
+    let mut body: Vec<[[f32; 3]; 3]> = Vec::new();
     if let Some(mut top) = files.get(&ep).and_then(|b| Msg::parse(b).ok()) {
         for (li, i) in top.idx(5).into_iter().enumerate() {
             let lod = top.open(i)?;
             let pos = fx::stream(lod, 5);
             let nv = pos.len() / 3;
+            if li == 0 {
+                let ix = lod.bytes(11).map(crate::io::pb::varints).unwrap_or_default();
+                body = ix.chunks_exact(3).filter(|t| t.iter().all(|v| (*v as usize) < nv)).map(|t| [0, 1, 2].map(|i| { let v = t[i] as usize; [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]] })).collect();
+            }
             let mut col = fx::stream(lod, 13);
             col.resize(nv * 4, 0.0);
             for (name, vs) in fx::section_vertices(lod) {
@@ -1390,6 +1395,11 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
     let tail = |p: &[f32; 3], fs: &BTreeSet<Func>| (fs.contains(&Func::Tail) || fs.contains(&Func::Brake)) && p[2] < 0.0;
     for (name, loc, left) in [("front left", 0u64, true), ("front right", 1, false)] {
         if let Some(c) = mean(&|p, fs| head(p, fs) && (p[0] > 0.0) == left) {
+            let front = reach(lamp_pts.iter().filter(|(p, fs)| head(p, fs) && (p[0] > 0.0) == left).map(|(p, _)| p[2]).collect());
+            let (c, moved) = beam_from(c, front, popups, &body);
+            if moved > 0.0 && left {
+                notes.push(format!("lights: the bodywork stood {:.0} cm before the headlamps' glass, the beams start before it", moved * 100.0));
+            }
             let fun: Vec<u64> = [(Func::Low, 1u64), (Func::High, 2), (Func::Drl, 0)].iter().filter(|(f, _)| lp.has(*f)).map(|x| x.1).collect();
             lights.push(mk(name, loc, c, rot_front, &fun, Some(front_tint.unwrap_or(WARM))));
         }
@@ -1421,6 +1431,50 @@ pub fn write(files: &mut Files, id: &str, stem: &str, plan: &Plan, insts: &[Inst
 /// intensities `strong` (`strength`). The first stage is the switch's off
 /// position: no tail lamps there (0 of 73 stock cars; daylight lamps on 36).
 /// Unknown fields of the template (the donor's) are kept.
+/// The front of a lamp: its foremost points but for the odd one.
+fn reach(mut z: Vec<f32>) -> f32 {
+    z.sort_by(f32::total_cmp);
+    z.get(((z.len() as f32 * 0.98) as usize).min(z.len().saturating_sub(1))).copied().unwrap_or(0.0)
+}
+
+/// Where a headlamp's beam starts. The car's own body throws its shadow: a
+/// beam that started in the middle of the lamp's mesh, 15 to 35 cm behind the
+/// glass, had a wedge cut out of it on an Aventador. The game's 79
+/// cars have it 2 cm behind the foremost glass (-7 to 19), and with pop-up
+/// lamps 13 cm over and 8 cm behind where the lamp lies when shut (mx5_na,
+/// countach). Ours starts at the glass, or before whatever of the body still
+/// stands in its way. (the place, how far it had to go)
+fn beam_from(mean: [f32; 3], front: f32, popups: bool, body: &[[[f32; 3]; 3]]) -> ([f32; 3], f32) {
+    let c = if popups { [mean[0], mean[1] + 0.13, front - 0.08] } else { [mean[0], mean[1], front + 0.02] };
+    let near: Vec<&[[f32; 3]; 3]> = body.iter().filter(|t| t.iter().any(|p| p[2] > c[2] - 0.05 && (p[0] - c[0]).abs() < 0.9 && (p[1] - c[1]).abs() < 0.7)).collect();
+    // (ahead, to both sides, and to the road)
+    let way = [(0.0f32, -0.05f32), (0.25, -0.05), (-0.25, -0.05), (0.0, -0.17), (0.0, 0.02)];
+    let shut = |z: f32| way.iter().filter(|(x, y)| near.iter().any(|t| hits([c[0], c[1], z], [*x, *y, 1.0], t))).count();
+    let mut go = 0.0;
+    while go < 0.6 && shut(c[2] + go) > 1 {
+        go += 0.03;
+    }
+    if go >= 0.6 { (c, 0.0) } else { ([c[0], c[1], c[2] + go], go) }
+}
+
+/// Does a ray meet a triangle ahead of it?
+fn hits(o: [f32; 3], d: [f32; 3], t: &[[f32; 3]; 3]) -> bool {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (e, f) = (sub(t[1], t[0]), sub(t[2], t[0]));
+    let p = cross(d, f);
+    let det = dot(e, p);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let s = sub(o, t[0]);
+    let u = dot(s, p) / det;
+    let q = cross(s, e);
+    let v = dot(d, q) / det;
+    (0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && dot(f, q) / det > 1e-3
+}
+
 fn lighting_system(tmpl: &Msg, lp: &LampPlan, popups: bool, strong: &BTreeMap<Func, f32>) -> Msg {
     let at = |f: Func| strong.get(&f).copied().unwrap_or_else(|| strength(f, Lit::default()));
     let entry = |f: u64, on: f32, emitter: f32, blinker: Option<(&str, f32)>, popup: bool| -> Msg {
@@ -1720,5 +1774,65 @@ mod tests {
         // both words, or a low-beam and a high-beam keyword: low
         assert_eq!(name_func("lowbeam_highbeam"), Some(Func::Low));
         assert_eq!(name_func("hb_lowbeam_L"), Some(Func::Low));
+    }
+
+    #[test]
+    fn a_beam_starts_before_the_glass_and_the_body() {
+        // a wall of bodywork from x 0.2 to 1, up to a height, 20 cm before the lamp
+        let wall = |top: f32, z: f32| vec![[[0.2, 0.0, z], [1.0, 0.0, z], [0.2, top, z]], [[1.0, 0.0, z], [1.0, top, z], [0.2, top, z]]];
+        let mean = [0.64, 0.5, 1.96];
+        // nothing in the way: at the glass
+        let at = |c: [f32; 3], z: f32| (c[2] - z).abs() < 1e-3 && c[..2] == mean[..2];
+        let (c, go) = beam_from(mean, 2.11, false, &wall(0.3, 2.3));
+        assert!(at(c, 2.13) && go == 0.0);
+        // a bumper as high as the lamp: before it
+        let (c, go) = beam_from(mean, 2.11, false, &wall(0.9, 2.3));
+        assert!(c[2] > 2.3 && c[2] < 2.36 && go > 0.1, "{c:?} {go}");
+        // a wall without end: back to the glass rather than far off
+        let many: Vec<_> = (0..30).flat_map(|k| wall(0.9, 2.2 + k as f32 * 0.03)).collect();
+        assert!(at(beam_from(mean, 2.11, false, &many).0, 2.13));
+        // a pop-up lamp is higher when it is open
+        let c = beam_from([0.52, 0.57, 1.68], 1.89, true, &[]).0;
+        assert!((c[1] - 0.70).abs() < 0.01 && (c[2] - 1.81).abs() < 0.01);
+        assert!((reach((0..100).map(|k| k as f32 * 0.01).chain([9.0]).collect()) - 0.99).abs() < 0.03);
+    }
+
+    /// Where the lights of cars stand against their lamps: ACECONV_LAMPS =
+    /// a package, ACECONV_CARS = ids (the game's own all without it).
+    #[test]
+    #[ignore]
+    fn lights_against_lamps_of() {
+        let pkg = crate::io::kspkg::Pkg::open(std::path::Path::new(&std::env::var("ACECONV_LAMPS").unwrap())).unwrap();
+        let want = std::env::var("ACECONV_CARS").unwrap_or_default();
+        let list: Vec<String> = pkg.entries.iter().map(|e| e.path.replace('/', "\\")).filter(|p| p.starts_with("content\\cars\\") && p.ends_with(".actor") && p.matches('\\').count() == 3).collect();
+        for p in list.iter().filter(|p| want.is_empty() || want.split(',').any(|w| p.contains(w))) {
+            let Some(a) = pkg.find(p).and_then(|e| pkg.read(e).ok()).and_then(|b| Msg::parse(&b).ok()) else { continue };
+            let Some(car) = a.sub(103) else { continue };
+            let id = p.split('\\').nth(2).unwrap();
+            let Some(mp) = list_mesh(&pkg, id) else { println!("{id}: no mesh"); continue };
+            let Some(top) = pkg.find(&mp).and_then(|e| pkg.read(e).ok()).and_then(|b| Msg::parse(&b).ok()) else { continue };
+            let Some(lod) = top.subs(5).into_iter().next() else { continue };
+            let (pos, col) = (fx::stream(&lod, 5), fx::stream(&lod, 13));
+            let nose = pos.chunks_exact(3).map(|q| q[2]).fold(f32::MIN, f32::max);
+            for l in car.subs(2) {
+                if l.varint(6).unwrap_or(0) > 1 { continue; }
+                let Some(t) = l.sub(3) else { continue };
+                let (c, r) = fx::transform_of(&t);
+                // (the front lamp vertices of that side)
+                let z: Vec<f32> = pos.chunks_exact(3).zip(col.chunks_exact(4)).filter(|(q, k)| k[3] > 0.003 && k[3] < 0.005 && k[2] < 0.002 && q[0] * c[0] > 0.0).map(|(q, _)| q[2]).collect();
+                let (lo, hi, mean) = (z.iter().copied().fold(f32::MAX, f32::min), z.iter().copied().fold(f32::MIN, f32::max), z.iter().sum::<f32>() / z.len().max(1) as f32);
+                // (of 25 ways ahead and a little down, how many its own body shuts,
+                // from the light and from the middle of the lamp)
+                let ix = lod.bytes(11).map(crate::io::pb::varints).unwrap_or_default();
+                let body: Vec<[[f32; 3]; 3]> = ix.chunks_exact(3).map(|t| [0, 1, 2].map(|i| { let v = t[i] as usize; [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]] })).filter(|t| t.iter().any(|q| q[2] > 1.0)).collect();
+                let shut = |o: [f32; 3]| (0..25).filter(|k| { let d = [(k % 5) as f32 * 0.2 - 0.4, 0.02 - (k / 5) as f32 * 0.06, 1.0]; body.iter().any(|t| hits(o, d, t)) }).count();
+                let m = |k: usize| pos.chunks_exact(3).zip(col.chunks_exact(4)).filter(|(q, c4)| c4[3] > 0.003 && c4[3] < 0.005 && c4[2] < 0.002 && q[0] * c[0] > 0.0 && q[2] > 0.0).map(|(q, _)| q[k]).sum::<f32>() / z.iter().filter(|z| **z > 0.0).count().max(1) as f32;
+                print!("shut {}/25 (from the lamp's middle {}/25) ", shut([c[0], c[1], c[2]]), shut([m(0), m(1), m(2)]));
+                println!("{id}: light {:.2} {:.2} {:.2} turned {:.0} | lamp z {lo:.2}..{hi:.2} mean {mean:.2} ({}) | nose {nose:.2} | light behind lamp's front {:.2}, behind nose {:.2}", c[0], c[1], c[2], r[0], z.len(), hi - c[2], nose - c[2]);
+            }
+        }
+    }
+    fn list_mesh(pkg: &crate::io::kspkg::Pkg, id: &str) -> Option<String> {
+        pkg.entries.iter().map(|e| e.path.replace('/', "\\")).find(|p| p.starts_with(&format!("content\\cars\\{id}\\")) && p.ends_with("_exterior.mesh"))
     }
 }
