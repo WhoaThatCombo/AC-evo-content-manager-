@@ -57,6 +57,8 @@ pub const SURFACE: [&str; KINDS] = ["GRASS", "GRASS", "DIRT", "GRAVEL", "SAND", 
 pub struct Land<'a> {
     pub ground: Ground,
     pub roads: &'a Index<'a>,
+    /// the same for what lies right beside a road, much quicker
+    beside: Index<'a>,
     /// level ground under buildings and parking places
     pub pads: Pads,
     pub fields: Vec<Field>,
@@ -135,6 +137,9 @@ fn bores(r: &super::roads::BuiltRoad, g: &Ground) -> Vec<(f32, f32)> {
     out
 }
 
+/// So far a road says what ground lies beside it.
+const BESIDE: f32 = 14.0;
+
 /// How much more the nearer one of two roads counts that lie side by side at
 /// different heights (the legs of a hairpin): on its own tarmac a road has
 /// the ground to itself. 1 from the end of its strip on.
@@ -147,7 +152,7 @@ impl<'a> Land<'a> {
         let decks = roads.roads.roads.iter().map(|r| decks(r, &ground)).collect();
         let bores: Vec<Vec<(f32, f32)>> = roads.roads.roads.iter().map(|r| bores(r, &ground)).collect();
         let mouths = bores.iter().enumerate().flat_map(|(i, l)| l.iter().flat_map(move |b| [(i, b.0, 1.0f32), (i, b.1, -1.0)])).map(|(i, s, d)| (i, s, d, roads.roads.roads[i].at(s).pos)).collect();
-        Land { decks, bores, mouths, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new(), given: false }
+        Land { beside: Index::new(roads.roads, BESIDE.min(roads.reach)), decks, bores, mouths, ground, plain: roads.roads.roads.is_empty(), roads, pads: Pads::default(), fields: Vec::new(), given: false }
     }
 
     /// On a bridge at `s`: metres to its nearer end, and where that is.
@@ -305,10 +310,10 @@ impl<'a> Land<'a> {
             return own;
         }
         let mut best = (f32::INFINITY, own);
-        for n in self.roads.near(x, z) {
+        for n in self.beside.near(x, z) {
             let Some(ri) = n.road else { continue };
             let r = &self.roads.roads.roads[ri];
-            if n.out < 0.0 || n.out > 14.0 || self.deck(&n).is_some() || self.buried(&n) {
+            if n.out < 0.0 || n.out > BESIDE || self.deck(&n).is_some() || self.buried(&n) {
                 continue;
             }
             // a lane to park in, the pavement behind it

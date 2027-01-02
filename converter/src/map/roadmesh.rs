@@ -302,7 +302,9 @@ fn strip(out: &mut Out, name: &str, land: &Land, edge: &[(V3, V3, f32)], left: b
         [x, if e.2 > 0.0 && k <= 2 { y - 0.03 } else { y }, z]
     };
     // an edge that lies on another road or its paved area has no strip
-    let covered = |p: V3| land.roads.near(p[0], p[2]).iter().any(|n| n.out < -0.06 && (n.y - p[1]).abs() < 1.5);
+    // (nor does it stick out over a lower road like a shelf; over a tunnel the
+    // land goes on)
+    let covered = |p: V3| land.roads.near(p[0], p[2]).iter().any(|n| n.out < -0.06 && (-1.5..4.5).contains(&(p[1] - n.y)) && ((n.y - p[1]).abs() < 1.5 || n.road.is_none_or(|r| land.in_bore(r, n.s).is_none())));
     for w in edge.windows(2) {
         let (a, c) = (&w[0], &w[1]);
         for k in 0..prof.len() - 1 {

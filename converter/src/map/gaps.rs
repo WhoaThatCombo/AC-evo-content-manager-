@@ -248,6 +248,16 @@ impl Fences {
     fn cell(x: f32, z: f32) -> (i32, i32) {
         ((x / Self::CELL).floor() as i32, (z / Self::CELL).floor() as i32)
     }
+    /// The places themselves, every half a metre.
+    pub fn places(puts: &[super::props::Put], shapes: &mut super::props::Shapes, store: &mut super::matout::Store) -> Vec<V3> {
+        let mut l = Vec::new();
+        for q in puts.iter().filter(|q| q.solid) {
+            let Some((lo, hi)) = shapes.get(&q.asset, store).filter(|s| s.chain && s.hi[1] > 0.5).map(|s| (s.lo, s.hi)) else { continue };
+            let n = ((hi[2] - lo[2]) * q.scale[2] / 0.5).ceil().clamp(1.0, 200.0) as usize;
+            l.extend((0..=n).map(|k| q.at([0.5 * (lo[0] + hi[0]), 0.0, v::lerp(lo[2], hi[2], k as f32 / n as f32)])));
+        }
+        l
+    }
     /// Of all things put down: the solid rows, half a metre high and more.
     pub fn of(puts: &[super::props::Put], shapes: &mut super::props::Shapes, store: &mut super::matout::Store) -> Fences {
         let mut f = Fences::default();
@@ -267,6 +277,52 @@ impl Fences {
     fn at(&self, x: f32, z: f32) -> bool {
         !self.0.is_empty() && self.0.contains(&Self::cell(x, z))
     }
+}
+
+/// A thing's foot at `q` would stand on a road.
+pub fn on_a_road(ix: &Index, q: V3) -> bool {
+    ix.near(q[0], q[2]).iter().any(|n| n.out < -0.45 && (-0.5..2.2).contains(&(q[1] - n.y)))
+}
+
+/// What stands on a road or hangs over it lower than a car needs: (road,
+/// place, how high over the road, what), once every 20 m. `rows`: places of the
+/// rails, walls and fences that were put down.
+pub fn blocked(ix: &Index, g: &Ground, rows: &[V3]) -> Vec<(String, V3, f32, &'static str)> {
+    const STEP_UP: f32 = 0.3;
+    const CAR: f32 = 2.2;
+    const AT: f32 = 0.5;
+    let roads = &ix.roads.roads;
+    let wall = surface_index(super::props::WALL) as usize;
+    let mut out: Vec<(usize, f32, V3, f32, &'static str)> = roads.par_iter().enumerate().flat_map_iter(|(ri, r)| {
+        let mut l: Vec<(usize, f32, V3, f32, &'static str)> = Vec::new();
+        // (five wheel tracks side by side: an edge across one of them counts,
+        // a crossing that lies a little higher does not)
+        let mut was = [None::<(f32, bool)>; 5];
+        for k in 0..(r.length.max(0.0) / AT) as usize {
+            let s = (k as f32 + 0.5) * AT;
+            let half = (r.at(s).half - 0.6).max(0.0);
+            for (i, was) in was.iter_mut().enumerate() {
+                let q = r.point(s, half * (i as f32 * 0.5 - 1.0));
+                let now = g.below(q[0], q[1] + CAR, q[2]).map(|h| (h.y, h.surface as usize == wall));
+                if let (Some(a), Some(b)) = (*was, now) {
+                    let (top, by) = if a.0 > b.0 { a } else { b };
+                    if (b.0 - a.0).abs() > STEP_UP && top > q[1] + STEP_UP * 0.5 && l.last().is_none_or(|o| s - o.1 > 20.0) {
+                        l.push((ri, s, q, top - q[1], if by { "a wall" } else { "ground or road" }));
+                    }
+                }
+                *was = now;
+            }
+        }
+        l
+    }).collect();
+    for q in rows {
+        for n in ix.near(q[0], q[2]).iter().filter(|n| n.out < -0.5 && (-0.3..CAR).contains(&(q[1] - n.y))) {
+            if let Some(r) = n.road.filter(|r| !out.iter().any(|o| o.0 == *r && (o.1 - n.s).abs() < 20.0)) {
+                out.push((r, n.s, *q, q[1] - n.y, "a rail or fence"));
+            }
+        }
+    }
+    out.into_iter().map(|q| (roads[q.0].id.clone(), q.2, q.3, q.4)).collect()
 }
 
 /// Holes and ledges in the ground cars drive on: where, one per spot, and
@@ -419,6 +475,26 @@ mod tests {
         for ds in [-6.0f32, -3.0, 0.0, 3.0, 6.0] {
             let st = r.at(a.s + ds);
             println!("s {:+.0} road {:.1}: {}", ds, st.pos[1], (-14..=14).map(|i| { let c = v::mad(st.pos, st.left, i as f32); format!("{i}:{:.1}", land.height(c[0], c[2]) - st.pos[1]) }).collect::<Vec<_>>().join(" "));
+        }
+    }
+
+    #[test]
+    #[ignore = "the roads round each of ACECONV_AT=x,z;x,z in ACECONV_GAPS_OF=<project folder>"]
+    fn roads_at() {
+        let p = Project::read(std::path::Path::new(&std::env::var("ACECONV_GAPS_OF").unwrap())).unwrap();
+        let rs = roads::build(&p);
+        let ix = Index::new(&rs, 75.0);
+        for at in std::env::var("ACECONV_AT").unwrap().split(';') {
+            let (x, z) = at.split_once(',').map(|(a, b)| (a.parse::<f32>().unwrap(), b.parse::<f32>().unwrap())).unwrap();
+            println!("== {x} {z}");
+            let mut n = ix.near(x, z);
+            n.sort_by(|a, b| a.out.total_cmp(&b.out));
+            for a in n.iter().filter(|a| a.out < 2.5) {
+                match a.road {
+                    Some(i) => { let (r, st) = (&rs.roads[i], rs.roads[i].at(a.s)); println!("  {} {:?} out {:.1} y {:.2} s {:.0} of {:.0} u {:.1} half {:.1} slope {:.0} % heading {:.0} bridge {} tunnel {}", r.id, r.def.name, a.out, a.y, a.s, r.length, a.u, st.half, st.fwd[1] * 100.0, st.fwd[0].atan2(st.fwd[2]).to_degrees(), r.bridges.iter().any(|b| a.s > b.0 && a.s < b.1), r.tunnels.iter().any(|b| a.s > b.0 && a.s < b.1)) }
+                    None => println!("  a crossing's area: out {:.1} y {:.2}", a.out, a.y),
+                }
+            }
         }
     }
 

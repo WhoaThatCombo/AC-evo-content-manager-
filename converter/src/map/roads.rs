@@ -421,7 +421,7 @@ fn level_beside(roads: &mut [BuiltRoad]) {
                 let w = 1.0 - v::smooth(1.0, (dy.abs() * 16.0).max(20.0), d);
                 best = best.max(w);
                 // (the nearest one counts most)
-                let q = w / (1.0 + d * d);
+                let q = w / (0.04 + d * d);
                 sum += q * dy;
                 tot += q;
             }
@@ -438,16 +438,31 @@ fn level_beside(roads: &mut [BuiltRoad]) {
                 continue;
             }
             let met: Vec<V3> = joined.iter().filter(|j| (j.0, j.2) == (a, b) || (j.0, j.2) == (b, a)).map(|j| roads[j.0].line[j.1].pos).collect();
+            // (two that part at a narrow angle, one up and one down: as long
+            // as one lies on the other they are level)
+            let mut fork: Vec<(usize, f32)> = Vec::new();
             for (i, st) in roads[a].line.iter().enumerate().filter(|(_, st)| near(b, st.pos)) {
                 let (s, u) = roads[b].nearest(st.pos);
                 let o = roads[b].at(s);
-                if v::flat(o.pos, st.pos) - o.half - st.half > 1.5 || bridged(a, st.s) || bridged(b, s) || met.iter().any(|m| v::flat(*m, st.pos) < 30.0) {
+                let gap = v::flat(o.pos, st.pos) - o.half - st.half;
+                if gap > 1.5 || bridged(a, st.s) || bridged(b, s) {
                     continue;
                 }
                 let dy = surface(&o, u.clamp(-o.half, o.half), roads[b].race)[1] - st.pos[1];
+                if met.iter().any(|m| v::flat(*m, st.pos) < 30.0) {
+                    // (not past the other one's end)
+                    let past = !roads[b].closed && (s < 0.05 || s > roads[b].length - 0.05) && v::flat(o.pos, st.pos) > 0.5;
+                    if gap < 0.3 && !past && dy.abs() < 2.0 * OVER && v::dot(o.fwd, st.fwd).abs() > 0.5 {
+                        fork.push((i, dy));
+                    }
+                    continue;
+                }
                 if dy.abs() > 0.25 && dy.abs() < OVER {
                     at.push((i, dy));
                 }
+            }
+            if fork.iter().any(|f| f.1.abs() > 0.15) {
+                at.extend(fork);
             }
         }
         if !at.is_empty() {
@@ -950,17 +965,104 @@ struct Seg {
 pub struct Index<'a> {
     pub roads: &'a Roads,
     segs: Vec<Seg>,
-    /// (outline)
-    areas: Vec<Vec<V3>>,
+    /// of each: middle and how far it reaches round that
+    mids: Vec<[f32; 4]>,
+    runs: Vec<Run>,
+    areas: Vec<Area>,
     grid: FxHashMap<(i32, i32), (Vec<u32>, Vec<u32>)>,
     pub reach: f32,
 }
 
 const CELL: f32 = 24.0;
 
+/// The paved area of a joint.
+struct Area {
+    outline: Vec<V3>,
+    /// the circle round it
+    mid: [f32; 2],
+    round: f32,
+    /// its edges, four at a time: x and z of the first end, the way to the
+    /// other, 1 / length squared, length, height of the first end, rise
+    edges: Vec<[[f32; 4]; 8]>,
+}
+
+impl Area {
+    fn new(outline: Vec<V3>) -> Area {
+        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for p in &outline {
+            lo = [lo[0].min(p[0]), lo[1].min(p[2])];
+            hi = [hi[0].max(p[0]), hi[1].max(p[2])];
+        }
+        let mid = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+        let round = outline.iter().map(|p| (p[0] - mid[0]).hypot(p[2] - mid[1])).fold(0.0, f32::max) + 0.01;
+        let n = outline.len();
+        let mut edges = vec![[[0.0f32; 4]; 8]; n.div_ceil(4)];
+        // (the places left over lie far off and weigh nothing)
+        edges.iter_mut().for_each(|e| (e[0], e[1]) = ([1e9; 4], [1e9; 4]));
+        for i in 0..n {
+            let (p, q) = (outline[i], outline[(i + 1) % n]);
+            let (dx, dz) = (q[0] - p[0], q[2] - p[2]);
+            let l = dx * dx + dz * dz;
+            for (to, v) in edges[i / 4].iter_mut().zip([p[0], p[2], dx, dz, 1.0 / l.max(1e-9), l.sqrt(), p[1], q[1] - p[1]]) {
+                to[i % 4] = v;
+            }
+        }
+        Area { outline, mid, round, edges }
+    }
+
+    /// Metres to its edge (negative inside) and its height there; None when
+    /// it is farther than `reach`.
+    fn near(&self, x: f32, z: f32, reach: f32) -> Option<(f32, f32)> {
+        let (mx, mz) = (x - self.mid[0], z - self.mid[1]);
+        let away = mx * mx + mz * mz;
+        if away > (reach + self.round).powi(2) {
+            return None;
+        }
+        let (mut best, mut wy, mut ws) = ([f32::INFINITY; 4], [0.0f32; 4], [0.0f32; 4]);
+        for [px, pz, dx, dz, inv, len, y, dy] in &self.edges {
+            for k in 0..4 {
+                let (ax, az) = (x - px[k], z - pz[k]);
+                let t = (ax * dx[k] + az * dz[k]) * inv[k];
+                let t = if t > 0.0 { t } else { 0.0 };
+                let t = if t < 1.0 { t } else { 1.0 };
+                let (ex, ez) = (ax - dx[k] * t, az - dz[k] * t);
+                let d = ex * ex + ez * ez;
+                best[k] = if d < best[k] { d } else { best[k] };
+                let w = len[k] / (d + 0.05);
+                wy[k] += w * (y[k] + dy[k] * t);
+                ws[k] += w;
+            }
+        }
+        let d = best.iter().fold(f32::INFINITY, |a, b| a.min(*b)).sqrt();
+        let inside = away <= self.round * self.round && v::inside(&self.outline, x, z);
+        if !inside && d > reach {
+            return None;
+        }
+        Some((if inside { -d } else { d }, wy.iter().sum::<f32>() / ws.iter().sum::<f32>().max(1e-9)))
+    }
+}
+
+/// Some pieces of one road behind each other. In a town hundreds of pieces
+/// lie within reach of every place; most runs are ruled out as a whole.
+struct Run {
+    from: u32,
+    to: u32,
+    road: usize,
+    /// the circle round all of them
+    mid: [f32; 2],
+    round: f32,
+    /// the lowest and the highest middle
+    y: [f32; 2],
+}
+const RUN: usize = 12;
+
 impl<'a> Index<'a> {
     /// `reach`: how far from a road's edge it is still found.
     pub fn new(roads: &'a Roads, reach: f32) -> Index<'a> {
+        Index::with(roads, reach, RUN)
+    }
+
+    fn with(roads: &'a Roads, reach: f32, run: usize) -> Index<'a> {
         let mut segs = Vec::new();
         for (ri, r) in roads.roads.iter().enumerate() {
             for p in &r.pieces {
@@ -977,20 +1079,40 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        let areas: Vec<Vec<V3>> = roads.joints.iter().flat_map(|j| j.outlines.iter().cloned()).collect();
+        let areas: Vec<Area> = roads.joints.iter().flat_map(|j| j.outlines.iter().cloned().map(Area::new)).collect();
         let mut grid: FxHashMap<(i32, i32), (Vec<u32>, Vec<u32>)> = FxHashMap::default();
         let c = |v: f32| (v / CELL).floor() as i32;
+        let mids: Vec<[f32; 4]> = segs.iter().map(|s| [s.mid[0], s.mid[1], s.mid[2], s.round]).collect();
+        let mut runs: Vec<Run> = Vec::new();
+        let mut run_of: Vec<u32> = Vec::with_capacity(segs.len());
+        let mut k = 0;
+        while k < segs.len() {
+            let n = segs[k..].iter().take(run).take_while(|s| s.road == segs[k].road).count();
+            let m = &mids[k..k + n];
+            let c = m[n / 2];
+            runs.push(Run {
+                from: k as u32, to: (k + n) as u32, road: segs[k].road, mid: [c[0], c[2]],
+                round: m.iter().map(|q| (q[0] - c[0]).hypot(q[2] - c[2]) + q[3]).fold(0.0, f32::max) + 0.01,
+                y: [m.iter().map(|q| q[1]).fold(f32::INFINITY, f32::min), m.iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max)],
+            });
+            run_of.extend((0..n).map(|_| runs.len() as u32 - 1));
+            k += n;
+        }
         for (k, s) in segs.iter().enumerate() {
+            let k = run_of[k];
             let m = reach + s.a.half.max(s.b.half);
             for x in c(s.a.pos[0].min(s.b.pos[0]) - m)..=c(s.a.pos[0].max(s.b.pos[0]) + m) {
                 for z in c(s.a.pos[2].min(s.b.pos[2]) - m)..=c(s.a.pos[2].max(s.b.pos[2]) + m) {
-                    grid.entry((x, z)).or_default().0.push(k as u32);
+                    let l = &mut grid.entry((x, z)).or_default().0;
+                    if l.last() != Some(&k) {
+                        l.push(k);
+                    }
                 }
             }
         }
         for (k, a) in areas.iter().enumerate() {
             let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-            for p in a {
+            for p in &a.outline {
                 lo = [lo[0].min(p[0]), lo[1].min(p[2])];
                 hi = [hi[0].max(p[0]), hi[1].max(p[2])];
             }
@@ -1000,70 +1122,72 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        Index { roads, segs, areas, grid, reach }
+        Index { roads, segs, mids, runs, areas, grid, reach }
     }
 
     /// Every road (nearest place of each) and paved area round (x, z).
     pub fn near(&self, x: f32, z: f32) -> Vec<Near> {
         let Some((ss, aa)) = self.grid.get(&((x / CELL).floor() as i32, (z / CELL).floor() as i32)) else { return Vec::new() };
         let mut out: Vec<Near> = Vec::new();
+        // (a road's pieces follow each other: what is known of it lies at the
+        // end of `out`)
+        let (mut road, mut first) = (usize::MAX, 0);
+        // is a circle round (dx, dz), `round` wide, no nearer than `than`?
+        let beyond = |dx: f32, dz: f32, round: f32, than: f32| { let r = than + round; r < 0.0 || dx * dx + dz * dz > r * r };
         for &k in ss {
-            let s = &self.segs[k as usize];
-            // no nearer than what is known of this road already
-            let least = (x - s.mid[0]).hypot(z - s.mid[2]) - s.round;
-            if least > self.reach || out.iter().any(|o| o.road == Some(s.road) && least > o.out && (o.y - s.mid[1]).abs() < OVER * 0.6) {
+            let r = &self.runs[k as usize];
+            if r.road != road {
+                (road, first) = (r.road, out.len());
+            }
+            let (dx, dz) = (x - r.mid[0], z - r.mid[1]);
+            if beyond(dx, dz, r.round, self.reach) || out[first..].iter().any(|o| beyond(dx, dz, r.round, o.out) && (o.y - r.y[0]).abs().max((o.y - r.y[1]).abs()) < OVER * 0.6) {
                 continue;
             }
-            if s.caps.iter().flatten().any(|(e, f)| (x - e[0]) * f[0] + (z - e[2]) * f[2] > 0.0) {
-                continue;
-            }
-            let (d, t, u) = seg(&s.a, &s.b, x, z);
-            let half = v::lerp(s.a.half, s.b.half, t);
-            // before the first or past the last station of a piece the road
-            // is over: distance to its end edge
-            let past = (t <= 0.0 && s.free.0) || (t >= 1.0 && s.free.1);
-            let (dist, uu) = if past {
-                let (e, f) = if t <= 0.0 { (&s.a, -1.0) } else { (&s.b, 1.0) };
-                let q = [x - e.pos[0], 0.0, z - e.pos[2]];
-                let lat = v::dot(q, e.left);
-                let lon = v::dot(q, v::norm([e.fwd[0], 0.0, e.fwd[2]])) * f;
-                let over = (lat.abs() - half).max(0.0);
-                ((over * over + lon.max(0.0).powi(2)).sqrt().max(0.0), lat)
-            } else {
-                (d - half, u)
-            };
-            if dist > self.reach {
-                continue;
-            }
-            let st = Station { pos: v::lerp3(s.a.pos, s.b.pos, t), left: v::norm(v::lerp3(s.a.left, s.b.left, t)), half, bank: v::lerp(s.a.bank, s.b.bank, t), ..s.a };
-            let y = surface(&st, uu.clamp(-half, half), self.roads.roads[s.road].race)[1];
-            let at = s.a.s + (s.b.s - s.a.s) * t;
-            let n = Near { road: Some(s.road), out: dist, y, s: at, u: uu };
-            // one entry per road and height (a road over itself counts twice)
-            match out.iter_mut().find(|o| o.road == n.road && (o.y - n.y).abs() < OVER) {
-                Some(o) if n.out < o.out => *o = n,
-                Some(_) => {}
-                None => out.push(n),
+            for k in r.from as usize..r.to as usize {
+                let m = &self.mids[k];
+                let (dx, dz) = (x - m[0], z - m[2]);
+                // no nearer than what is known of this road already
+                if beyond(dx, dz, m[3], self.reach) || out[first..].iter().any(|o| beyond(dx, dz, m[3], o.out) && (o.y - m[1]).abs() < OVER * 0.6) {
+                    continue;
+                }
+                let s = &self.segs[k];
+                if s.caps.iter().flatten().any(|(e, f)| (x - e[0]) * f[0] + (z - e[2]) * f[2] > 0.0) {
+                    continue;
+                }
+                let (d, t, u) = seg(&s.a, &s.b, x, z);
+                let half = v::lerp(s.a.half, s.b.half, t);
+                // before the first or past the last station of a piece the road
+                // is over: distance to its end edge
+                let past = (t <= 0.0 && s.free.0) || (t >= 1.0 && s.free.1);
+                let (dist, uu) = if past {
+                    let (e, f) = if t <= 0.0 { (&s.a, -1.0) } else { (&s.b, 1.0) };
+                    let q = [x - e.pos[0], 0.0, z - e.pos[2]];
+                    let lat = v::dot(q, e.left);
+                    let lon = v::dot(q, v::norm([e.fwd[0], 0.0, e.fwd[2]])) * f;
+                    let over = (lat.abs() - half).max(0.0);
+                    ((over * over + lon.max(0.0).powi(2)).sqrt().max(0.0), lat)
+                } else {
+                    (d - half, u)
+                };
+                if dist > self.reach {
+                    continue;
+                }
+                let st = Station { pos: v::lerp3(s.a.pos, s.b.pos, t), left: v::norm(v::lerp3(s.a.left, s.b.left, t)), half, bank: v::lerp(s.a.bank, s.b.bank, t), ..s.a };
+                let y = surface(&st, uu.clamp(-half, half), self.roads.roads[s.road].race)[1];
+                let at = s.a.s + (s.b.s - s.a.s) * t;
+                let n = Near { road: Some(s.road), out: dist, y, s: at, u: uu };
+                // one entry per road and height (a road over itself counts twice)
+                match out[first..].iter_mut().find(|o| (o.y - n.y).abs() < OVER) {
+                    Some(o) if n.out < o.out => *o = n,
+                    Some(_) => {}
+                    None => out.push(n),
+                }
             }
         }
         for &k in aa {
-            let a = &self.areas[k as usize];
-            let (mut bd, mut wy, mut ws) = (f32::INFINITY, 0.0, 0.0);
-            for i in 0..a.len() {
-                let (p, q) = (a[i], a[(i + 1) % a.len()]);
-                let (dx, dz) = (q[0] - p[0], q[2] - p[2]);
-                let t = (((x - p[0]) * dx + (z - p[2]) * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
-                let d = ((x - p[0] - dx * t).powi(2) + (z - p[2] - dz * t).powi(2)).sqrt();
-                bd = bd.min(d);
-                let w = (dx * dx + dz * dz).sqrt() / (d * d + 0.05);
-                wy += w * v::lerp(p[1], q[1], t);
-                ws += w;
+            if let Some((out_, y)) = self.areas[k as usize].near(x, z, self.reach) {
+                out.push(Near { road: None, out: out_, y, s: 0.0, u: 0.0 });
             }
-            let ins = v::inside(a, x, z);
-            if !ins && bd > self.reach {
-                continue;
-            }
-            out.push(Near { road: None, out: if ins { -bd } else { bd }, y: wy / ws.max(1e-9), s: 0.0, u: 0.0 });
         }
         out
     }
@@ -1101,6 +1225,84 @@ mod tests {
         for q in &r.roads {
             assert!(q.line.windows(2).all(|w| (w[1].pos[1] - w[0].pos[1]).abs() <= 0.11 * (w[1].s - w[0].s) + 1e-3), "{}", q.id);
         }
+    }
+
+    /// Two streets part at a narrow angle, one climbing and one falling: no
+    /// step as long as one lies on the other.
+    #[test]
+    fn a_fork_has_no_step() {
+        let at = |a: f32, d: f32, y: f32| [d * a.to_radians().sin(), y, d * a.to_radians().cos()];
+        let p = Project { roads: vec![
+            road("up", &[at(0.0, 0.0, 0.0), at(0.0, 40.0, 4.0), at(0.0, 120.0, 10.0)], 7.0),
+            road("down", &[at(0.0, 0.0, 0.0), at(18.0, 40.0, -4.0), at(18.0, 120.0, -10.0)], 6.0),
+            road("to", &[at(180.0, 100.0, 0.0), at(180.0, 50.0, 0.0), at(0.0, 0.0, 0.0)], 7.0),
+        ], ..Default::default() };
+        let r = build(&p);
+        let (a, b) = (&r.roads[0], &r.roads[1]);
+        let mut over = 0;
+        for st in &b.line {
+            let (s, u) = a.nearest(st.pos);
+            let o = a.at(s);
+            if v::flat(o.pos, st.pos) < o.half + st.half {
+                let dy = surface(&o, u.clamp(-o.half, o.half), false)[1] - st.pos[1];
+                assert!(dy.abs() < 0.2, "{dy} at {}", st.s);
+                over += 1;
+            }
+        }
+        assert!(over > 5, "{over}");
+        // (the joint stays, the road goes back to its own height)
+        assert!(b.at(0.0).pos[1].abs() < 0.05 && (b.at(b.length).pos[1] + 10.0).abs() < 0.05);
+        let steep = b.line.windows(2).map(|w| ((w[1].pos[1] - w[0].pos[1]) / (w[1].s - w[0].s)).abs()).fold(0.0, f32::max);
+        assert!(steep < 0.35, "{steep}");
+    }
+
+    /// Four edges at a time say what one after the other does.
+    #[test]
+    fn a_paved_area_from_all_sides() {
+        let o: Vec<V3> = (0..23).map(|i| { let a = i as f32 * 0.2731; let r = 9.0 + 3.0 * (3.0 * a).sin(); [r * a.cos() + 40.0, 0.2 * a.sin(), r * a.sin() - 7.0] }).collect();
+        let a = Area::new(o.clone());
+        for k in 0..20_000u32 {
+            let (x, z) = ((k % 200) as f32 - 60.0, (k / 200) as f32 * 1.9 - 95.0);
+            let (mut bd, mut wy, mut ws) = (f32::INFINITY, 0.0, 0.0);
+            for i in 0..o.len() {
+                let (p, q) = (o[i], o[(i + 1) % o.len()]);
+                let (dx, dz) = (q[0] - p[0], q[2] - p[2]);
+                let t = (((x - p[0]) * dx + (z - p[2]) * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
+                let d = ((x - p[0] - dx * t).powi(2) + (z - p[2] - dz * t).powi(2)).sqrt();
+                bd = bd.min(d);
+                let w = (dx * dx + dz * dz).sqrt() / (d * d + 0.05);
+                wy += w * v::lerp(p[1], q[1], t);
+                ws += w;
+            }
+            let ins = v::inside(&o, x, z);
+            match a.near(x, z, 75.0) {
+                Some((d, y)) => assert!((d - if ins { -bd } else { bd }).abs() < 2e-3 && (y - wy / ws).abs() < 1e-4, "{x} {z}: {d} {bd} {y} {}", wy / ws),
+                None => assert!(!ins && bd > 74.99, "{x} {z}: {bd}"),
+            }
+        }
+    }
+
+    /// Ruling out whole runs of pieces finds what asking each piece does.
+    #[test]
+    fn runs_find_what_single_pieces_do() {
+        let mut l = Vec::new();
+        for k in 0..14 {
+            let (a, o) = (k as f32 * 0.9, k as f32 * 17.0 - 120.0);
+            let pts: Vec<[f32; 3]> = (0..7).map(|i| { let t = i as f32 * 40.0 - 120.0; [t * a.cos() + o, 2.0 * (k % 5) as f32 + 0.03 * t, t * a.sin() + 12.0 * (t * 0.03 + a).sin()] }).collect();
+            l.push(road(&format!("r{k}"), &pts, 5.0 + (k % 3) as f32));
+        }
+        // (a helix: one road over itself)
+        l.push(road("up", &(0..24).map(|i| { let a = i as f32 * 0.55; [60.0 + 28.0 * a.cos(), i as f32 * 0.9, 28.0 * a.sin()] }).collect::<Vec<_>>(), 7.0));
+        let r = build(&Project { roads: l, ..Default::default() });
+        let (a, b) = (Index::with(&r, 75.0, 1), Index::new(&r, 75.0));
+        let mut found = 0;
+        for k in 0..30_000u32 {
+            let (x, z) = ((k % 200) as f32 * 1.71 - 170.0, (k / 200) as f32 * 2.33 - 170.0);
+            let (p, q) = (a.near(x, z), b.near(x, z));
+            assert_eq!(format!("{p:?}"), format!("{q:?}"), "{x} {z}");
+            found += p.len();
+        }
+        assert!(found > 100_000, "{found}");
     }
 
     /// Past a road's end its ground begins at once, all across.

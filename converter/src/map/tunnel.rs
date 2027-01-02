@@ -111,6 +111,8 @@ fn one(r: &BuiltRoad, a: f32, b: f32, land: &Land, name: String) -> Tunnel {
 /// The wall round a mouth. `dir`: which way along the road the hill lies.
 fn mouth(b: &mut Buf, r: &BuiltRoad, s: f32, dir: f32, land: &Land) {
     let st = r.at(s);
+    let roads = &land.roads.roads.roads;
+    let own = roads.iter().position(|o| std::ptr::eq(o, r));
     let fwd = v::norm([st.fwd[0] * dir, 0.0, st.fwd[2] * dir]);
     let at = |u: f32, d: f32| v::mad(v::mad(st.pos, st.left, u), fwd, d);
     let hole = arch(st.half);
@@ -118,10 +120,36 @@ fn mouth(b: &mut Buf, r: &BuiltRoad, s: f32, dir: f32, land: &Land) {
     // how high the hill stands at `u`, and the land in front of the wall
     let hill = |u: f32| [0.4f32, 1.6, DEEP, DEEP + 0.8].iter().map(|d| { let q = at(u, *d); land.height(q[0], q[2]) }).fold(f32::NEG_INFINITY, f32::max);
     let low = |u: f32| [-FRONT - 0.2, 0.4].iter().map(|d| { let q = at(u, *d); land.height(q[0], q[2]) }).fold(f32::INFINITY, f32::min);
+    // other roads on the line of the wall: how high it may be for the ones
+    // that run over it, and is there one beside the tunnel it would block?
+    let others = |u: f32| {
+        let (mut cap, mut beside) = (f32::INFINITY, false);
+        for d in [-FRONT, 0.8, 1.9, DEEP] {
+            let q = at(u, d);
+            for n in land.roads.near(q[0], q[2]) {
+                let Some(i) = n.road else {
+                    if n.out < 0.6 && n.y > st.pos[1] + ROOF - 0.5 { cap = cap.min(n.y - 0.12); }
+                    continue;
+                };
+                if n.out > 0.9 || (Some(i) == own && (n.s - s).abs() < 40.0) || land.in_bore(i, n.s).is_some() {
+                    continue;
+                }
+                if n.y < st.pos[1] + ROOF - 0.5 {
+                    beside = true;
+                } else {
+                    cap = cap.min(n.y - if land.on_deck(i, n.s).is_some() { 1.5 } else { 0.12 });
+                }
+            }
+        }
+        (cap, beside)
+    };
     let mut us: Vec<f32> = hole.iter().map(|p| p[0]).collect();
     for sg in [-1.0f32, 1.0] {
         let mut u = w + 1.0;
         while u < w + 45.0 {
+            if u > w + 1.5 && others(sg * u).1 {
+                break;
+            }
             us.push(sg * u);
             // (where the cutting has run out the wall ends)
             if u > w + 2.0 && hill(sg * u) - low(sg * u) < 0.5 {
@@ -134,7 +162,11 @@ fn mouth(b: &mut Buf, r: &BuiltRoad, s: f32, dir: f32, land: &Land) {
     us.dedup_by(|a, b| (*a - *b).abs() < 0.01);
     let tops: Vec<f32> = us.iter().map(|u| hill(*u).max(if u.abs() < w + 1.2 { st.pos[1] + ROOF + 0.3 } else { f32::NEG_INFINITY }) + 0.45).collect();
     // no notches in its top
-    let top = |i: usize| (i.saturating_sub(1)..=(i + 1).min(us.len() - 1)).map(|k| tops[k]).fold(f32::NEG_INFINITY, f32::max);
+    let caps: Vec<f32> = us.iter().map(|u| others(*u).0).collect();
+    let top = |i: usize| {
+        let near = || i.saturating_sub(1)..=(i + 1).min(us.len() - 1);
+        near().map(|k| tops[k]).fold(f32::NEG_INFINITY, f32::max).min(near().map(|k| caps[k]).fold(f32::INFINITY, f32::min))
+    };
     let face = |b: &mut Buf, f: [V3; 4], out: V3| {
         let n = v::cross(v::sub(f[1], f[0]), v::sub(f[2], f[0]));
         let n = if v::len(n) > 1e-6 { n } else { v::cross(v::sub(f[2], f[0]), v::sub(f[3], f[0])) };
@@ -171,5 +203,43 @@ fn mouth(b: &mut Buf, r: &BuiltRoad, s: f32, dir: f32, land: &Land) {
         let (u, t) = (us[i], top(i));
         let f = low(u) - 1.0;
         face(b, [set(at(u, -FRONT), f), set(at(u, DEEP), f), set(at(u, DEEP), t), set(at(u, -FRONT), t)], v::mul(st.left, sg));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::project::{Ground, Node, Project, Road};
+    use crate::map::roads::{self, Index};
+
+    /// A street on the hill, right over a tunnel's mouth: nothing of the wall
+    /// stands on it.
+    #[test]
+    fn no_wall_across_the_street_above() {
+        let mut g = Ground::flat(400.0, 2.0, 0.0);
+        for k in 0..g.h.len() {
+            let z = g.z0 + (k / g.nx) as f32 * g.cell;
+            g.h[k] = ((z + 4.0) * 3.0).clamp(0.0, 14.0);
+        }
+        let line = |id: &str, a: V3, b: V3, tunnel: bool| {
+            let mut r = Road { id: id.into(), nodes: [a, v::lerp3(a, b, 0.5), b].iter().map(|p| Node { pos: *p, width: 6.0, ..Default::default() }).collect(), ..Default::default() };
+            if tunnel {
+                r.nodes[1..].iter_mut().for_each(|n| { n.extra.insert("tunnel".into(), true.into()); });
+            }
+            r
+        };
+        for street in [-1.0f32, 1.0, 3.0] {
+            let p = Project { roads: vec![line("t", [0.0, 0.0, -120.0], [0.0, 0.0, 120.0], true), line("over", [-120.0, 14.0, street], [120.0, 14.0, street], false)], ..Default::default() };
+            let rs = roads::build(&p);
+            let ix = Index::new(&rs, 75.0);
+            let land = Land::new(g.clone(), &ix);
+            let t = build(&rs, &land);
+            assert!(t.len() == 1 && !t[0].walls.pos.is_empty(), "{street}: {} tunnels", t.len());
+            for q in &t[0].walls.pos {
+                for n in ix.near(q[0], q[2]).iter().filter(|n| n.road == Some(1) && n.out < 0.0) {
+                    assert!(q[1] < n.y, "{q:?} stands {:.2} m out of the street", q[1] - n.y);
+                }
+            }
+        }
     }
 }

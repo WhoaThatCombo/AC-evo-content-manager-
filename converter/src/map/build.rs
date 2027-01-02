@@ -144,7 +144,7 @@ fn levelled<'a>(p: &mut Project, painted: Painted, ix: &'a Index<'a>, report: &m
     if !level.is_empty() {
         report.push(format!("level ground under {} building(s) and place(s)", level.iter().filter(|q| q.rise == 0.0).count()));
         let was = Land::new(land.ground.clone(), ix);
-        land.pads = pads::Pads::new(level);
+        land.pads = pads::Pads::new(level).ending(&was);
         pads::shift(p, &|x, z| was.height(x, z), &|x, z| land.height(x, z));
     }
     land.fields = fields::read(p);
@@ -361,6 +361,7 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     // (nothing grows in the water)
     let dry = |x: f32, z: f32| land.ground.water.as_ref().map_or(f32::INFINITY, |w| 0.8 - w.depth(x, z)).min(clear(x, z));
     let mut puts = props::collect(&p, &mut shapes, &mut store, &g, &dry);
+    let own = puts.len();
     for (steel, l) in roadmesh::rails(&rs, &land) {
         props::row(&mut puts, if steel { "armco" } else { "concrete_wall" }, &l, None, Some(true), &mut shapes, &mut store, &g);
     }
@@ -368,6 +369,14 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     let n = roadside::add(&p, &rs, &land, &mut puts, &mut shapes, &mut store, &g);
     if n > 0 {
         report.push(format!("{n} rails, posts and signs along the country roads"));
+    }
+    // (one road's rail is no barrier across the next one; what the map's maker
+    // put there stays)
+    let rails = puts.split_off(own);
+    let n = rails.len();
+    puts.extend(rails.into_iter().filter(|q| gaps::Fences::places(std::slice::from_ref(q), &mut shapes, &mut store).iter().all(|q| !gaps::on_a_road(&ix, *q))));
+    if n + own > puts.len() {
+        report.push(format!("{} pieces of rail left out: another road runs there", n + own - puts.len()));
     }
     // (now that the rails stand)
     let (bad, mend) = if look { Default::default() } else { gaps::find(&p, &land, &all, &gaps::Fences::of(&puts, &mut shapes, &mut store), true) };
@@ -385,6 +394,43 @@ fn fresh(mut p: Project, out_root: &Path, quick: bool, look: bool, game: Option<
     for (h, d) in bad.iter().take(5) {
         let what = d.map_or("a hole in the ground".to_string(), |d| format!("a step of {d:.1} m"));
         notes.push(format!("{what} at {:.0}, {:.0}, {:.0}: a car driving over it can stop the game", h[0], h[1], h[2]));
+    }
+    if !look {
+        let rows = gaps::Fences::places(&puts, &mut shapes, &mut store);
+        let l = gaps::blocked(&ix, &g, &rows);
+        for (r, q, h, what) in l.iter().take(5) {
+            notes.push(format!("{what} stands {:.1} m out of road {r} at {:.0}, {:.0}, {:.0}: cars hit it", h.max(0.1), q[0], q[1], q[2]));
+        }
+        if l.len() > 5 {
+            notes.push(format!("... and at {} more places on the roads", l.len() - 5));
+        }
+        if std::env::var_os("ACECONV_TIMES").is_some() {
+            // (and which pieces lie there, the highest first)
+            let all: Vec<(&str, &Buf)> = ground.iter().map(|c| (&*c.name, &c.buf)).chain(parts.iter().filter(|c| c.surface.is_some()).map(|c| (&*c.name, &c.buf))).chain(tunnels.iter().flat_map(|t| [(&*t.name, &t.lining), (&*t.name, &t.walls)])).collect();
+            let told: Vec<String> = l.par_iter().map(|b| {
+                let q = b.1;
+                let mut on: Vec<(f32, &str)> = Vec::new();
+                for (dx, dz) in [(0.0, 0.0), (0.45, 0.0), (-0.45, 0.0), (0.0, 0.45), (0.0, -0.45)] {
+                    for (n, m) in &all {
+                        for t in m.idx.chunks_exact(3) {
+                            let v = [0, 1, 2].map(|i| m.pos[t[i] as usize]);
+                            let (x, z) = (q[0] + dx, q[2] + dz);
+                            let side = |a: V3, b: V3| (b[0] - a[0]) * (z - a[2]) - (b[2] - a[2]) * (x - a[0]);
+                            let (a, b, c) = (side(v[1], v[2]), side(v[2], v[0]), side(v[0], v[1]));
+                            let sum = a + b + c;
+                            if sum.abs() > 1e-6 && (a >= 0.0) == (sum > 0.0) && (b >= 0.0) == (sum > 0.0) && (c >= 0.0) == (sum > 0.0) {
+                                let y = (v[0][1] * a + v[1][1] * b + v[2][1] * c) / sum - q[1];
+                                if (-0.6..2.3).contains(&y) { on.push((y, n)); }
+                            }
+                        }
+                    }
+                }
+                on.sort_by(|a, b| b.0.total_cmp(&a.0));
+                on.dedup_by(|a, b| a.1 == b.1);
+                format!("  blocked {b:?} {}", on.iter().take(5).map(|o| format!("{} {:+.2}", o.1, o.0)).collect::<Vec<_>>().join(", "))
+            }).collect();
+            told.iter().for_each(|t| eprintln!("{t}"));
+        }
     }
     lap(&mut t, "holes");
     let n = roadside::thickets(&rs, &land, &mut puts, &mut shapes, &mut store, &g);

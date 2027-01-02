@@ -43,6 +43,8 @@ const ROOM: f32 = 1.3;
 /// Drives are made up to this long.
 const DRIVE: f32 = 45.0;
 const CELL: f32 = 32.0;
+/// Directions round a pad in which the way to a road is known.
+const ROUND: usize = 24;
 
 impl Pad {
     /// (across, along) of a point.
@@ -68,7 +70,13 @@ impl Pad {
 #[derive(Default)]
 pub struct Pads {
     pub list: Vec<Pad>,
+    /// per pad, all round: how far out from its edge the next road lies
+    free: Vec<[f32; ROUND]>,
     at: HashMap<(i32, i32), Vec<u32>>,
+    /// per pad: its middle and the square of how far it can reach
+    round: Vec<[f32; 3]>,
+    /// is there a pad that rises?
+    drives: bool,
 }
 
 impl Pads {
@@ -83,7 +91,46 @@ impl Pads {
                 }
             }
         }
-        Pads { list, at }
+        let round = list.iter().map(|p| [p.c[0], p.c[1], (p.half[0].hypot(p.half[1]) + FAR + 1.0).powi(2)]).collect();
+        Pads { free: vec![[FAR; ROUND]; list.len()], round, drives: list.iter().any(|p| p.rise != 0.0), list, at }
+    }
+    /// A pad's slope ends at the first road it comes to. (Houses on a terrace
+    /// over a street used to lift the ground on the street's other side.)
+    pub fn ending(mut self, land: &Land) -> Pads {
+        for (p, l) in self.list.iter().zip(&mut self.free) {
+            // (no road near: nothing to ask for)
+            if p.rise != 0.0 || edge(land, p.c[0], p.c[1]).is_none_or(|e| e.0 > FAR + p.half[0].hypot(p.half[1])) {
+                continue;
+            }
+            for (k, l) in l.iter_mut().enumerate() {
+                let (s, c) = (k as f32 * std::f32::consts::TAU / ROUND as f32).sin_cos();
+                let mut d = p.half[0].min(p.half[1]);
+                loop {
+                    let (x, z) = (p.c[0] + c * d, p.c[1] + s * d);
+                    let out = p.out(x, z);
+                    if out > FAR {
+                        break;
+                    }
+                    let e = edge(land, x, z).map_or(f32::INFINITY, |e| e.0);
+                    if e < 0.5 {
+                        *l = out.max(0.0);
+                        break;
+                    }
+                    d += e.clamp(0.5, 12.0);
+                }
+            }
+        }
+        self
+    }
+    /// How far the slope of a pad may run towards a point.
+    fn free(&self, k: usize, x: f32, z: f32) -> f32 {
+        let (p, l) = (&self.list[k], &self.free[k]);
+        let a = (z - p.c[1]).atan2(x - p.c[0]).rem_euclid(std::f32::consts::TAU) * ROUND as f32 / std::f32::consts::TAU;
+        let (i, f) = (a as usize % ROUND, a.fract());
+        l[i] + (l[(i + 1) % ROUND] - l[i]) * f
+    }
+    fn nearby(&self, x: f32, z: f32) -> impl Iterator<Item = usize> + '_ {
+        self.at.get(&((x / CELL).floor() as i32, (z / CELL).floor() as i32)).into_iter().flatten().map(|k| *k as usize)
     }
     pub fn near(&self, x: f32, z: f32) -> impl Iterator<Item = &Pad> {
         self.at.get(&((x / CELL).floor() as i32, (z / CELL).floor() as i32)).into_iter().flatten().map(|k| &self.list[*k as usize])
@@ -98,22 +145,32 @@ impl Pads {
         if road <= 0.0 {
             return y;
         }
-        let (mut keep, mut sum, mut tot) = (1.0f32, 0.0f32, 0.0f32);
+        // (the strongest pull counts: those of several houses on one terrace
+        // do not add up; a drive goes on from its house)
+        let (mut pull, mut keep, mut sum, mut tot) = (0.0f32, 1.0f32, 0.0f32, 0.0f32);
         // a drive begins where the level ground ends
-        let flat = smooth(0.0, 1.0, self.near(x, z).filter(|p| p.rise == 0.0).map(|p| p.out(x, z)).fold(1e6, f32::min));
-        for p in self.near(x, z) {
-            let own = p.at(x, z);
-            let wide = (2.1 * (own - y).abs()).clamp(BLEND, FAR);
-            let w = (1.0 - smooth(0.4, 0.4 + wide, p.out(x, z))) * if p.rise != 0.0 { flat } else { 1.0 };
+        let flat = if !self.drives { 1.0 } else { smooth(0.0, 1.0, self.near(x, z).filter(|p| p.rise == 0.0).map(|p| p.out(x, z)).fold(1e6, f32::min)) };
+        for i in self.nearby(x, z) {
+            let c = &self.round[i];
+            if (x - c[0]).powi(2) + (z - c[1]).powi(2) > c[2] {
+                continue;
+            }
+            let p = &self.list[i];
+            let (own, away) = (p.at(x, z), p.out(x, z));
+            let mut wide = (2.1 * (own - y).abs()).clamp(BLEND, FAR);
+            if away > 0.4 {
+                wide = wide.min(self.free(i, x, z).max(1.0));
+            }
+            let w = (1.0 - smooth(0.4, 0.4 + wide, away)) * if p.rise != 0.0 { flat } else { 1.0 };
             if w <= 0.0 {
                 continue;
             }
-            keep *= 1.0 - w;
+            if p.rise != 0.0 { keep *= 1.0 - w } else { pull = pull.max(w) }
             let k = w * w / (1.0001 - w) + 1e-4;
             sum += k * own;
             tot += k;
         }
-        if tot > 0.0 { y + (sum / tot - y) * (1.0 - keep) * road } else { y }
+        if tot > 0.0 { y + (sum / tot - y) * (1.0 - keep * (1.0 - pull)) * road } else { y }
     }
     /// Metres outside the nearest pad.
     pub fn out(&self, x: f32, z: f32) -> f32 {
@@ -461,5 +518,86 @@ mod tests {
         assert!(bays(&p, &land, &|x, z| Some(land.height(x, z))).tris() >= 40);
         // far away nothing changed
         assert_eq!(land.height(150.0, -150.0), old.height(150.0, -150.0));
+    }
+
+    /// Houses 20 m up a slope over a street: on the street's other side the
+    /// land stays what it was.
+    #[test]
+    fn a_terrace_ends_at_the_street_under_it() {
+        let mut g = Ground::flat(400.0, 4.0, 0.0);
+        for k in 0..g.h.len() {
+            let x = g.x0 + (k % g.nx) as f32 * g.cell;
+            g.h[k] = ((x - 8.0) * 1.2).clamp(0.0, 20.0);
+        }
+        let mut p = Project { roads: vec![Road { id: "r".into(), nodes: [-150.0f32, 0.0, 150.0].iter().map(|z| Node { pos: [0.0, 0.0, *z], width: 6.0, ..Default::default() }).collect(), ..Default::default() }], ..Default::default() };
+        for z in [-40, -20, 0, 20, 40] {
+            p.objects.push(serde_json::from_str(&format!(r#"{{"id":"h{z}","kind":"prop","pos":[36,20,{z}],"yaw":-90,"asset":"house_a","stretch":[1,1,1]}}"#)).unwrap());
+        }
+        let rs = roads::build(&p);
+        let ix = Index::new(&rs, 75.0);
+        let was = Land::new(g.clone(), &ix);
+        let pads: Vec<Pad> = find(&p, &was).into_iter().map(|mut q| { q.y = 20.0; q }).collect();
+        let (mut old, mut land) = (Land::new(g.clone(), &ix), Land::new(g, &ix));
+        old.pads = Pads::new(pads.clone());
+        land.pads = Pads::new(pads).ending(&was);
+        let most = |l: &Land| (-30..=30).flat_map(|z| (-20..=-6).map(move |x| (x as f32, z as f32))).map(|(x, z)| l.height(x, z)).fold(0.0f32, f32::max);
+        assert!(most(&old) > 0.5, "{}", most(&old));
+        assert!(most(&land) < 0.05, "{}", most(&land));
+        // (and the houses still stand level)
+        assert!((land.height(36.0, 0.0) - 20.0).abs() < 0.05);
+    }
+
+    /// What makes the ground at a place of a map: its own height, with the
+    /// roads, with the pads.
+    #[test]
+    #[ignore = "the ground round ACECONV_AT=x,z in ACECONV_GAPS_OF=<project folder>"]
+    fn ground_at() {
+        let p = Project::read(std::path::Path::new(&std::env::var("ACECONV_GAPS_OF").unwrap())).unwrap();
+        let (x, z) = std::env::var("ACECONV_AT").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse::<f32>().unwrap(), b.parse::<f32>().unwrap()))).unwrap();
+        let rs = super::super::roads::build(&p);
+        let ix = super::super::roads::Index::new(&rs, 75.0);
+        let of = || Land::new(super::super::project::Ground::read(&p.dir, p.terrain.as_ref().unwrap()).unwrap(), &ix);
+        let (was, mut land) = (of(), of());
+        land.pads = Pads::new(find(&p, &was)).ending(&was);
+        for (name, f) in [("own", &(|x, z| was.ground.height(x, z)) as &dyn Fn(f32, f32) -> f32), ("with roads", &|x, z| was.height(x, z)), ("with pads", &|x, z| land.height(x, z))] {
+            println!("{name}");
+            for j in -6..=6 {
+                println!("  z {:5.0}: {}", z + j as f32 * 4.0, (-8..=8).map(|i| format!("{:6.1}", f(x + i as f32 * 4.0, z + j as f32 * 4.0))).collect::<String>());
+            }
+        }
+        let s = was.spot(x, z);
+        for q in land.pads.near(x, z) {
+            let w = (2.1 * (q.at(x, z) - s.y).abs()).clamp(BLEND, FAR);
+            if q.out(x, z) < w {
+                println!("pad y {:.1} rise {:.2} half {:?} at {:?} out {:.1} wide {:.1}", q.y, q.rise, q.half, q.c, q.out(x, z), w);
+            }
+        }
+    }
+
+    /// How long asking for the ground takes.
+    #[test]
+    #[ignore = "times the ground of ACECONV_GAPS_OF=<project folder>"]
+    fn ground_speed() {
+        let p = Project::read(std::path::Path::new(&std::env::var("ACECONV_GAPS_OF").unwrap())).unwrap();
+        let rs = super::super::roads::build(&p);
+        let ix = super::super::roads::Index::new(&rs, 75.0);
+        let of = || Land::new(super::super::project::Ground::read(&p.dir, p.terrain.as_ref().unwrap()).unwrap(), &ix);
+        let (was, mut land) = (of(), of());
+        let t = std::time::Instant::now();
+        let l = find(&p, &was);
+        println!("find {:.2} s, {} pads", t.elapsed().as_secs_f32(), l.len());
+        let t = std::time::Instant::now();
+        land.pads = Pads::new(l).ending(&was);
+        println!("ending {:.2} s", t.elapsed().as_secs_f32());
+        println!("pads a cell: mean {:.0}, most {}", land.pads.at.values().map(|v| v.len()).sum::<usize>() as f32 / land.pads.at.len() as f32, land.pads.at.values().map(|v| v.len()).max().unwrap());
+        // (one thread, over the town's middle)
+        for (name, f) in [("own", &(|x, z| was.ground.height(x, z)) as &dyn Fn(f32, f32) -> f32), ("near roads", &|x, z| ix.near(x, z).len() as f32), ("with roads", &|x, z| was.height(x, z)), ("with pads", &|x, z| land.height(x, z)), ("kind", &|x, z| land.kind(x, z) as f32)] {
+            let t = std::time::Instant::now();
+            let mut sum = 0.0f64;
+            for k in 0..400_000u32 {
+                sum += f((k % 800) as f32 * 1.3 - 520.0, (k / 800) as f32 * 2.1 - 520.0) as f64;
+            }
+            println!("{name}: {:.2} us ({sum:.3})", t.elapsed().as_secs_f64() * 1e6 / 400_000.0);
+        }
     }
 }
